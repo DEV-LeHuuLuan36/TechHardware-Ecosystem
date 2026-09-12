@@ -1,0 +1,37 @@
+{
+  "answer": "Mainboard B760 hỗ trợ RAM DDR5, bus tối đa 7200 MHz. Với đơn 5 bộ, chiết khấu áp dụng là 7%.",
+  "citations": [
+    {
+      "source_type": "document",
+      "source_id": "doc_mainboard_catalogue",
+      "version_no": 3,
+      "snippet_ref": "#mainboard-b760#memory-support",
+      "excerpt": "B760 hỗ trợ DDR5, bus tối đa 7200 MHz."
+    },
+    {
+      "source_type": "policy",
+      "source_id": "pol_volume_discount",
+      "version_no": 2,
+      "snippet_ref": "#tier-5-to-9",
+      "excerpt": "Bậc 5-9 sản phẩm: chiết khấu 7%."
+    }
+  ],
+  "context_build_id": "ctx_build_2026_09_13_msg003",
+  "outcome": "CORRECTED",
+  "mode": "FULL_CONTEXT",
+  "snapshot_version": 7,
+  "latency_ms": 12300,
+  "prompt_tokens": 11800,
+  "completion_tokens": 540,
+  "ttft_ms": 2100,
+  "model_used": "Ollama (llama3.1:8b)",
+  "corrected_fields": [
+    {
+      "field": "discount_percent",
+      "original_value": "10%",
+      "replaced_with": 7,
+      "reason": "LLM quoted 10%; Rule Engine computed 7% for qty=5 under pol_volume_discount v2 tier 5-9."
+    }
+  ],
+  "warnings": []
+}

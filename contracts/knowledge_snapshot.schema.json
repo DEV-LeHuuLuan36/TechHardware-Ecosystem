@@ -1,0 +1,187 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ipksa.local/contracts/knowledge_snapshot.schema.json",
+  "title": "IPKSA KnowledgeSnapshot + ContextBuild",
+  "description": "Frozen contract for the knowledge snapshot that backs the LLM context and the ContextBuild record that every assistant response is anchored to. See PHAN_TICH_THIET_KE_v2.md \u00a76.2, \u00a77.3 and TASKLIST.md T0.2 / T2.2 / T3.1.",
+  "type": "object",
+  "additionalProperties": false,
+  "definitions": {
+    "KnowledgeSnapshot": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "snapshot_version",
+        "built_at",
+        "included_doc_versions",
+        "included_policy_versions",
+        "total_tokens"
+      ],
+      "properties": {
+        "snapshot_version": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Monotonically increasing version. Increments every time a DocumentVersion is approved (BR-12)."
+        },
+        "built_at": {
+          "type": "string",
+          "format": "date-time",
+          "description": "ISO-8601 UTC timestamp at which this snapshot was assembled."
+        },
+        "included_doc_versions": {
+          "type": "array",
+          "description": "ONLY DocumentVersion rows with status=Approved and currently effective at built_at are eligible (BR-03).",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["doc_id", "version_no", "token_count"],
+            "properties": {
+              "doc_id":      { "type": "string", "minLength": 1 },
+              "version_no":  { "type": "integer", "minimum": 1 },
+              "token_count": { "type": "integer", "minimum": 0 }
+            }
+          }
+        },
+        "included_policy_versions": {
+          "type": "array",
+          "description": "ONLY DiscountPolicy rows with status=Approved AND currently within effective_from/effective_to (BR-06).",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["policy_id", "version_no"],
+            "properties": {
+              "policy_id":  { "type": "string", "minLength": 1 },
+              "version_no": { "type": "integer", "minimum": 1 }
+            }
+          }
+        },
+        "product_data_hash": {
+          "type": "string",
+          "description": "Hash of the product catalog snapshot used at built_at. Lets us detect if products drifted without snapshot rebuild."
+        },
+        "total_tokens": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Sum of token_count across all included doc versions, measured by the Llama-3.1 tokenizer (per T0.1a)."
+        }
+      }
+    },
+
+    "ContextBuild": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "conversation_id",
+        "message_id",
+        "snapshot_version",
+        "mode",
+        "token_budget",
+        "tokens_used",
+        "segments",
+        "build_latency_ms"
+      ],
+      "properties": {
+        "conversation_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Identifier of the Conversation this build belongs to."
+        },
+        "message_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Identifier of the Message (assistant turn) this build produced context for."
+        },
+        "snapshot_version": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Snapshot version the builder used. MUST match a built KnowledgeSnapshot (BR-10)."
+        },
+        "mode": {
+          "enum": ["FULL_CONTEXT", "DOS_RAG", "FALLBACK"],
+          "description": "Context assembly mode. FALLBACK means the LLM was bypassed (BR-08, NFR-12)."
+        },
+        "token_budget": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Effective budget after subtracting r_reserve from num_ctx. Source of truth: backend/config/llm.py. Value expected at T0.2 lock: 13884."
+        },
+        "tokens_used": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 13884,
+          "description": "ABSOLUTE CONTRACT (NFR-05, BR-11): MUST never exceed B_eff=13884. The llm-contract-verifier subagent fails any build that violates this."
+        },
+        "segments": {
+          "type": "array",
+          "minItems": 1,
+          "description": "The ordered segments actually sent to the LLM. In DOS_RAG mode original_order_index MUST be ascending after re-sort \u2014 see \u00a77.3.1.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "source_type",
+              "source_id",
+              "version_no",
+              "original_order_index",
+              "token_count"
+            ],
+            "properties": {
+              "source_type": {
+                "enum": ["document", "product", "policy", "facts"],
+                "description": "facts = the F block from the Rule Engine; never truncated by budget."
+              },
+              "source_id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "version_no": {
+                "type": ["integer", "null"],
+                "minimum": 1,
+                "description": "Pinned version of the source. MUST be non-null for document/product/policy (BR-10). MUST be null for source_type='facts'."
+              },
+              "original_order_index": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Position in the original knowledge snapshot / product catalog. DOS_RAG re-sorts ascending by this index."
+              },
+              "token_count": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            "allOf": [
+              {
+                "description": "BR-10: version_no MUST be a positive integer for document/product/policy (a null here is a freeze error).",
+                "if": {
+                  "properties": { "source_type": { "enum": ["document", "product", "policy"] } },
+                  "required": ["source_type"]
+                },
+                "then": {
+                  "properties": {
+                    "version_no": { "type": "integer", "minimum": 1 }
+                  }
+                }
+              },
+              {
+                "description": "The 'facts' block (Rule Engine output) has no source version \u2014 it is computed fresh per query.",
+                "if": {
+                  "properties": { "source_type": { "const": "facts" } },
+                  "required": ["source_type"]
+                },
+                "then": {
+                  "properties": {
+                    "version_no": { "type": "null" }
+                  }
+                }
+              }
+            ]
+          }
+        },
+        "build_latency_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Wall-clock time spent assembling the context (excludes LLM inference time)."
+        }
+      }
+    }
+  }
+}

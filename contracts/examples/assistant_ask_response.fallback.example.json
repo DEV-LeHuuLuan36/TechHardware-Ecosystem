@@ -1,0 +1,24 @@
+{
+  "answer": "Xin chào, hệ thống đang hoạt động ở chế độ dự phòng vì dịch vụ LLM tạm không khả dụng. Kết quả dưới đây được tính trực tiếp bởi Rule Engine.\n\n- Mainboard B760 hỗ trợ RAM DDR5, bus tối đa 7200 MHz.\n- Chiết khấu cho đơn 5 bộ: 7%.",
+  "citations": [
+    {
+      "source_type": "document",
+      "source_id": "doc_mainboard_catalogue",
+      "version_no": 3,
+      "snippet_ref": "#mainboard-b760#memory-support",
+      "excerpt": "B760 hỗ trợ DDR5, bus tối đa 7200 MHz."
+    }
+  ],
+  "context_build_id": "ctx_build_2026_09_13_msg004",
+  "outcome": "FALLBACK",
+  "mode": "FALLBACK",
+  "snapshot_version": 7,
+  "latency_ms": 120,
+  "prompt_tokens": 0,
+  "completion_tokens": 0,
+  "ttft_ms": null,
+  "model_used": "Hardware Advisory Grounded Engine",
+  "warnings": [
+    "Chế độ dự phòng: LLM không khả dụng, câu trả lời từ Rule Engine."
+  ]
+}

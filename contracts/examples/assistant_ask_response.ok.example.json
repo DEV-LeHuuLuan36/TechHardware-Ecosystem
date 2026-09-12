@@ -1,0 +1,29 @@
+{
+  "answer": "Mainboard B760 hỗ trợ RAM DDR5, bus tối đa 7200 MHz, nên chạy được kit DDR5-6000 MHz mà anh/chị hỏi. Với đơn 5 bộ, chiết khấu áp dụng là 7% (chính sách 'CK theo SL' v2, hiệu lực 01/09/2026).",
+  "citations": [
+    {
+      "source_type": "document",
+      "source_id": "doc_mainboard_catalogue",
+      "version_no": 3,
+      "snippet_ref": "#mainboard-b760#memory-support",
+      "excerpt": "B760 hỗ trợ DDR5, bus tối đa 7200 MHz."
+    },
+    {
+      "source_type": "policy",
+      "source_id": "pol_volume_discount",
+      "version_no": 2,
+      "snippet_ref": "#tier-5-to-9",
+      "excerpt": "Bậc 5-9 sản phẩm: chiết khấu 7%."
+    }
+  ],
+  "context_build_id": "ctx_build_2026_09_13_msg001",
+  "outcome": "OK",
+  "mode": "DOS_RAG",
+  "snapshot_version": 7,
+  "latency_ms": 8750,
+  "prompt_tokens": 12450,
+  "completion_tokens": 480,
+  "ttft_ms": 1820,
+  "model_used": "Ollama (llama3.1:8b)",
+  "warnings": []
+}

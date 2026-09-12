@@ -1,0 +1,92 @@
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from typing import List, Optional, Dict, Any
+from datetime import datetime
+from repositories.products import product_repo
+from schemas import ProductCreate, ProductUpdate, ProductResponse
+from core.security import require_admin, require_staff_or_admin
+
+router = APIRouter(prefix="/products", tags=["products"])
+
+@router.get("/")
+async def list_products(
+    category_id: Optional[str] = Query(None),
+    brand: Optional[str] = Query(None),
+    min_price: Optional[float] = Query(None),
+    max_price: Optional[float] = Query(None),
+    search: Optional[str] = Query(None),
+    in_stock_only: bool = Query(False),
+    socket: Optional[str] = Query(None),
+    memory_type: Optional[str] = Query(None),
+    skip: int = Query(0, ge=0),
+    limit: int = Query(24, ge=1, le=100),
+    sort_by: str = Query("created_at"),
+    descending: bool = Query(True)
+):
+    items, total = await product_repo.search_and_filter(
+        category_id=category_id,
+        brand=brand,
+        min_price=min_price,
+        max_price=max_price,
+        search=search,
+        in_stock_only=in_stock_only,
+        socket=socket,
+        memory_type=memory_type,
+        skip=skip,
+        limit=limit,
+        sort_by=sort_by,
+        descending=descending
+    )
+    return {
+        "items": [ProductResponse(**item) for item in items],
+        "total": total,
+        "skip": skip,
+        "limit": limit
+    }
+
+@router.get("/featured", response_model=List[ProductResponse])
+async def get_featured_products(limit: int = Query(8, ge=1, le=20)):
+    items = await product_repo.get_featured(limit=limit)
+    return [ProductResponse(**item) for item in items]
+
+@router.get("/slug/{slug}", response_model=ProductResponse)
+async def get_product_by_slug(slug: str):
+    item = await product_repo.get_by_slug(slug)
+    if not item:
+        raise HTTPException(status_code=404, detail="Product not found")
+    return ProductResponse(**item)
+
+@router.get("/{product_id}", response_model=ProductResponse)
+async def get_product_by_id(product_id: str):
+    item = await product_repo.get_by_id(product_id)
+    if not item:
+        raise HTTPException(status_code=404, detail="Product not found")
+    return ProductResponse(**item)
+
+from services.ai import ai_service
+
+@router.post("/", response_model=ProductResponse, status_code=status.HTTP_201_CREATED)
+async def create_product(product_in: ProductCreate, user: dict = Depends(require_staff_or_admin)):
+    prod_dict = product_in.model_dump()
+    prod_dict["created_at"] = datetime.utcnow()
+    prod_dict["rating"] = 5.0
+    prod_dict["review_count"] = 0
+    created = await product_repo.create(prod_dict)
+    ai_service.refresh_context()
+    return ProductResponse(**created)
+
+@router.put("/{product_id}", response_model=ProductResponse)
+async def update_product(product_id: str, product_in: ProductUpdate, user: dict = Depends(require_staff_or_admin)):
+    update_data = {k: v for k, v in product_in.model_dump().items() if v is not None}
+    updated = await product_repo.update(product_id, update_data)
+    if not updated:
+        raise HTTPException(status_code=404, detail="Product not found")
+    ai_service.refresh_context()
+    return ProductResponse(**updated)
+
+@router.delete("/{product_id}")
+async def delete_product(product_id: str, user: dict = Depends(require_admin)):
+    success = await product_repo.delete(product_id)
+    if not success:
+        raise HTTPException(status_code=404, detail="Product not found")
+    ai_service.refresh_context()
+    return {"message": "Product deleted successfully"}

@@ -1,0 +1,93 @@
+# ---------- Byte-compiled / optimized / DLL files ----------
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+coverage.xml
+htmlcov/
+*.egg-info/
+
+# ---------- Environments ----------
+.venv/
+venv/
+env/
+ENV/
+.Python
+
+# ---------- Node / Frontend ----------
+node_modules/
+dist/
+build/
+.next/
+out/
+.npm
+*.tsbuildinfo
+.vite/
+.eslintcache
+frontend/coverage/
+
+# ---------- Environment secrets ----------
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+serviceAccountKey.json
+secrets/
+
+# ---------- IDE / công cụ AI ----------
+.cursor/
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# ---------- Logs and databases ----------
+*.log
+logs/
+*.sqlite
+*.db
+data/db/
+mongo-data/
+dump/
+*.bson
+
+# ---------- Dữ liệu chạy máy ----------
+uploads/
+storage/
+cache/
+tmp/
+temp/
+
+# ---------- Mô hình AI ----------
+models/
+ollama-data/
+*.gguf
+*.bin
+*.safetensors
+
+# ---------- Thực nghiệm ----------
+# Giữ script và file .md kết luận, bỏ output thô
+experiments/output/
+experiments/raw/
+
+# ---------- Playwright ----------
+test-results/
+playwright-report/
+playwright/.cache/
+
+# ---------- Hệ điều hành ----------
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ---------- Build phụ ----------
+*.exe
+*.dll
+*.spec
+docs/
+data/

@@ -1,0 +1,148 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ipksa.local/contracts/assistant_ask_response.schema.json",
+  "title": "IPKSA POST /api/assistant/ask response",
+  "description": "Frozen response contract for the Sales assistant. Backend MUST serialize every response of POST /api/assistant/ask conforming to this schema (TASKLIST T4.1 / T3.1). Frontend CitationPanel and History pages consume this directly.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "answer",
+    "citations",
+    "context_build_id",
+    "outcome",
+    "latency_ms",
+    "mode",
+    "snapshot_version"
+  ],
+  "allOf": [
+    {
+      "description": "Conditional rule: when outcome is NOT 'NO_DATA', the answer MUST be a non-empty string. NO_DATA is the only outcome allowed to produce an empty answer (the UI shows a 'ch\u01b0a c\u00f3 d\u1eef li\u1ec7u' banner instead).",
+      "if": {
+        "not": { "properties": { "outcome": { "const": "NO_DATA" } }, "required": ["outcome"] }
+      },
+      "then": {
+        "properties": {
+          "answer": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    {
+      "description": "Conditional rule: 'corrected_fields' is only meaningful when outcome=CORRECTED. When present on a non-CORRECTED response it is still schema-valid (we don't forbid it), but consumers should ignore it.",
+      "if": {
+        "properties": { "outcome": { "const": "CORRECTED" } },
+        "required": ["outcome"]
+      },
+      "then": {
+        "properties": {
+          "corrected_fields": { "type": "array", "minItems": 1 }
+        }
+      }
+    }
+  ],
+  "properties": {
+    "answer": {
+      "type": "string",
+      "description": "The assistant's reply in Vietnamese. MAY be the empty string ONLY when outcome=NO_DATA. Every other outcome MUST produce a non-empty answer (see allOf)."
+    },
+    "citations": {
+      "type": "array",
+      "description": "Every knowledge item the answer is anchored to. Required for outcome=OK and outcome=CORRECTED. May be empty for NO_DATA / FALLBACK.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["source_type", "source_id", "version_no"],
+        "properties": {
+          "source_type": {
+            "enum": ["document", "product", "policy"]
+          },
+          "source_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "version_no": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Frozen version the citation points to (BR-10)."
+          },
+          "snippet_ref": {
+            "type": "string",
+            "description": "Opaque pointer to the snippet inside the source (e.g. section anchor)."
+          },
+          "excerpt": {
+            "type": "string",
+            "description": "Short verbatim excerpt used to ground the claim. UI displays this when the user clicks a citation."
+          }
+        }
+      }
+    },
+    "context_build_id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Reference to the ContextBuild record stored in MongoDB. Used by /api/conversations/{id}/trace (UC-L02)."
+    },
+    "outcome": {
+      "enum": ["OK", "NO_DATA", "FALLBACK", "CORRECTED"],
+      "description": "OK = clean answer grounded on citations. NO_DATA = no approved data, LLM was not called (BR-08). FALLBACK = LLM unavailable, Rule Engine only (NFR-12). CORRECTED = Post-Validator replaced LLM numbers with Rule Engine values (BR-07)."
+    },
+    "mode": {
+      "enum": ["FULL_CONTEXT", "DOS_RAG", "FALLBACK"],
+      "description": "Mirrors ContextBuild.mode so the UI can show which path produced the answer."
+    },
+    "snapshot_version": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Snapshot version the answer was produced from. Required for BR-10 traceability."
+    },
+    "latency_ms": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Total wall-clock time including context build + LLM inference."
+    },
+    "prompt_tokens": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Tokens reported by Ollama for the prompt. MUST be <= num_ctx (16384)."
+    },
+    "completion_tokens": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "ttft_ms": {
+      "type": ["integer", "null"],
+      "minimum": 0,
+      "description": "Time-to-first-token. Null when outcome=FALLBACK (no LLM call)."
+    },
+    "model_used": {
+      "type": "string",
+      "description": "Provider label surfaced to the UI, e.g. 'Ollama (llama3.1:8b)' or 'Hardware Advisory Grounded Engine'."
+    },
+    "corrected_fields": {
+      "type": "array",
+      "description": "Only meaningful when outcome=CORRECTED. Each entry describes one number/percent the Post-Validator rewrote.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["field", "original_value", "replaced_with"],
+        "properties": {
+          "field":          { "type": "string", "minLength": 1 },
+          "original_value": { "type": "string" },
+          "replaced_with":  { "type": ["string", "number"] },
+          "reason":         { "type": "string" }
+        }
+      }
+    },
+    "warnings": {
+      "type": "array",
+      "description": "Soft warnings the UI surfaces (e.g. 'ch\u01b0a c\u00f3 c\u0103n c\u1ee9 \u0111\u1ea7y \u0111\u1ee7', 'hallucinated product name detected').",
+      "items": { "type": "string" }
+    },
+    "recommended_products": {
+      "type": "array",
+      "description": "Optional convenience field for the sales UI; not part of the core contract. Mirrors the existing AIChatResponse shape.",
+      "items": {
+        "type": "object",
+        "additionalProperties": true
+      }
+    }
+  }
+}
