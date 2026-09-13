@@ -45,11 +45,12 @@ LOCAL_PROVIDER_LABEL = f"Ollama ({settings.OLLAMA_MODEL})"
 #: grounded fallback (NOT a remote LLM).
 FALLBACK_PROVIDER_LABEL = "Hardware Advisory Grounded Engine"
 
-#: Conservative chars-per-token ratio. Vietnamese diacritics + markdown
-#: tables + product catalogs tend to be denser than plain English, so we
-#: use 3.5 rather than the usual 4. This intentionally OVER-estimates
-#: tokens so the long-context warning fires early rather than late.
-CHARS_PER_TOKEN_ESTIMATE = 3.5
+#: Token counting source of truth (per T0.1a). Replaces the old
+#: ``len(text) / 3.5`` heuristic with the actual token count reported
+#: by Ollama ``llama3.1:8b`` via ``prompt_eval_count``. See
+#: ``backend/core/tokenizer.py`` for the wrapper, and
+#: ``docs/tokenizer_accuracy.md`` for the calibration data.
+from core.tokenizer import LlamaTokenizer
 
 
 class BaseLLMProvider:
@@ -444,35 +445,39 @@ class AIService:
             full_messages.append({"role": m.role, "content": m.content})
 
         # ------------------------------------------------------------------
-        # Long-context token estimation & safety logging.
-        # This is an OVER-estimate by design (see CHARS_PER_TOKEN_ESTIMATE
-        # in module header). We log every chat's token estimate vs the
-        # configured ``OLLAMA_NUM_CTX`` so the operator can see whether the
-        # knowledge base fits in the local model's context window.
+        # Long-context token accounting — uses REAL counts from Ollama
+        # (per T0.1a). Every chat's prompt is token-counted by the model
+        # itself; we compare against ``OLLAMA_NUM_CTX`` so the operator
+        # can see whether the knowledge base fits in the local window.
         # ------------------------------------------------------------------
-        history_chars = " ".join(m.content for m in messages)
-        full_prompt_text = f"{system_instruction}\n\n{knowledge_context}\n{history_chars}"
-        estimated_tokens = max(int(len(full_prompt_text) / CHARS_PER_TOKEN_ESTIMATE), 1)
+        history_text = " ".join(m.content for m in messages)
+        system_total = LlamaTokenizer.count(f"{system_instruction}\n\n{knowledge_context}")
+        history_tokens = LlamaTokenizer.count(history_text)
+        # total includes system + history (knowledge_context is already
+        # inside system_total above), but if the model treats them as
+        # separate messages we sum again for clarity.
+        prompt_total_tokens = LlamaTokenizer.count(
+            f"{system_instruction}\n\n{knowledge_context}\n{history_text}"
+        )
         num_ctx = int(settings.OLLAMA_NUM_CTX)
 
         logger.info(
-            "AI Chat Token Estimate: ~%d tokens "
-            "(system=~%d, knowledge=~%d, history=~%d) | Configured OLLAMA_NUM_CTX=%d | model=%s",
-            estimated_tokens,
-            int(len(system_instruction) / CHARS_PER_TOKEN_ESTIMATE),
-            int(len(knowledge_context) / CHARS_PER_TOKEN_ESTIMATE),
-            int(len(history_chars) / CHARS_PER_TOKEN_ESTIMATE),
+            "AI Chat Token Count (real, Ollama prompt_eval_count): total=%d tokens "
+            "(system+knowledge=%d, history=%d) | Configured OLLAMA_NUM_CTX=%d | model=%s",
+            prompt_total_tokens,
+            system_total,
+            history_tokens,
             num_ctx,
             settings.OLLAMA_MODEL,
         )
 
-        if estimated_tokens > num_ctx:
+        if prompt_total_tokens > num_ctx:
             logger.warning(
-                "[LONG-CONTEXT WARNING] Estimated prompt (~%d tokens) EXCEEDS OLLAMA_NUM_CTX=%d. "
+                "[LONG-CONTEXT WARNING] Real prompt token count (%d) EXCEEDS OLLAMA_NUM_CTX=%d. "
                 "Ollama will likely TRUNCATE older parts of the knowledge base. "
                 "Configured context window is 16K (16384) per thesis lockdown. "
                 "Action: trim knowledge/*.md to fit within the 16K budget.",
-                estimated_tokens, num_ctx,
+                prompt_total_tokens, num_ctx,
             )
 
         # 1. Primary AI runtime: FastAPI -> Ollama -> llama3.1:8b (ONLY allowed path)
