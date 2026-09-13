@@ -1,5 +1,5 @@
 from pydantic import BaseModel, EmailStr, Field
-from typing import Optional, List, Dict, Any
+from typing import Optional, List, Dict, Any, Literal
 from datetime import datetime
 
 # ================= AUTH & USER =================
@@ -7,7 +7,9 @@ class UserBase(BaseModel):
     username: str
     email: EmailStr
     full_name: Optional[str] = None
-    role: str = "customer"  # "admin", "staff", "customer"
+    # Role must be one of Role.* values (see core/rbac.py).
+    # Default SALES is the lowest-privilege role; admin must assign higher.
+    role: str = "SALES"
 
 class UserCreate(UserBase):
     password: str
@@ -25,6 +27,121 @@ class Token(BaseModel):
     access_token: str
     token_type: str = "bearer"
     user: UserResponse
+
+class PasswordChange(BaseModel):
+    """UC-A03: change own password. Requires the current password to authorize."""
+    current_password: str = Field(..., min_length=1, description="Plaintext current password")
+    new_password: str = Field(..., min_length=8, description="New password, >= 8 chars")
+
+class UserCreateByAdmin(BaseModel):
+    """UC-A04: admin creates a user with a specific role."""
+    username: str = Field(..., min_length=3, max_length=64)
+    email: EmailStr
+    full_name: Optional[str] = None
+    password: str = Field(..., min_length=8)
+    role: str = Field(..., description="One of SALES, PRODUCT_ADMIN, SALES_MANAGER, SYSTEM_ADMIN")
+    is_active: bool = True
+
+class UserUpdateRole(BaseModel):
+    """UC-A05: admin changes another user's role."""
+    role: str = Field(..., description="One of SALES, PRODUCT_ADMIN, SALES_MANAGER, SYSTEM_ADMIN")
+    is_active: Optional[bool] = None
+
+# ================= DOCUMENT LIFECYCLE (T1.2) =================
+# All four T1.2 collections (documents, document_versions,
+# approval_records, audit_logs) are read via these response models
+# and written via small request models (ApprovalDecision, ExpireRequest).
+
+class DocumentBase(BaseModel):
+    title: str
+    file_type: str  # "pdf" | "docx" | "txt" | "md"
+    group_id: Optional[str] = None
+
+
+class DocumentCreate(DocumentBase):
+    """UC-D01: caller posts a fresh document. Content is supplied via
+    multipart upload, NOT in this JSON body — the form is built in the
+    frontend's DocumentManager."""
+
+
+class DocumentResponse(DocumentBase):
+    id: str
+    created_at: datetime
+    latest_version_no: int = 0
+    latest_status: str = "Draft"
+
+
+class DocumentVersionResponse(BaseModel):
+    """Lightweight version summary used in lists. Use
+    ``DocumentVersionWithContent`` when the caller needs the full text."""
+    id: str
+    document_id: str
+    version_no: int
+    token_count: int
+    status: str
+    created_by: str
+    created_at: datetime
+    submitted_at: Optional[datetime] = None
+    approved_by: Optional[str] = None
+    approved_at: Optional[datetime] = None
+    rejection_note: Optional[str] = None
+
+
+class DocumentVersionWithContent(DocumentVersionResponse):
+    content_text: str
+    file_path: Optional[str] = None
+    file_size: int = 0
+
+
+class ApprovalDecision(BaseModel):
+    """UC-D04: SALES_MANAGER approves or rejects a pending version.
+
+    ``decision`` is constrained to ``approve`` / ``reject``. ``note`` is
+    required when rejecting, optional when approving.
+    """
+    decision: str = Field(..., description="Either 'approve' or 'reject'")
+    note: Optional[str] = Field(default=None, max_length=2000)
+
+
+class ExpireRequest(BaseModel):
+    """UC-D06: SALES_MANAGER expires an Approved version."""
+    note: Optional[str] = Field(default=None, max_length=2000)
+
+
+class VersionDiffResponse(BaseModel):
+    document_id: str
+    v1_no: int
+    v2_no: int
+    v1_status: str
+    v2_status: str
+    added_lines: int
+    removed_lines: int
+    # Old side: lines from v1, prefix '-' for removed
+    # New side: lines from v2, prefix '+' for added
+    diff: str
+
+
+class ApprovalRecordResponse(BaseModel):
+    id: str
+    document_id: str
+    version_id: str
+    version_no: int
+    action: str
+    actor_username: str
+    actor_role: str
+    note: Optional[str] = None
+    created_at: datetime
+
+
+class AuditLogResponse(BaseModel):
+    id: str
+    actor_username: str
+    actor_role: str
+    action: str
+    target_type: str
+    target_id: str
+    details: Dict[str, Any] = Field(default_factory=dict)
+    created_at: datetime
 
 # ================= CATEGORY =================
 class CategoryBase(BaseModel):
@@ -65,6 +182,10 @@ class ProductBase(BaseModel):
     compatibility_tags: Dict[str, Any] = {}  # socket: "LGA1700", memory: "DDR5", tdp_watts: 125, pcie_slot: "PCIe 4.0 x16"
     warranty_months: int = 36
     is_featured: bool = False
+    # BR-05 (T2.1): a Discontinued product MUST NOT be suggested for new builds.
+    # Default "Active" so existing clients/tests that don't send this field keep
+    # working; seed_data.py migrates pre-existing rows to "Active".
+    status: Literal["Active", "Discontinued"] = "Active"
 
 class ProductCreate(ProductBase):
     pass
@@ -85,6 +206,8 @@ class ProductUpdate(BaseModel):
     compatibility_tags: Optional[Dict[str, Any]] = None
     warranty_months: Optional[int] = None
     is_featured: Optional[bool] = None
+    # BR-05: admin toggles a product between Active and Discontinued.
+    status: Optional[Literal["Active", "Discontinued"]] = None
 
 class ProductResponse(ProductBase):
     id: str
@@ -140,6 +263,121 @@ class WarrantyPolicyCreate(WarrantyPolicyBase):
 
 class WarrantyPolicyResponse(WarrantyPolicyBase):
     id: str
+
+# ================= PRICING & DISCOUNT POLICY (T1.3) =================
+# T1.3 introduces three new collections: price_lists, discount_policies,
+# discount_tiers.  The legacy PricingPolicy* schemas above are kept for
+# backward compatibility with existing adapters and are NOT used by new
+# T1.3 endpoints.
+#
+# Policy lifecycle:  Draft → PendingApproval → Approved | Rejected
+#                    Approved → Superseded (newer policy approved) | Expired
+# BR-03: full scope overlap + time overlap → auto-supersede
+# BR-03: partial scope overlap + time overlap → HTTP 409 block
+# BR-06: only Approved + within [effective_from, effective_to] is live
+
+
+class DiscountTierSchema(BaseModel):
+    min_qty: int = Field(..., ge=1, description="Inclusive lower bound")
+    max_qty: Optional[int] = Field(
+        default=None, ge=1,
+        description="Inclusive upper bound; null = unlimited"
+    )
+    percent: float = Field(..., ge=0, le=100, description="Discount percentage")
+
+
+class PriceListBase(BaseModel):
+    title: str = Field(..., max_length=200)
+    product_id: str
+    list_price: float = Field(..., ge=0, description="Giá niêm yết VND")
+    effective_from: datetime
+    effective_to: Optional[datetime] = None
+    notes: Optional[str] = Field(default=None, max_length=2000)
+
+
+class PriceListCreate(PriceListBase):
+    pass
+
+
+class PriceListResponse(PriceListBase):
+    id: str
+    status: str
+    created_by: str
+    created_at: datetime
+    submitted_at: Optional[datetime] = None
+    approved_by: Optional[str] = None
+    approved_at: Optional[datetime] = None
+    rejection_note: Optional[str] = None
+
+
+class DiscountPolicyBase(BaseModel):
+    title: str = Field(..., max_length=200)
+    product_ids: List[str] = Field(
+        default_factory=list,
+        description="Specific product IDs; empty = all products"
+    )
+    category_ids: List[str] = Field(
+        default_factory=list,
+        description="Specific category IDs; empty = all categories"
+    )
+    tiers: List[DiscountTierSchema] = Field(
+        ...,
+        min_length=1,
+        description="At least one tier is required"
+    )
+    effective_from: datetime
+    effective_to: Optional[datetime] = None
+
+
+class DiscountPolicyCreate(DiscountPolicyBase):
+    pass
+
+
+class DiscountPolicyResponse(DiscountPolicyBase):
+    id: str
+    status: str
+    created_by: str
+    created_at: datetime
+    submitted_at: Optional[datetime] = None
+    approved_by: Optional[str] = None
+    approved_at: Optional[datetime] = None
+    rejection_note: Optional[str] = None
+
+
+class PolicyDecision(BaseModel):
+    decision: Literal["approve", "reject"] = Field(
+        ..., description="Either 'approve' or 'reject'"
+    )
+    note: Optional[str] = Field(default=None, max_length=2000)
+
+
+class PolicyExpireRequest(BaseModel):
+    note: Optional[str] = Field(default=None, max_length=2000)
+
+
+class ActivePolicyResponse(BaseModel):
+    """Rule Engine output for get_active_policy."""
+    product_id: str
+    qty: int
+    as_of: datetime
+    price_list: Optional[PriceListResponse] = None
+    discount_policy_id: Optional[str] = None
+    discount_policy_title: Optional[str] = None
+    selected_tier: Optional[DiscountTierSchema] = None
+    unit_price_before_discount: float
+    discount_percent: float = 0.0
+    unit_price_after_discount: float
+    total_price: float
+
+
+class PolicyOverlapWarning(BaseModel):
+    """Returned alongside a successful approval when another approved
+    policy has a time overlap. The response includes this so the FE can
+    surface a confirmation dialog."""
+    superseded_policy_id: str
+    superseded_policy_title: str
+    reason: str  # "full_scope_overlap" | "partial_scope_overlap"
+
 
 # ================= ORDER =================
 class OrderItem(BaseModel):
@@ -205,15 +443,14 @@ class KnowledgeMatrixResponse(BaseModel):
     prompts: List[str]
     matrix: Dict[str, Dict[str, str]]  # doc_title -> prompt_name -> answer
 
-# ================= DOCUMENT =================
-class DocumentResponse(BaseModel):
-    id: str
-    title: str
-    file_type: str
-    file_path: Optional[str] = None
-    extracted_text_preview: str
-    group_id: Optional[str] = None
-    created_at: datetime
+# NOTE: The legacy ``DocumentResponse`` class used to live here with the
+# fields ``file_path`` and ``extracted_text_preview``. It was the schema
+# for the pre-T1.2 flat ``documents`` collection. T1.2 introduces a new
+# ``DocumentResponse`` (with ``latest_version_no`` + ``latest_status``)
+# earlier in this file. The old shape is no longer used by any router —
+# all references have been migrated to the new Document +
+# DocumentVersion response models. Keep the comment as a breadcrumb so
+# future readers don't re-add a stale version of this class.
 
 # ================= AI ASSISTANT =================
 class AIChatMessage(BaseModel):
