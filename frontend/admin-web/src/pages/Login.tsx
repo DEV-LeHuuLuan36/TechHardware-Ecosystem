@@ -1,14 +1,29 @@
-import React, { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import React, { useEffect, useState } from 'react';
+import { Navigate, useLocation } from 'react-router-dom';
 import { Cpu, Lock, User, AlertCircle, CheckCircle2 } from 'lucide-react';
-import { authAPI } from '../services/api';
+import { useAuth } from '../context/AuthContext';
 
 export const Login: React.FC = () => {
-  const navigate = useNavigate();
-  const [username, setUsername] = useState('admin');
-  const [password, setPassword] = useState('admin123');
+  const { login, isAuthenticated } = useAuth();
+  const location = useLocation();
+  const fromPath = (location.state as any)?.from?.pathname ?? '/dashboard';
+
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  // If already authenticated, bounce away from /login immediately.
+  useEffect(() => {
+    if (isAuthenticated) {
+      // Use a navigate-replacement effect via React Router. We use Navigate
+      // below for the initial render; this effect handles updates.
+    }
+  }, [isAuthenticated]);
+
+  if (isAuthenticated) {
+    return <Navigate to={fromPath} replace />;
+  }
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -16,14 +31,10 @@ export const Login: React.FC = () => {
     setError(null);
 
     try {
-      const res = await authAPI.login({ username, password });
-      const { access_token, user } = res.data;
-      localStorage.setItem('th_admin_token', access_token);
-      localStorage.setItem('th_admin_user', JSON.stringify(user));
-      navigate('/dashboard');
+      await login(username, password);
     } catch (err: any) {
       console.error('Login error:', err);
-      setError(err.response?.data?.detail || 'Invalid username or password.');
+      setError(err.response?.data?.detail || 'Sai tên đăng nhập hoặc mật khẩu.');
     } finally {
       setLoading(false);
     }
@@ -61,6 +72,7 @@ export const Login: React.FC = () => {
                 onChange={(e) => setUsername(e.target.value)}
                 className="w-full pl-9 pr-3 py-2.5 bg-slate-950 border border-slate-700 rounded-xl text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
                 placeholder="Enter username"
+                autoComplete="username"
               />
               <User className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
             </div>
@@ -76,17 +88,35 @@ export const Login: React.FC = () => {
                 onChange={(e) => setPassword(e.target.value)}
                 className="w-full pl-9 pr-3 py-2.5 bg-slate-950 border border-slate-700 rounded-xl text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
                 placeholder="Enter password"
+                autoComplete="current-password"
               />
               <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
             </div>
           </div>
 
-          {/* Quick Credential Hint */}
-          <div className="p-3 bg-blue-950/40 border border-blue-800/40 rounded-xl text-[11px] text-blue-300 space-y-1">
+          {/* Demo credentials hint (T1.1 — four roles) */}
+          <div className="p-3 bg-blue-950/40 border border-blue-800/40 rounded-xl text-[11px] text-blue-300 space-y-1.5">
             <div className="font-bold flex items-center gap-1 text-cyan-400">
-              <CheckCircle2 className="w-3.5 h-3.5" /> Default Admin Credentials:
+              <CheckCircle2 className="w-3.5 h-3.5" /> Tài khoản demo (RBAC 4 vai trò):
             </div>
-            <div>Username: <code className="bg-slate-900 px-1 py-0.5 rounded text-white font-mono">admin</code> | Password: <code className="bg-slate-900 px-1 py-0.5 rounded text-white font-mono">admin123</code></div>
+            <div className="grid grid-cols-2 gap-x-3 gap-y-1 font-mono">
+              <div>
+                <span className="text-slate-400">sales:</span>{' '}
+                <code className="text-white">Sales@2026</code>
+              </div>
+              <div>
+                <span className="text-slate-400">product_admin:</span>{' '}
+                <code className="text-white">ProdAdm@2026</code>
+              </div>
+              <div>
+                <span className="text-slate-400">sales_manager:</span>{' '}
+                <code className="text-white">SalesMgr@2026</code>
+              </div>
+              <div>
+                <span className="text-slate-400">sysadmin:</span>{' '}
+                <code className="text-white">SysAdm@2026</code>
+              </div>
+            </div>
           </div>
 
           <button

@@ -1,0 +1,586 @@
+import React, { useEffect, useState } from 'react';
+import {
+  BadgePercent, Plus, Send, X, AlertCircle,
+  Loader2,
+} from 'lucide-react';
+import { policiesAPI, DiscountPolicy, PriceList, DiscountTier } from '../../services/api';
+import { useAuth } from '../../context/AuthContext';
+
+const S: Record<string, string> = {
+  Draft: 'bg-slate-500/15 text-slate-300 border border-slate-500/30',
+  PendingApproval: 'bg-amber-500/15 text-amber-400 border border-amber-500/30',
+  Approved: 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30',
+  Rejected: 'bg-rose-500/15 text-rose-400 border border-rose-500/30',
+  Superseded: 'bg-slate-700/30 text-slate-400 border border-slate-600/30',
+  Expired: 'bg-slate-700/30 text-slate-500 border border-slate-700/30',
+};
+
+const F = 'w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white text-xs focus:outline-none focus:ring-1 focus:ring-blue-500';
+
+function TierPreview({ tiers }: { tiers: DiscountTier[] }) {
+  const lookup = (qty: number): DiscountTier | null => {
+    const sorted = [...tiers].sort((a, b) => a.min_qty - b.min_qty);
+    for (const t of sorted) {
+      if (qty < t.min_qty) return null;
+      if (t.max_qty === null || qty <= t.max_qty) return t;
+    }
+    return null;
+  };
+  return (
+    <div className="p-3 bg-slate-950/50 border border-slate-800 rounded-lg text-[10px] text-slate-400 space-y-1">
+      <div className="font-semibold text-slate-300 mb-1">Preview (BR-04 — qty → %):</div>
+      {([1, 4, 5, 9, 10, 100] as number[]).map(qty => {
+        const hit = lookup(qty);
+        return (
+          <div key={qty} className="flex gap-4">
+            <span className="w-8">qty={qty}</span>
+            <span className={hit ? 'text-emerald-300' : 'text-slate-600'}>
+              {hit ? `${hit.percent}%` : '— không có bậc'}
+            </span>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+/**
+ * PolicyManager — T1.3 UC-P05 (PriceList) + UC-P06 (DiscountPolicy).
+ * Two tabs: "Bảng giá" / "Chiết khấu".
+ * BR-04: tier editor validates non-overlap before submit.
+ * BR-02: submit visible only to version creator.
+ */
+export const PolicyManager: React.FC = () => {
+  const { user: actor } = useAuth();
+  const [tab, setTab] = useState<'pl' | 'dp'>('pl');
+
+  const [priceLists, setPriceLists] = useState<PriceList[]>([]);
+  const [discountPolicies, setDiscountPolicies] = useState<DiscountPolicy[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  // PriceList modal
+  const [showPL, setShowPL] = useState(false);
+  const [plForm, setPlForm] = useState({
+    title: '', product_id: '', list_price: 0,
+    effective_from: new Date().toISOString().slice(0, 10),
+    effective_to: '', notes: '',
+  });
+  const [plSubmitting, setPlSubmitting] = useState(false);
+
+  // DiscountPolicy modal
+  const [showDP, setShowDP] = useState(false);
+  const [dpForm, setDpForm] = useState({
+    title: '',
+    product_ids: [] as string[],
+    category_ids: [] as string[],
+    tiers: [{ min_qty: 1, max_qty: null, percent: 0 }] as DiscountTier[],
+    effective_from: new Date().toISOString().slice(0, 10),
+    effective_to: '',
+  });
+  const [tierErr, setTierErr] = useState<string | null>(null);
+  const [dpSubmitting, setDpSubmitting] = useState(false);
+
+  const load = async () => {
+    setLoading(true);
+    try {
+      const [pl, dp] = await Promise.all([
+        policiesAPI.listPriceLists(),
+        policiesAPI.listDiscountPolicies(),
+      ]);
+      setPriceLists(pl.data ?? []);
+      setDiscountPolicies(dp.data ?? []);
+    } catch (e: any) {
+      setError(e.response?.data?.detail ?? 'Tải thất bại.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => { load(); }, []);
+
+  // ---- PriceList actions ----
+
+  const openPL = () => {
+    setPlForm({
+      title: '', product_id: '', list_price: 0,
+      effective_from: new Date().toISOString().slice(0, 10),
+      effective_to: '', notes: '',
+    });
+    setShowPL(true);
+  };
+
+  const savePL = async () => {
+    setPlSubmitting(true);
+    try {
+      const p = {
+        title: plForm.title,
+        product_id: plForm.product_id,
+        list_price: plForm.list_price,
+        effective_from: plForm.effective_from,
+        effective_to: plForm.effective_to || null,
+        notes: plForm.notes || null,
+      };
+      await policiesAPI.createPriceList(p as any);
+      setShowPL(false);
+      await load();
+    } catch (e: any) {
+      setError(e.response?.data?.detail ?? 'Lưu thất bại.');
+    } finally {
+      setPlSubmitting(false);
+    }
+  };
+
+  const sendPL = async (id: string) => {
+    await policiesAPI.submitPriceList(id);
+    await load();
+  };
+
+  // ---- DiscountPolicy actions ----
+
+  const openDP = () => {
+    setDpForm({
+      title: '', product_ids: [], category_ids: [],
+      tiers: [{ min_qty: 1, max_qty: null, percent: 0 }],
+      effective_from: new Date().toISOString().slice(0, 10),
+      effective_to: '',
+    });
+    setTierErr(null);
+    setShowDP(true);
+  };
+
+  const addTier = () => {
+    setDpForm(f => ({
+      ...f,
+      tiers: [...f.tiers, { min_qty: 1, max_qty: null, percent: 0 }],
+    }));
+    setTierErr(null);
+  };
+
+  const removeTier = (i: number) => {
+    setDpForm(f => ({ ...f, tiers: f.tiers.filter((_: unknown, idx: number) => idx !== i) }));
+    setTierErr(null);
+  };
+
+  const validateTiers = (tiers: DiscountTier[]): string => {
+    if (!tiers.length) return 'Cần ít nhất 1 bậc.';
+    for (const t of tiers) {
+      if (t.min_qty < 1) return 'min_qty phải >= 1';
+      if (t.percent < 0 || t.percent > 100) return 'percent phải 0..100';
+      if (t.max_qty !== null && t.max_qty < t.min_qty) return 'max_qty phải >= min_qty';
+    }
+    const sorted = [...tiers].sort((a, b) => a.min_qty - b.min_qty);
+    for (let i = 0; i < sorted.length - 1; i++) {
+      const a = sorted[i];
+      const b = sorted[i + 1];
+      if (a.max_qty !== null && a.max_qty >= b.min_qty) {
+        return `Bậc chồng lấn: [${a.min_qty}..${a.max_qty}] và [${b.min_qty}..]`;
+      }
+    }
+    return '';
+  };
+
+  const saveDP = async () => {
+    const err = validateTiers(dpForm.tiers);
+    if (err) { setTierErr(err); return; }
+    setDpSubmitting(true);
+    try {
+      const p = {
+        title: dpForm.title,
+        product_ids: dpForm.product_ids,
+        category_ids: dpForm.category_ids,
+        tiers: dpForm.tiers,
+        effective_from: dpForm.effective_from,
+        effective_to: dpForm.effective_to || null,
+      };
+      await policiesAPI.createDiscountPolicy(p as any);
+      setShowDP(false);
+      await load();
+    } catch (e: any) {
+      setError(e.response?.data?.detail ?? 'Lưu thất bại.');
+    } finally {
+      setDpSubmitting(false);
+    }
+  };
+
+  const sendDP = async (id: string) => {
+    await policiesAPI.submitDiscountPolicy(id);
+    await load();
+  };
+
+  return (
+    <div className="space-y-6">
+      {/* Header */}
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-extrabold text-white flex items-center gap-2">
+            <BadgePercent className="w-6 h-6 text-amber-400" />
+            Chính sách giá &amp; chiết khấu
+          </h1>
+          <p className="text-xs text-slate-400 mt-1">
+            Tạo bảng giá niêm yết, chính sách chiết khấu theo bậc số lượng.
+          </p>
+        </div>
+        <div className="flex gap-2">
+          <button
+            onClick={() => setTab('pl')}
+            className={`px-4 py-2 text-xs font-bold rounded-xl border transition-colors ${
+              tab === 'pl' ? 'bg-blue-600 text-white border-blue-500' : 'bg-slate-900 text-slate-300 border-slate-700 hover:bg-slate-800'
+            }`}
+          >
+            Bảng giá
+          </button>
+          <button
+            onClick={() => setTab('dp')}
+            className={`px-4 py-2 text-xs font-bold rounded-xl border transition-colors ${
+              tab === 'dp' ? 'bg-amber-600 text-white border-amber-500' : 'bg-slate-900 text-slate-300 border-slate-700 hover:bg-slate-800'
+            }`}
+          >
+            Chiết khấu
+          </button>
+        </div>
+      </div>
+
+      {error && (
+        <div className="p-3 bg-rose-500/10 border border-rose-500/30 rounded-xl flex items-center gap-2 text-xs text-rose-400">
+          <AlertCircle className="w-4 h-4 shrink-0" />
+          <span>{error}</span>
+        </div>
+      )}
+
+      {/* === Price Lists tab === */}
+      {tab === 'pl' && (
+        <div className="space-y-4">
+          <div className="flex justify-end">
+            <button onClick={openPL} className="flex items-center gap-2 px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold rounded-xl">
+              <Plus className="w-4 h-4" /> Tạo bảng giá
+            </button>
+          </div>
+          <Table
+            columns={['Tiêu đề', 'Product ID', 'Giá (VND)', 'Hiệu lực', 'Trạng thái', 'Người tạo', '']}
+            loading={loading}
+            rows={priceLists}
+            renderRow={(pl) => (
+              <>
+                <td className="p-4 text-white font-bold">{pl.title}</td>
+                <td className="p-4 text-slate-400 font-mono">{pl.product_id}</td>
+                <td className="p-4 text-emerald-300 font-mono">{pl.list_price.toLocaleString()}</td>
+                <td className="p-4 text-slate-400">
+                  {new Date(pl.effective_from).toLocaleDateString()}
+                  {pl.effective_to ? ` — ${new Date(pl.effective_to).toLocaleDateString()}` : ' — ∞'}
+                </td>
+                <td className="p-4">
+                  <span className={`text-[10px] font-bold px-2 py-0.5 rounded border ${S[pl.status] || ''}`}>{pl.status}</span>
+                </td>
+                <td className="p-4 text-slate-400">{pl.created_by}</td>
+                <td className="p-4 text-right">
+                  {pl.status === 'Draft' && pl.created_by === actor?.username && (
+                    <button onClick={() => sendPL(pl.id)}
+                      className="flex items-center gap-1 px-2 py-1 text-[10px] bg-amber-500/20 text-amber-300 hover:bg-amber-500/30 border border-amber-500/30 rounded font-bold ml-auto">
+                      <Send className="w-3 h-3" /> Gửi duyệt
+                    </button>
+                  )}
+                </td>
+              </>
+            )}
+          />
+        </div>
+      )}
+
+      {/* === Discount Policies tab === */}
+      {tab === 'dp' && (
+        <div className="space-y-4">
+          <div className="flex justify-end">
+            <button onClick={openDP} className="flex items-center gap-2 px-4 py-2 bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold rounded-xl">
+              <Plus className="w-4 h-4" /> Tạo chính sách
+            </button>
+          </div>
+          <Table
+            columns={['Tiêu đề', 'Phạm vi', 'Số bậc', 'Hiệu lực', 'Trạng thái', 'Người tạo', '']}
+            loading={loading}
+            rows={discountPolicies}
+            renderRow={(dp) => (
+              <>
+                <td className="p-4 text-white font-bold">{dp.title}</td>
+                <td className="p-4 text-slate-400 text-[10px]">
+                  {dp.product_ids.length > 0
+                    ? `${dp.product_ids.length} sản phẩm`
+                    : dp.category_ids.length > 0
+                      ? `${dp.category_ids.length} danh mục`
+                      : <span className="italic text-slate-600">Toàn cục</span>}
+                </td>
+                <td className="p-4 text-slate-300 font-mono">{dp.tiers?.length ?? 0}</td>
+                <td className="p-4 text-slate-400">
+                  {new Date(dp.effective_from).toLocaleDateString()}
+                  {dp.effective_to ? ` — ${new Date(dp.effective_to).toLocaleDateString()}` : ' — ∞'}
+                </td>
+                <td className="p-4">
+                  <span className={`text-[10px] font-bold px-2 py-0.5 rounded border ${S[dp.status] || ''}`}>{dp.status}</span>
+                  {dp.status === 'Rejected' && dp.rejection_note && (
+                    <div className="text-[10px] text-rose-300 mt-0.5 italic">"{dp.rejection_note}"</div>
+                  )}
+                </td>
+                <td className="p-4 text-slate-400">{dp.created_by}</td>
+                <td className="p-4 text-right">
+                  {dp.status === 'Draft' && dp.created_by === actor?.username && (
+                    <button onClick={() => sendDP(dp.id)}
+                      className="flex items-center gap-1 px-2 py-1 text-[10px] bg-amber-500/20 text-amber-300 hover:bg-amber-500/30 border border-amber-500/30 rounded font-bold ml-auto">
+                      <Send className="w-3 h-3" /> Gửi duyệt
+                    </button>
+                  )}
+                </td>
+              </>
+            )}
+          />
+        </div>
+      )}
+
+      {/* === PriceList Modal === */}
+      {showPL && (
+        <Modal title="Tạo bảng giá" onClose={() => setShowPL(false)}>
+          <div className="space-y-4">
+            <label className="block">
+              <span className="text-xs font-semibold text-slate-300 mb-1 block">Tiêu đề</span>
+              <input className={F} value={plForm.title}
+                onChange={e => setPlForm(f => ({ ...f, title: e.target.value }))} />
+            </label>
+            <label className="block">
+              <span className="text-xs font-semibold text-slate-300 mb-1 block">Product ID</span>
+              <input className={F} value={plForm.product_id}
+                onChange={e => setPlForm(f => ({ ...f, product_id: e.target.value }))} />
+            </label>
+            <label className="block">
+              <span className="text-xs font-semibold text-slate-300 mb-1 block">Giá niêm yết (VND)</span>
+              <input type="number" className={F} value={plForm.list_price} min={0}
+                onChange={e => setPlForm(f => ({ ...f, list_price: parseFloat(e.target.value) || 0 }))} />
+            </label>
+            <label className="block">
+              <span className="text-xs font-semibold text-slate-300 mb-1 block">Từ ngày</span>
+              <input type="date" className={F} value={plForm.effective_from}
+                onChange={e => setPlForm(f => ({ ...f, effective_from: e.target.value }))} />
+            </label>
+            <label className="block">
+              <span className="text-xs font-semibold text-slate-300 mb-1 block">Đến ngày (không bắt buộc)</span>
+              <input type="date" className={F} value={plForm.effective_to}
+                onChange={e => setPlForm(f => ({ ...f, effective_to: e.target.value }))} />
+            </label>
+            <label className="block">
+              <span className="text-xs font-semibold text-slate-300 mb-1 block">Ghi chú</span>
+              <textarea className={`${F} resize-none`} rows={2} value={plForm.notes}
+                onChange={e => setPlForm(f => ({ ...f, notes: e.target.value }))} />
+            </label>
+            <div className="flex justify-end gap-2">
+              <button onClick={() => setShowPL(false)}
+                className="px-4 py-2 bg-slate-800 text-slate-300 text-xs font-bold rounded-lg hover:bg-slate-700">
+                Huỷ
+              </button>
+              <button onClick={savePL} disabled={plSubmitting}
+                className="px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold rounded-lg disabled:bg-slate-800 disabled:text-slate-500">
+                {plSubmitting ? 'Đang lưu...' : 'Lưu'}
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
+
+      {/* === DiscountPolicy Modal === */}
+      {showDP && (
+        <Modal title="Tạo chính sách chiết khấu" onClose={() => setShowDP(false)}>
+          <div className="space-y-4">
+            <label className="block">
+              <span className="text-xs font-semibold text-slate-300 mb-1 block">Tiêu đề</span>
+              <input className={F} value={dpForm.title}
+                onChange={e => setDpForm(f => ({ ...f, title: e.target.value }))} />
+            </label>
+            <label className="block">
+              <span className="text-xs font-semibold text-slate-300 mb-1 block">
+                Product IDs (phẩy, trống = toàn cục)
+              </span>
+              <input className={F} placeholder="P1,P2"
+                value={dpForm.product_ids.join(',')}
+                onChange={e => setDpForm(f => ({
+                  ...f,
+                  product_ids: e.target.value.split(',').map(s => s.trim()).filter(Boolean),
+                }))} />
+            </label>
+            <label className="block">
+              <span className="text-xs font-semibold text-slate-300 mb-1 block">Category IDs (phẩy)</span>
+              <input className={F} placeholder="C1,C2"
+                value={dpForm.category_ids.join(',')}
+                onChange={e => setDpForm(f => ({
+                  ...f,
+                  category_ids: e.target.value.split(',').map(s => s.trim()).filter(Boolean),
+                }))} />
+            </label>
+
+            {/* Tier editor */}
+            <div>
+              <div className="flex items-center justify-between mb-2">
+                <span className="text-xs font-semibold text-slate-300">Các bậc chiết khấu</span>
+                <button onClick={addTier}
+                  className="text-xs text-amber-400 hover:text-amber-300 flex items-center gap-1">
+                  <Plus className="w-3 h-3" /> Thêm bậc
+                </button>
+              </div>
+              <div className="space-y-2">
+                {dpForm.tiers.map((tier, i) => (
+                  <div key={i} className="flex items-center gap-2 text-xs">
+                    <span className="text-slate-600 w-4 shrink-0">{i + 1}.</span>
+                    <input type="number" className={`${F} w-16`} placeholder="Từ"
+                      min={1} value={tier.min_qty}
+                      onChange={e => {
+                        const v = parseInt(e.target.value, 10);
+                        setDpForm(f => ({
+                          ...f,
+                          tiers: f.tiers.map((t, idx) =>
+                            idx === i ? { ...t, min_qty: v || 1 } : t
+                          ),
+                        }));
+                        setTierErr(null);
+                      }} />
+                    <span className="text-slate-600">—</span>
+                    <input type="number" className={`${F} w-16`} placeholder="Đến (∞)"
+                      min={1} value={tier.max_qty ?? ''}
+                      onChange={e => {
+                        const v = parseInt(e.target.value, 10);
+                        setDpForm(f => ({
+                          ...f,
+                          tiers: f.tiers.map((t, idx) =>
+                            idx === i ? { ...t, max_qty: isNaN(v) ? null : v } : t
+                          ),
+                        }));
+                        setTierErr(null);
+                      }} />
+                    <input type="number" className={`${F} w-14`} placeholder="%"
+                      min={0} max={100} value={tier.percent}
+                      onChange={e => {
+                        const v = parseFloat(e.target.value);
+                        setDpForm(f => ({
+                          ...f,
+                          tiers: f.tiers.map((t, idx) =>
+                            idx === i ? { ...t, percent: v || 0 } : t
+                          ),
+                        }));
+                        setTierErr(null);
+                      }} />
+                    <span className="text-slate-600">%</span>
+                    {dpForm.tiers.length > 1 && (
+                      <button onClick={() => removeTier(i)}
+                        className="text-rose-400 hover:text-rose-300 ml-auto">
+                        <X className="w-4 h-4" />
+                      </button>
+                    )}
+                  </div>
+                ))}
+                {tierErr && (
+                  <div className="text-rose-400 text-[10px] flex items-center gap-1">
+                    <AlertCircle className="w-3 h-3" /> {tierErr}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <TierPreview tiers={dpForm.tiers} />
+
+            <label className="block">
+              <span className="text-xs font-semibold text-slate-300 mb-1 block">Từ ngày</span>
+              <input type="date" className={F} value={dpForm.effective_from}
+                onChange={e => setDpForm(f => ({ ...f, effective_from: e.target.value }))} />
+            </label>
+            <label className="block">
+              <span className="text-xs font-semibold text-slate-300 mb-1 block">Đến ngày (không bắt buộc)</span>
+              <input type="date" className={F} value={dpForm.effective_to}
+                onChange={e => setDpForm(f => ({ ...f, effective_to: e.target.value }))} />
+            </label>
+
+            <div className="flex justify-end gap-2">
+              <button onClick={() => setShowDP(false)}
+                className="px-4 py-2 bg-slate-800 text-slate-300 text-xs font-bold rounded-lg hover:bg-slate-700">
+                Huỷ
+              </button>
+              <button onClick={saveDP} disabled={dpSubmitting}
+                className="px-4 py-2 bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold rounded-lg disabled:bg-slate-800 disabled:text-slate-500">
+                {dpSubmitting ? 'Đang lưu...' : 'Lưu'}
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
+    </div>
+  );
+};
+
+// ---- Shared components ----
+
+function Table({
+  columns,
+  loading,
+  rows,
+  renderRow,
+}: {
+  columns: string[];
+  loading: boolean;
+  rows: any[];
+  renderRow: (row: any) => React.ReactNode;
+}) {
+  return (
+    <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden shadow-xl">
+      <div className="overflow-x-auto">
+        <table className="w-full text-left text-xs border-collapse">
+          <thead>
+            <tr className="border-b border-slate-800 bg-slate-950/70 text-slate-400">
+              {columns.map((col, i) => (
+                <th key={i} className="p-4 font-semibold">{col}</th>
+              ))}
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-800/60 text-slate-300">
+            {loading ? (
+              <tr>
+                <td colSpan={columns.length} className="p-8 text-center text-slate-500">
+                  <Loader2 className="w-4 h-4 inline animate-spin mr-1" /> Đang tải...
+                </td>
+              </tr>
+            ) : rows.length === 0 ? (
+              <tr>
+                <td colSpan={columns.length} className="p-8 text-center text-slate-500">
+                  Chưa có dữ liệu.
+                </td>
+              </tr>
+            ) : (
+              rows.map((row, i) => (
+                <tr key={row.id ?? i} className="hover:bg-slate-800/40">
+                  {renderRow(row)}
+                </tr>
+              ))
+            )}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+function Modal({
+  title, onClose, children,
+}: {
+  title: string;
+  onClose: () => void;
+  children: React.ReactNode;
+}) {
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm">
+      <div className="w-full max-w-lg bg-slate-900 border border-slate-800 rounded-2xl shadow-2xl p-6 space-y-4">
+        <div className="flex items-center justify-between">
+          <h3 className="font-extrabold text-white text-sm">{title}</h3>
+          <button onClick={onClose} className="text-slate-400 hover:text-white">
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+export default PolicyManager;

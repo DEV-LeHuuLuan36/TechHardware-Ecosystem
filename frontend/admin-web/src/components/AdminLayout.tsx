@@ -14,38 +14,77 @@ import {
   Users,
   LogOut,
   ExternalLink,
-  ShieldAlert
+  KeyRound,
+  ShieldAlert,
 } from 'lucide-react';
+import { useAuth, Role } from '../context/AuthContext';
 
 interface AdminLayoutProps {
   children: React.ReactNode;
 }
 
-const NAV_ITEMS = [
-  { name: 'Dashboard', path: '/dashboard', icon: LayoutDashboard },
-  { name: 'Products Catalog', path: '/products', icon: Cpu },
-  { name: 'Categories', path: '/categories', icon: FolderTree },
-  { name: 'Specs & Compatibility', path: '/compatibility', icon: Wrench },
-  { name: 'Pricing & Discounts', path: '/pricing', icon: BadgePercent },
-  { name: 'Warranty Policies', path: '/warranty', icon: ShieldCheck },
-  { name: 'Customer Orders', path: '/orders', icon: ShoppingBag },
-  { name: 'Knowledge Base', path: '/knowledge', icon: Database },
-  { name: 'Documents & Parser', path: '/documents', icon: FileText },
-  { name: 'AI / LLM Settings', path: '/ai-settings', icon: Bot },
-  { name: 'Users & RBAC', path: '/users', icon: Users },
+interface NavItem {
+  name: string;
+  path: string;
+  icon: React.ComponentType<{ className?: string }>;
+  allowedRoles: Role[];
+}
+
+// T1.1 RBAC: each nav item is gated by allowedRoles. The SALES user sees
+// only items they can read; SYSTEM_ADMIN sees everything.
+const NAV_ITEMS: NavItem[] = [
+  { name: 'Dashboard', path: '/dashboard', icon: LayoutDashboard,
+    allowedRoles: ['SALES', 'PRODUCT_ADMIN', 'SALES_MANAGER', 'SYSTEM_ADMIN'] },
+  { name: 'Products Catalog', path: '/products', icon: Cpu,
+    allowedRoles: ['SALES', 'PRODUCT_ADMIN', 'SALES_MANAGER', 'SYSTEM_ADMIN'] },
+  { name: 'Categories', path: '/categories', icon: FolderTree,
+    allowedRoles: ['SALES', 'PRODUCT_ADMIN', 'SALES_MANAGER', 'SYSTEM_ADMIN'] },
+  { name: 'Specs & Compatibility', path: '/compatibility', icon: Wrench,
+    allowedRoles: ['SALES', 'PRODUCT_ADMIN', 'SALES_MANAGER', 'SYSTEM_ADMIN'] },
+  { name: 'Pricing & Discounts', path: '/pricing', icon: BadgePercent,
+    allowedRoles: ['PRODUCT_ADMIN', 'SYSTEM_ADMIN'] },
+  { name: 'Policy Approval', path: '/policies/queue', icon: ShieldAlert,
+    allowedRoles: ['SALES_MANAGER', 'SYSTEM_ADMIN'] },
+  { name: 'Warranty Policies', path: '/warranty', icon: ShieldCheck,
+    allowedRoles: ['PRODUCT_ADMIN', 'SYSTEM_ADMIN'] },
+  { name: 'Customer Orders', path: '/orders', icon: ShoppingBag,
+    allowedRoles: ['SALES', 'PRODUCT_ADMIN', 'SALES_MANAGER', 'SYSTEM_ADMIN'] },
+  { name: 'Knowledge Base', path: '/knowledge', icon: Database,
+    allowedRoles: ['SALES', 'PRODUCT_ADMIN', 'SALES_MANAGER', 'SYSTEM_ADMIN'] },
+  { name: 'Documents & Parser', path: '/documents', icon: FileText,
+    allowedRoles: ['PRODUCT_ADMIN', 'SYSTEM_ADMIN'] },
+  { name: 'Approval Queue', path: '/documents/queue', icon: ShieldAlert,
+    allowedRoles: ['SALES_MANAGER', 'SYSTEM_ADMIN'] },
+  { name: 'AI / LLM Settings', path: '/ai-settings', icon: Bot,
+    allowedRoles: ['SYSTEM_ADMIN'] },
+  { name: 'Users & RBAC', path: '/users', icon: Users,
+    allowedRoles: ['SYSTEM_ADMIN'] },
 ];
+
+const ROLE_BADGE: Record<Role, { label: string; className: string }> = {
+  SALES: { label: 'Sales', className: 'text-blue-400' },
+  PRODUCT_ADMIN: { label: 'Product Admin', className: 'text-cyan-400' },
+  SALES_MANAGER: { label: 'Sales Manager', className: 'text-amber-400' },
+  SYSTEM_ADMIN: { label: 'Superuser', className: 'text-emerald-400' },
+};
 
 export const AdminLayout: React.FC<AdminLayoutProps> = ({ children }) => {
   const location = useLocation();
   const navigate = useNavigate();
+  const { user, logout, hasRole } = useAuth();
 
   const handleLogout = () => {
-    localStorage.removeItem('th_admin_token');
-    localStorage.removeItem('th_admin_user');
+    logout();
+    // AuthContext.logout also fires a redirect; this is a defensive fallback
+    // in case the listener hasn't run yet.
     navigate('/login');
   };
 
   const isActive = (path: string) => location.pathname === path;
+
+  const visibleNav = NAV_ITEMS.filter((item) => hasRole(...item.allowedRoles));
+
+  const roleBadge = user ? ROLE_BADGE[user.role] : null;
 
   return (
     <div className="min-h-screen flex bg-slate-950 text-slate-100 font-sans">
@@ -67,7 +106,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({ children }) => {
 
           {/* Nav Links */}
           <nav className="p-3 space-y-1">
-            {NAV_ITEMS.map((item) => {
+            {visibleNav.map((item) => {
               const Icon = item.icon;
               const active = isActive(item.path);
 
@@ -102,24 +141,40 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({ children }) => {
           </a>
 
           <div className="flex items-center justify-between pt-1">
-            <div className="flex items-center gap-2">
-              <div className="w-7 h-7 rounded-full bg-cyan-500/20 border border-cyan-500/40 flex items-center justify-center text-cyan-400 font-bold text-xs">
-                A
+            <div className="flex items-center gap-2 min-w-0">
+              <div className="w-7 h-7 rounded-full bg-cyan-500/20 border border-cyan-500/40 flex items-center justify-center text-cyan-400 font-bold text-xs shrink-0">
+                {user?.username?.[0]?.toUpperCase() ?? '?'}
               </div>
-              <div>
-                <div className="text-xs font-bold text-white leading-none">admin</div>
-                <span className="text-[10px] text-emerald-400 font-semibold">SUPERUSER</span>
+              <div className="min-w-0">
+                <div className="text-xs font-bold text-white leading-none truncate">
+                  {user?.username ?? '...'}
+                </div>
+                {roleBadge && (
+                  <span className={`text-[10px] font-semibold ${roleBadge.className}`}>
+                    {roleBadge.label.toUpperCase()}
+                  </span>
+                )}
               </div>
             </div>
 
-            <button
-              onClick={handleLogout}
-              type="button"
-              className="p-1.5 rounded text-slate-400 hover:text-rose-400 hover:bg-slate-800 transition-colors"
-              title="Logout"
-            >
-              <LogOut className="w-4 h-4" />
-            </button>
+            <div className="flex items-center gap-1">
+              <button
+                onClick={() => navigate('/change-password')}
+                type="button"
+                className="p-1.5 rounded text-slate-400 hover:text-cyan-400 hover:bg-slate-800 transition-colors"
+                title="Đổi mật khẩu"
+              >
+                <KeyRound className="w-4 h-4" />
+              </button>
+              <button
+                onClick={handleLogout}
+                type="button"
+                className="p-1.5 rounded text-slate-400 hover:text-rose-400 hover:bg-slate-800 transition-colors"
+                title="Đăng xuất"
+              >
+                <LogOut className="w-4 h-4" />
+              </button>
+            </div>
           </div>
         </div>
       </aside>
@@ -128,7 +183,8 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({ children }) => {
       <div className="flex-1 flex flex-col min-w-0 overflow-y-auto">
         {/* Top bar */}
         <header className="h-16 px-8 bg-slate-900/60 backdrop-blur-md border-b border-slate-800 flex items-center justify-between sticky top-0 z-30">
-          <div className="text-xs text-slate-400">
+          <div className="text-xs text-slate-400 flex items-center gap-2">
+            <ShieldAlert className="w-3.5 h-3.5 text-slate-500" />
             System Environment: <span className="text-emerald-400 font-semibold">FastAPI + MongoDB (tech_hardware_db)</span>
           </div>
 
@@ -145,9 +201,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({ children }) => {
         </header>
 
         {/* Page Content */}
-        <main className="flex-1 p-8">
-          {children}
-        </main>
+        <main className="flex-1 p-8">{children}</main>
       </div>
     </div>
   );
