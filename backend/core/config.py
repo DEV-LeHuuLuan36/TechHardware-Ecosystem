@@ -12,23 +12,35 @@ class Settings(BaseSettings):
     BACKEND_PORT: int = 8000
     
     # MongoDB configuration
+    ENV: str = "dev"
     MONGODB_URI: str = "mongodb://127.0.0.1:27017"
     MONGODB_DATABASE: str = "tech_hardware_db"
-    
+    MONGODB_URI_PROD: str = ""
+
+    @property
+    def EFFECTIVE_MONGODB_URI(self) -> str:
+        if self.ENV == "prod" and self.MONGODB_URI_PROD:
+            return self.MONGODB_URI_PROD
+        return self.MONGODB_URI
+
     # Security & Auth
     JWT_SECRET: str = "super-secret-jwt-key-techhardware-2026-secure-token"
     JWT_ALGORITHM: str = "HS256"
-    JWT_EXPIRE_MINUTES: int = 1440  # 24 hours
-    
-    # Default Admin Account
-    ADMIN_USERNAME: str = "admin"
-    ADMIN_EMAIL: str = "admin@techhardware.com"
-    ADMIN_PASSWORD: str = "admin123"
-    
+    JWT_EXPIRE_MINUTES: int = 480  # 8 hours (NFR-09: JWT exp <= 8h)
+
+    # T1.1: removed ADMIN_USERNAME/EMAIL/PASSWORD fields — the legacy
+    # ``admin/admin123`` default account is no longer auto-seeded. Four demo
+    # users (SALES/PRODUCT_ADMIN/SALES_MANAGER/SYSTEM_ADMIN) are seeded via
+    # ``scripts/seed_data.py`` instead.
+
     # AI / LLM Configuration (Strict local Ollama runtime)
     OLLAMA_BASE_URL: str = "http://127.0.0.1:11434"
     OLLAMA_MODEL: str = "llama3.1:8b"
     OLLAMA_NUM_CTX: int = 16384
+    # HTTP timeout (seconds) for each Ollama request. Override via
+    # ``OLLAMA_HTTP_TIMEOUT`` env var; tests set this to a short value
+    # so a stuck Ollama daemon fails the test fast instead of hanging.
+    OLLAMA_HTTP_TIMEOUT: float = 180.0
     
     # Media / Cloudinary (Optional)
     CLOUDINARY_CLOUD_NAME: str = ""

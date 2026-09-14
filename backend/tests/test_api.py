@@ -29,17 +29,21 @@ async def test_health_endpoint():
 
 @pytest.mark.asyncio
 async def test_admin_login():
+    """T1.1: legacy admin/admin123 is gone. Login with the new SYSTEM_ADMIN."""
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         res = await client.post("/api/v1/auth/login", json={
-            "username": "admin",
-            "password": "admin123"
+            "username": "sysadmin",
+            "password": "SysAdm@2026"
         })
-        assert res.status_code == 200
+        assert res.status_code == 200, res.text
         data = res.json()
         assert "access_token" in data
         assert data["token_type"] == "bearer"
-        assert data["user"]["role"] == "admin"
+        assert data["user"]["role"] == "SYSTEM_ADMIN"
+        # T1.1: full user payload includes id, email, full_name.
+        for field in ("id", "username", "email", "full_name", "role", "is_active"):
+            assert field in data["user"], f"missing field {field} in user payload"
 
 @pytest.mark.asyncio
 async def test_list_products_and_categories():
@@ -147,24 +151,24 @@ async def test_ai_config():
         assert "openai" not in str(data).lower()
 
 @pytest.mark.asyncio
-async def test_ai_grounded_fallback_when_ollama_offline():
+async def test_ai_grounded_fallback_when_ollama_offline(monkeypatch):
     from services.ai import ai_service
-    original_url = ai_service.ollama_provider.base_url
-    try:
-        # Simulate Ollama offline by redirecting to unreachable port
-        ai_service.ollama_provider.base_url = "http://127.0.0.1:54321"
-        transport = httpx.ASGITransport(app=app)
-        async with httpx.AsyncClient(transport=transport, base_url="http://test", timeout=15.0) as client:
-            res = await client.post("/api/v1/ai/chat", json={
-                "message": "Ryzen 7 7800X3D dùng với RAM DDR4 được không?",
-                "mode": "qa"
-            })
-            assert res.status_code == 200
-            data = res.json()
-            assert data["model_used"] == "Hardware Advisory Grounded Engine"
-            assert "KHÔNG TƯƠNG THÍCH VỚI RAM DDR4" in data["reply"]
-    finally:
-        ai_service.ollama_provider.base_url = original_url
+    # Simulate Ollama offline by redirecting to unreachable port.
+    # monkeypatch.setattr auto-restores after the test, so no state
+    # leaks to subsequent tests even if this test aborts.
+    monkeypatch.setattr(
+        ai_service.ollama_provider, "base_url", "http://127.0.0.1:54321"
+    )
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test", timeout=15.0) as client:
+        res = await client.post("/api/v1/ai/chat", json={
+            "message": "Ryzen 7 7800X3D dùng với RAM DDR4 được không?",
+            "mode": "qa"
+        })
+        assert res.status_code == 200
+        data = res.json()
+        assert data["model_used"] == "Hardware Advisory Grounded Engine"
+        assert "KHÔNG TƯƠNG THÍCH VỚI RAM DDR4" in data["reply"]
 
 @pytest.mark.asyncio
 async def test_ai_cache_invalidation():

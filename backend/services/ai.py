@@ -69,8 +69,11 @@ class OllamaProvider(BaseLLMProvider):
         * NEVER raises ``HTTPException`` or any other exception that would
           bypass the ``AIService.chat()`` fallback path.
 
-    Timeout is 180s to accommodate cold model load on a 4 GB VRAM GPU
-    (RTX 3050 Laptop) and large-context offload.
+    Timeout is configurable via ``settings.OLLAMA_HTTP_TIMEOUT`` (180s
+    default) to accommodate cold model load on a 4 GB VRAM GPU (RTX 3050
+    Laptop) and large-context offload. Tests override this env var to a
+    short value so a stuck Ollama daemon fails fast instead of hanging
+    the whole pytest run.
     """
 
     def __init__(
@@ -78,10 +81,14 @@ class OllamaProvider(BaseLLMProvider):
         base_url: str = settings.OLLAMA_BASE_URL,
         model: str = settings.OLLAMA_MODEL,
         num_ctx: int = settings.OLLAMA_NUM_CTX,
+        timeout: Optional[float] = None,
     ):
         self.base_url = base_url.rstrip("/")
         self.model = model
         self.num_ctx = int(num_ctx)
+        # Honor explicit override; otherwise read from settings (which
+        # honors ``OLLAMA_HTTP_TIMEOUT`` env var, including in tests).
+        self.timeout = float(timeout if timeout is not None else settings.OLLAMA_HTTP_TIMEOUT)
 
     async def generate(self, messages: List[Dict[str, str]]) -> Optional[str]:
         """
@@ -93,8 +100,9 @@ class OllamaProvider(BaseLLMProvider):
         request.
         """
         try:
-            # Extended timeout for 4GB VRAM GPU cold load / long context offload.
-            async with httpx.AsyncClient(timeout=180.0) as client:
+            # Timeout sourced from settings.OLLAMA_HTTP_TIMEOUT so tests
+            # can shorten it via the ``OLLAMA_HTTP_TIMEOUT`` env var.
+            async with httpx.AsyncClient(timeout=self.timeout) as client:
                 res = await client.post(
                     f"{self.base_url}/api/chat",
                     json={
@@ -148,8 +156,8 @@ class OllamaProvider(BaseLLMProvider):
             return None
         except httpx.TimeoutException as e:
             logger.warning(
-                "Ollama request timed out after 180s for model '%s': %s",
-                self.model, e,
+                "Ollama request timed out after %ss for model '%s': %s",
+                self.timeout, self.model, e,
             )
             return None
         except httpx.HTTPError as e:

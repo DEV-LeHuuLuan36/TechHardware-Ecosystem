@@ -13,6 +13,12 @@ their own motor client, so they do not need this fixture either.
 """
 from __future__ import annotations
 
+import os
+
+# Match the root tests/conftest.py: tighten Ollama HTTP timeout so any
+# AI-touching test that happens to land here fails fast.
+os.environ.setdefault("OLLAMA_HTTP_TIMEOUT", "5")
+
 import pytest
 
 
