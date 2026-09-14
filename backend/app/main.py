@@ -2,9 +2,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from contextlib import asynccontextmanager
 from core.config import settings
-from core.database import connect_to_mongo, close_mongo_connection, get_database
-from core.security import get_password_hash
-from datetime import datetime
+from core.database import connect_to_mongo, close_mongo_connection
 
 # Import all API routers
 from api.v1.auth import router as auth_router
@@ -20,37 +18,28 @@ from api.v1.knowledge import router as knowledge_router
 from api.v1.documents import router as documents_router
 from api.v1.ai import router as ai_router
 from api.v1.health import router as health_router
+from api.v1.audit_logs import router as audit_logs_router
+from api.v1.policies import router as policies_router
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Startup
     await connect_to_mongo()
-    
-    # Ensure default admin account exists
-    db = get_database()
-    admin_user = await db["users"].find_one({"username": settings.ADMIN_USERNAME})
-    if not admin_user:
-        await db["users"].insert_one({
-            "username": settings.ADMIN_USERNAME,
-            "email": settings.ADMIN_EMAIL,
-            "full_name": "System Administrator",
-            "hashed_password": get_password_hash(settings.ADMIN_PASSWORD),
-            "role": "admin",
-            "is_admin": True,
-            "is_active": True,
-            "created_at": datetime.utcnow()
-        })
-        print(f"Default admin user created: {settings.ADMIN_USERNAME}")
-        
+    # T1.1: removed auto-seed of ``admin/admin123`` on startup.
+    # The four demo users (SALES, PRODUCT_ADMIN, SALES_MANAGER, SYSTEM_ADMIN)
+    # are seeded via ``scripts/seed_data.py`` instead, which gives explicit
+    # control and avoids the legacy default password being silently inserted.
     yield
     # Shutdown
     await close_mongo_connection()
+
 
 app = FastAPI(
     title=settings.PROJECT_NAME,
     description="High-performance Computer Hardware eCommerce, Compatibility Engine, Knowledge Base & AI Assistant REST API",
     version=settings.VERSION,
-    lifespan=lifespan
+    lifespan=lifespan,
 )
 
 # CORS Configuration
@@ -76,10 +65,13 @@ app.include_router(orders_router, prefix=api_v1_prefix)
 app.include_router(knowledge_router, prefix=api_v1_prefix)
 app.include_router(documents_router, prefix=api_v1_prefix)
 app.include_router(ai_router, prefix=api_v1_prefix)
+app.include_router(audit_logs_router, prefix=api_v1_prefix)
+app.include_router(policies_router, prefix=api_v1_prefix)
 app.include_router(health_router, prefix=api_v1_prefix)
 
 # Direct health endpoint for root monitoring
 app.include_router(health_router)
+
 
 @app.get("/")
 async def root():
@@ -87,5 +79,5 @@ async def root():
         "name": settings.PROJECT_NAME,
         "version": settings.VERSION,
         "docs_url": "/docs",
-        "status": "operational"
+        "status": "operational",
     }

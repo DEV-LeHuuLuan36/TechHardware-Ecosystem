@@ -11,9 +11,10 @@ class Database:
 db_instance = Database()
 
 async def connect_to_mongo():
-    logger.info(f"Connecting to MongoDB at {settings.MONGODB_URI}...")
+    uri = settings.EFFECTIVE_MONGODB_URI
+    logger.info(f"Connecting to MongoDB at {uri}...")
     db_instance.client = AsyncIOMotorClient(
-        settings.MONGODB_URI,
+        uri,
         maxPoolSize=50,
         minPoolSize=10,
         serverSelectionTimeoutMS=5000
