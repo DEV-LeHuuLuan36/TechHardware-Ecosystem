@@ -166,48 +166,88 @@ class CategoryResponse(CategoryBase):
     product_count: Optional[int] = 0
 
 # ================= PRODUCT =================
+# T2.1b — switched domain from PC components to finished consumer
+# electronics. Replaced (socket, ram_type, tdp_watt, form_factor,
+# compatibility_tags, scalar price/stock, warranty_months) with:
+#   model_family  — groups variants of the same device model
+#   variants[]    — one row per (storage, color, region) combo
+#   accessory_fits[] — list of model_family this accessory is compatible with
+#   warranty{}    — months + official/imported type + conditions_doc_id
+#   specs[]       — structured spec entries (key/value/unit/normalized)
+# Old fields are GONE per task T2.1b "BỎ" — see TASKLIST.md §T2.1b (a).
+from typing import List as _List
+
+class VariantSpec(BaseModel):
+    variant_sku: str = Field(..., description="Unique variant SKU: STORAGE-COLOR-REGION")
+    storage: Optional[str] = None
+    color: Optional[str] = None
+    region: Optional[str] = None  # "VN" | "US" | "JP" | ...
+    price: float = Field(..., ge=0)
+    stock_qty: int = Field(..., ge=0)
+
+
+class WarrantySpec(BaseModel):
+    months: int = Field(..., ge=0, le=120)
+    type: Literal["ChinhHang", "NhapKhau"]
+    conditions_doc_id: Optional[str] = None
+
+
+class ProductSpec(BaseModel):
+    key: str
+    value: str
+    unit: Optional[str] = None
+    normalized_value: Optional[str] = None
+
+
 class ProductBase(BaseModel):
     name: str
     slug: str
     category_id: str
     brand: str
-    price: float
-    original_price: Optional[float] = None
-    stock: int = 0
-    images: List[str] = []
-    thumbnail: Optional[str] = None
+    sku: str = Field(..., description="BR-04: unique SKU at the model level")
+    model_family: str = Field(..., description="e.g. 'iPhone 18 Pro', 'Galaxy S26'")
+    # BR-05: a Discontinued product MUST NOT be suggested for new quotes.
+    status: Literal["Active", "Discontinued"] = "Active"
+    variants: _List[VariantSpec] = Field(default_factory=list)
+    accessory_fits: _List[str] = Field(
+        default_factory=list,
+        description="List of model_family this accessory is compatible with; empty for non-accessories",
+    )
+    specs: _List[ProductSpec] = Field(default_factory=list)
     short_desc: Optional[str] = None
     description: Optional[str] = None
-    specifications: Dict[str, Any] = {}
-    compatibility_tags: Dict[str, Any] = {}  # socket: "LGA1700", memory: "DDR5", tdp_watts: 125, pcie_slot: "PCIe 4.0 x16"
-    warranty_months: int = 36
+    images: _List[str] = []
+    thumbnail: Optional[str] = None
+    warranty: Optional[WarrantySpec] = None
     is_featured: bool = False
-    # BR-05 (T2.1): a Discontinued product MUST NOT be suggested for new builds.
-    # Default "Active" so existing clients/tests that don't send this field keep
-    # working; seed_data.py migrates pre-existing rows to "Active".
-    status: Literal["Active", "Discontinued"] = "Active"
+
 
 class ProductCreate(ProductBase):
     pass
+
 
 class ProductUpdate(BaseModel):
     name: Optional[str] = None
     slug: Optional[str] = None
     category_id: Optional[str] = None
     brand: Optional[str] = None
-    price: Optional[float] = None
-    original_price: Optional[float] = None
-    stock: Optional[int] = None
-    images: Optional[List[str]] = None
-    thumbnail: Optional[str] = None
+    sku: Optional[str] = None
+    model_family: Optional[str] = None
+    status: Optional[Literal["Active", "Discontinued"]] = None
+    variants: Optional[_List[VariantSpec]] = None
+    accessory_fits: Optional[_List[str]] = None
+    specs: Optional[_List[ProductSpec]] = None
     short_desc: Optional[str] = None
     description: Optional[str] = None
-    specifications: Optional[Dict[str, Any]] = None
-    compatibility_tags: Optional[Dict[str, Any]] = None
-    warranty_months: Optional[int] = None
+    images: Optional[_List[str]] = None
+    thumbnail: Optional[str] = None
+    warranty: Optional[WarrantySpec] = None
     is_featured: Optional[bool] = None
-    # BR-05: admin toggles a product between Active and Discontinued.
-    status: Optional[Literal["Active", "Discontinued"]] = None
+
+
+class VariantResponse(VariantSpec):
+    pass
+
 
 class ProductResponse(ProductBase):
     id: str
