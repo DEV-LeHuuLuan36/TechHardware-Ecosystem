@@ -1,30 +1,50 @@
+// T2.1b — switched from PC components to finished consumer electronics.
+// Old fields (socket, memory, tdp_watts, wattage, form_factor, scalar price/stock,
+// warranty_months) are gone; the new shape mirrors the T2.1b product schema.
+
+export interface Variant {
+  variant_sku: string;
+  storage?: string;
+  color?: string;
+  region?: string;
+  price: number;
+  stock_qty: number;
+}
+
+export interface ProductSpec {
+  key: string;
+  value: string;
+  unit?: string;
+  normalized_value?: string;
+}
+
+export interface ProductWarranty {
+  months: number;
+  type: 'ChinhHang' | 'NhapKhau';
+  conditions_doc_id?: string;
+}
+
 export interface Product {
   id: string;
   name: string;
   slug: string;
   category_id: string;
   brand: string;
-  price: number;
-  original_price?: number;
-  stock: number;
-  images: string[];
-  thumbnail?: string;
+  sku: string;
+  model_family: string;
+  status: 'Active' | 'Discontinued';
+  variants: Variant[];
+  accessory_fits: string[];
+  specs: ProductSpec[];
   short_desc?: string;
   description?: string;
-  specifications: Record<string, any>;
-  compatibility_tags: {
-    socket?: string;
-    memory?: string;
-    tdp_watts?: number;
-    interface?: string;
-    form_factor?: string;
-    wattage?: number;
-    [key: string]: any;
-  };
-  warranty_months: number;
+  images: string[];
+  thumbnail?: string;
+  warranty?: ProductWarranty;
   is_featured: boolean;
   rating: number;
   review_count: number;
+  created_at?: string;
 }
 
 export interface Category {
@@ -34,9 +54,4 @@ export interface Category {
   icon?: string;
   description?: string;
   product_count?: number;
-}
-
-export interface CartItem {
-  product: Product;
-  quantity: number;
 }

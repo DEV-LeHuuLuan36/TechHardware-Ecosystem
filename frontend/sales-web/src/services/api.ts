@@ -37,8 +37,9 @@ export const categoriesAPI = {
 };
 
 export const compatibilityAPI = {
-  check: (product_ids: string[]) => api.post('/compatibility/check', { product_ids }),
-  getCompatibleParts: (params: { target_category_id: string; cpu_product_id?: string; motherboard_product_id?: string }) =>
+    check: (items: Array<{ category: string; product_id: string }>) =>
+    api.post('/compatibility/check', { items }),
+  getCompatibleParts: (params: { target_category_id: string; model_family?: string }) =>
     api.get('/compatibility/compatible-parts', { params }),
 };
 

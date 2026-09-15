@@ -42,17 +42,17 @@ const MODE_CONFIGS: Record<
   }
 > = {
   qa: {
-    label: 'Tư vấn Kỹ thuật & Tương thích',
+    label: 'Tư vấn Sản phẩm & Phụ kiện',
     icon: MessageSquareText,
-    description: 'Tra cứu thông số, đối soát socket CPU/Mainboard, chuẩn RAM và tính công suất nguồn',
-    placeholder: 'Hỏi về socket CPU, RAM DDR4/DDR5, công suất nguồn PSU...',
+    description: 'Tra cứu thiết bị công nghệ nguyên bộ, phụ kiện tương thích, giá sỉ và bảo hành',
+    placeholder: 'Hỏi về iPhone 18 Pro, ốp tương thích, báo giá sỉ...',
     welcomeMessage:
-      'Xin chào! Tôi là **SME Sales & Product Knowledge Copilot** chuyên gia tư vấn kỹ thuật phần cứng.\n\nTôi có thể tra cứu thông số chi tiết, kiểm tra tương thích socket AM5 / LGA1700, hỗ trợ chuẩn RAM và tính toán công suất nguồn (PSU) theo công thức chuẩn.\n\nBạn cần tra cứu thông số hoặc linh kiện nào?',
+      'Xin chào! Tôi là trợ lý tư vấn thiết bị công nghệ nguyên bộ.\n\nTôi có thể tra cứu sản phẩm (iPhone, Galaxy, MacBook, Xiaomi, OPPO...), kiểm tra tương thích phụ kiện (ốp, dây đồng hồ, củ sạc, cáp), báo giá sỉ theo bậc và tư vấn bảo hành chính hãng / nhập khẩu.\n\nBạn cần hỗ trợ gì?',
     quickPrompts: [
-      'Ryzen 7 7800X3D có dùng được với RAM DDR4 không?',
-      'Nguồn bao nhiêu Watt là đủ cho card ASUS TUF RTX 4080 Super?',
-      'Intel Core i9-14900K chạy main Z790 có tương thích không?',
-      'Chính sách bảo hành 1 đổi 1 và mã giảm giá TECH10 áp dụng ra sao?',
+      'iPhone 18 Pro có ốp nào chính hãng?',
+      'Báo giá 30 chiếc iPhone 18 Pro 256GB kèm ốp',
+      'Dây đồng hồ 42mm có lắp được vào Apple Watch 46mm không?',
+      'Củ sạc 20W có sạc được iPhone 18 Pro không?',
     ],
   },
   customer_reply: {
