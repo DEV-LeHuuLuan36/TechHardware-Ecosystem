@@ -99,9 +99,12 @@ async def _active_policies(now: datetime) -> List[Dict[str, Any]]:
 async def _compute_product_hash() -> str:
     """Stable SHA-256 over the products snapshot.
 
-    Only the fields that actually influence the AI copilot's answers
-    are hashed (id, name, slug, status, price, brand). Anything else
-    is marketing noise and shouldn't cause a snapshot bump.
+    Includes the fields that influence AI copilot answers:
+    - Root: id, name, slug, status, brand
+    - variants[]: variant_sku, price, stock_qty
+    T2.1b: removed price/original_price from root (now inside variants).
+    Including variants in the hash ensures a snapshot bump when a variant
+    price or stock changes — LLM must see fresh data after variant edits.
     """
     db = get_database()
     rows: List[Dict[str, Any]] = []
@@ -109,15 +112,40 @@ async def _compute_product_hash() -> str:
         cursor = db["products"].find(
             {},
             projection={
-                "_id": 1, "name": 1, "slug": 1, "status": 1,
-                "price": 1, "original_price": 1, "brand": 1,
+                "_id": 1,
+                "name": 1,
+                "slug": 1,
+                "status": 1,
+                "brand": 1,
+                "variants": 1,
             },
         )
         async for p in cursor:
-            rows.append({k: p.get(k) for k in (
-                "_id", "name", "slug", "status", "price",
-                "original_price", "brand",
-            )})
+            # T2.1b schema: price lives in variants[].price.
+            # Include the first variant's price as a signal for queries that
+            # don't specify a variant (e.g. "iPhone 18 Pro price").
+            raw_variants = p.get("variants") or []
+            first_price = None
+            all_variant_prices = []
+            all_variant_stocks = []
+            for v in raw_variants:
+                if isinstance(v, dict):
+                    all_variant_prices.append(v.get("price"))
+                    all_variant_stocks.append(v.get("stock_qty"))
+                    if first_price is None:
+                        first_price = v.get("price")
+            rows.append(
+                {
+                    "_id": str(p.get("_id") or ""),
+                    "name": p.get("name"),
+                    "slug": p.get("slug"),
+                    "status": p.get("status"),
+                    "brand": p.get("brand"),
+                    "first_variant_price": first_price,
+                    "all_variant_prices": all_variant_prices,
+                    "all_variant_stocks": all_variant_stocks,
+                }
+            )
     except Exception as exc:
         logger.warning("KnowledgeBuilder: product hash skipped (%s)", exc)
         return hashlib.sha256(b"<unavailable>").hexdigest()
