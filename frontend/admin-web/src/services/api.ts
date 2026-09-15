@@ -337,3 +337,17 @@ export const aiAPI = {
     selected_product_ids?: string[];
   }) => api.post('/ai/chat', data),
 };
+
+// T1.2b — Multi-format ingestion. Mirrors backend/api/v1/ingestion.py.
+export const ingestionAPI = {
+  preview: (formData: FormData) => api.post('/ingestion/preview', formData, {
+    headers: { 'Content-Type': 'multipart/form-data' },
+  }),
+  commit: (data: any) => api.post('/ingestion/commit', data),
+  uploadDocuments: (formData: FormData) => api.post('/ingestion/upload-document', formData, {
+    headers: { 'Content-Type': 'multipart/form-data' },
+  }),
+  uploadImages: (formData: FormData) => api.post('/ingestion/upload-images', formData, {
+    headers: { 'Content-Type': 'multipart/form-data' },
+  }),
+};

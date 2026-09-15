@@ -16,6 +16,7 @@ import { DocumentManager } from './pages/admin/DocumentManager';
 import { ApprovalQueue } from './pages/admin/ApprovalQueue';
 import { PolicyManager } from './pages/admin/PolicyManager';
 import { PolicyApproval } from './pages/admin/PolicyApproval';
+import { Ingestion } from './pages/admin/Ingestion';
 import { AISettings } from './pages/AISettings';
 import { Users } from './pages/Users';
 import { ChangePassword } from './pages/ChangePassword';
@@ -109,6 +110,16 @@ export const App: React.FC = () => {
             <ProtectedRoute allowedRoles={ADMIN_OR_PRODUCT_ADMIN}>
               <AdminLayout>
                 <DocumentManager />
+              </AdminLayout>
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/ingestion"
+          element={
+            <ProtectedRoute allowedRoles={ADMIN_OR_PRODUCT_ADMIN}>
+              <AdminLayout>
+                <Ingestion />
               </AdminLayout>
             </ProtectedRoute>
           }
