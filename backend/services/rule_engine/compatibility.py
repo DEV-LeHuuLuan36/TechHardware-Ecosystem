@@ -1,63 +1,44 @@
-"""T2.1 — Compatibility checks (pure functions).
+"""T2.1b — Compatibility checks for finished consumer electronics (pure functions).
 
-Extracted from services.compatibility.CompatibilityService so they can be
-unit-tested without HTTP, MongoDB, or AI dependencies. Public-facing
-checks return an Issue | None — None means OK.
+Four checks, each with one public function returning ``Issue | None``:
+
+  - ``check_accessory_fits``  — phụ kiện (ốp, dây đồng hồ) có vừa model không
+  - ``check_charger_wattage`` — củ sạc có đủ công suất cho thiết bị
+  - ``check_band_size``       — dây đồng hồ có khớp kích thước vỏ
+  - ``check_cable_type``      — cáp có khớp cổng thiết bị
+
+Also keeps ``check_discontinued`` (BR-05) from T2.1 — unchanged.
+
+Issue levels:
+  "error"   — incompatibility, the sale must NOT proceed
+  "warning" — physical / electrical limit, proceed with care
+  "info"    — neutral confirmation
+  "blocker" — BR-05; product is Discontinued, must not be suggested
 """
 from __future__ import annotations
 
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from schemas import CompatibilityIssue
 
-# Issue levels follow the existing API contract:
-#   "error"   — incompatibility, the build must NOT proceed
-#   "warning" — physical clearance / tight power, proceed with care
-#   "info"    — neutral confirmation
-# T2.1 added "blocker" — BR-05 forbids recommending a Discontinued product;
-#   unlike "warning", a blocker removes the product from recommendations
-#   and the F-block does not emit a price line for it.
 BLOCKER = "blocker"
 
 
 # ---------------------------------------------------------------------------
-# Field helpers (product dicts in this project store the values in two
-# places: ``compatibility_tags`` (preferred, normalised) and ``specifications``
-# (free-form). We read both for resilience.)
+# Field helpers
 # ---------------------------------------------------------------------------
 
-def _socket_of(product: Optional[Dict[str, Any]]) -> str:
+def _accessory_fits_of(product: Optional[Dict[str, Any]]) -> List[str]:
+    if not product:
+        return []
+    raw = product.get("accessory_fits") or []
+    return [str(x).strip() for x in raw if x]
+
+
+def _model_family_of(product: Optional[Dict[str, Any]]) -> str:
     if not product:
         return ""
-    tags = product.get("compatibility_tags") or {}
-    specs = product.get("specifications") or {}
-    raw = tags.get("socket") or specs.get("socket") or ""
-    return str(raw).strip().upper()
-
-
-def _memory_of(product: Optional[Dict[str, Any]]) -> str:
-    if not product:
-        return ""
-    tags = product.get("compatibility_tags") or {}
-    specs = product.get("specifications") or {}
-    raw = (
-        tags.get("memory")
-        or tags.get("memory_type")
-        or specs.get("memory")
-        or specs.get("memory_type")
-        or specs.get("memory_support")
-        or ""
-    )
-    return str(raw).strip().upper()
-
-
-def _form_factor_of(product: Optional[Dict[str, Any]]) -> str:
-    if not product:
-        return ""
-    tags = product.get("compatibility_tags") or {}
-    specs = product.get("specifications") or {}
-    raw = tags.get("form_factor") or specs.get("form_factor") or ""
-    return str(raw).strip().upper()
+    return str(product.get("model_family") or "").strip()
 
 
 def _name_of(product: Optional[Dict[str, Any]]) -> str:
@@ -66,103 +47,41 @@ def _name_of(product: Optional[Dict[str, Any]]) -> str:
     return str(product.get("name") or product.get("id") or "?")
 
 
+def _spec_value(product: Optional[Dict[str, Any]], key: str) -> Optional[str]:
+    """Look up a spec by key from the structured ``specs[]`` array."""
+    if not product:
+        return None
+    for s in product.get("specs") or []:
+        if isinstance(s, dict) and s.get("key") == key:
+            v = s.get("value")
+            if v is not None:
+                return str(v).strip()
+    # Tolerate the old free-form ``specifications`` dict too.
+    legacy = product.get("specifications") or {}
+    v = legacy.get(key)
+    if v is not None:
+        return str(v).strip()
+    return None
+
+
+def _parse_watt(value: Optional[str]) -> Optional[int]:
+    if value is None:
+        return None
+    s = value.replace("W", "").replace("w", "").strip()
+    try:
+        return int(float(s))
+    except (TypeError, ValueError):
+        return None
+
+
 # ---------------------------------------------------------------------------
 # Public checks
 # ---------------------------------------------------------------------------
 
-def check_socket(
-    cpu: Optional[Dict[str, Any]], mb: Optional[Dict[str, Any]]
-) -> Optional[CompatibilityIssue]:
-    """CPU vs Motherboard socket match. None == OK.
-
-    Returns an Issue(level="error") on mismatch, Issue(level="info") on match
-    (so the consumer sees a confirmation in the build report).
-    """
-    if not cpu or not mb:
-        return None
-    cs, ms = _socket_of(cpu), _socket_of(mb)
-    if not cs or not ms:
-        # If either side has no socket info, we cannot conclude incompatibility.
-        return None
-    if cs != ms:
-        return CompatibilityIssue(
-            level="error",
-            component_a=_name_of(cpu),
-            component_b=_name_of(mb),
-            message=f"Incompatible Sockets: CPU uses {cs}; motherboard supports {ms}.",
-        )
-    return CompatibilityIssue(
-        level="info",
-        component_a=_name_of(cpu),
-        component_b=_name_of(mb),
-        message=f"Socket Match: both components use {cs}.",
-    )
-
-
-def check_ram_type(
-    mb: Optional[Dict[str, Any]], ram: Optional[Dict[str, Any]]
-) -> Optional[CompatibilityIssue]:
-    """Motherboard memory standard vs RAM memory standard."""
-    if not mb or not ram:
-        return None
-    mm, rm = _memory_of(mb), _memory_of(ram)
-    if not mm or not rm:
-        return None
-    # Some specs say "DDR5-5600, DDR4-3200" — we only flag if there's a
-    # *primary* mismatch where one side is exclusively the other standard.
-    if mm == rm:
-        return None
-    # Tolerate mb spec that lists both DDR4 and DDR5 (rare boards).
-    if rm in mm:
-        return None
-    return CompatibilityIssue(
-        level="error",
-        component_a=_name_of(mb),
-        component_b=_name_of(ram),
-        message=f"Memory Standard Mismatch: motherboard requires {mm}, but RAM is {rm}.",
-    )
-
-
-def check_form_factor(
-    case: Optional[Dict[str, Any]], mb: Optional[Dict[str, Any]]
-) -> Optional[CompatibilityIssue]:
-    """Motherboard form factor vs case supported list. Warning only."""
-    if not case or not mb:
-        return None
-    mf = _form_factor_of(mb)
-    case_tags = (case.get("compatibility_tags") or {})
-    case_specs = (case.get("specifications") or {})
-    supported = (
-        case_tags.get("supported_motherboards")
-        or case_specs.get("supported_motherboards")
-        or case_specs.get("form_factor_support")
-        or ""
-    )
-    supported = str(supported).upper()
-    if not mf or not supported:
-        return None
-    if mf in supported:
-        return None
-    return CompatibilityIssue(
-        level="warning",
-        component_a=_name_of(mb),
-        component_b=_name_of(case),
-        message=(
-            f"Check Physical Clearance: motherboard is {mf}; case supports "
-            f"{supported}. Please verify case specs."
-        ),
-    )
-
-
 def check_discontinued(
     product: Optional[Dict[str, Any]],
 ) -> Optional[CompatibilityIssue]:
-    """BR-05: a Discontinued product MUST NOT be suggested for new builds.
-
-    Returns a ``level='blocker'`` Issue. The build is reported incompatible
-    (downstream consumers can still price the historical record but MUST
-    not let the customer add this to a new order).
-    """
+    """BR-05 — unchanged from T2.1."""
     if not product:
         return None
     status = product.get("status")
@@ -178,3 +97,154 @@ def check_discontinued(
             ),
         )
     return None
+
+
+def check_accessory_fits(
+    accessory: Optional[Dict[str, Any]],
+    target_product: Optional[Dict[str, Any]],
+) -> Optional[CompatibilityIssue]:
+    """Ốp / dây đồng hồ / phụ kiện: trả về Issue nếu không vừa model.
+
+    Cả hai sản phẩm có thể cùng là accessory, hoặc accessory + thiết bị.
+    Nếu sản phẩm không có trường ``accessory_fits``, coi như không phải
+    phụ kiện tương thích — không phát hành issue (tránh false-positive).
+    """
+    if not accessory or not target_product:
+        return None
+    fits = _accessory_fits_of(accessory)
+    if not fits:
+        return None
+    target_family = _model_family_of(target_product)
+    if not target_family:
+        return None
+    if target_family in fits:
+        return CompatibilityIssue(
+            level="info",
+            component_a=_name_of(accessory),
+            component_b=_name_of(target_product),
+            message=(
+                f"Phụ kiện vừa model: \"{_name_of(accessory)}\" tương thích "
+                f"với model_family \"{target_family}\"."
+            ),
+        )
+    return CompatibilityIssue(
+        level="error",
+        component_a=_name_of(accessory),
+        component_b=_name_of(target_product),
+        message=(
+            f"Không tương thích: \"{_name_of(accessory)}\" không vừa "
+            f"model \"{target_family}\" (vừa: {', '.join(fits)})."
+        ),
+    )
+
+
+def check_charger_wattage(
+    charger: Optional[Dict[str, Any]],
+    device: Optional[Dict[str, Any]],
+) -> Optional[CompatibilityIssue]:
+    """Củ sạc phải có công suất >= công suất sạc tối đa của thiết bị.
+
+    Mức cảnh báo:
+      charger_w < device_max_w  → error (sạc chậm / không đủ)
+      charger_w > device_max_w   → warning (nóng / sạc quá mức)
+      đủ                         → info
+    """
+    if not charger or not device:
+        return None
+    charger_w = _parse_watt(_spec_value(charger, "wattage") or _spec_value(charger, "power"))
+    device_max = _parse_watt(_spec_value(device, "max_charging_wattage") or _spec_value(device, "charging_wattage"))
+    if charger_w is None or device_max is None:
+        return None
+    charger_name = _name_of(charger)
+    device_name = _name_of(device)
+    if charger_w < device_max:
+        return CompatibilityIssue(
+            level="error",
+            component_a=charger_name,
+            component_b=device_name,
+            message=(
+                f"Củ sạc không đủ: {charger_name} cho {charger_w}W, "
+                f"thiết bị {device_name} cần tối đa {device_max}W."
+            ),
+        )
+    if charger_w > device_max * 2:
+        return CompatibilityIssue(
+            level="warning",
+            component_a=charger_name,
+            component_b=device_name,
+            message=(
+                f"Vượt công suất: củ sạc {charger_name} {charger_w}W gấp hơn 2× "
+                f"khả năng {device_name} ({device_max}W); nóng & sạc quá mức."
+            ),
+        )
+    return CompatibilityIssue(
+        level="info",
+        component_a=charger_name,
+        component_b=device_name,
+        message=(
+            f"Sạc phù hợp: {charger_name} {charger_w}W đáp ứng "
+            f"khả năng {device_name} ({device_max}W)."
+        ),
+    )
+
+
+def check_band_size(
+    band: Optional[Dict[str, Any]],
+    watch: Optional[Dict[str, Any]],
+) -> Optional[CompatibilityIssue]:
+    """Dây đồng hồ có kích thước bằng cổ tay / vỏ đồng hồ hay không."""
+    if not band or not watch:
+        return None
+    band_size = _parse_watt(_spec_value(band, "band_size_mm"))
+    case_size = _parse_watt(_spec_value(watch, "case_size_mm") or _spec_value(watch, "case_mm"))
+    if band_size is None or case_size is None:
+        return None
+    band_name = _name_of(band)
+    watch_name = _name_of(watch)
+    if band_size == case_size:
+        return CompatibilityIssue(
+            level="info",
+            component_a=band_name,
+            component_b=watch_name,
+            message=f"Dây khớp: {band_size}mm vừa vỏ {watch_name} {case_size}mm.",
+        )
+    return CompatibilityIssue(
+        level="error",
+        component_a=band_name,
+        component_b=watch_name,
+        message=(
+            f"Dây lệch cỡ: {band_name} {band_size}mm không khớp "
+            f"vỏ {watch_name} {case_size}mm."
+        ),
+    )
+
+
+def check_cable_type(
+    cable: Optional[Dict[str, Any]],
+    device: Optional[Dict[str, Any]],
+) -> Optional[CompatibilityIssue]:
+    """Cáp USB-C, Lightning, MagSafe — so khớp với cổng thiết bị."""
+    if not cable or not device:
+        return None
+    cable_type = _spec_value(cable, "connector") or _spec_value(cable, "type")
+    device_port = _spec_value(device, "port") or _spec_value(device, "charging_port")
+    if not cable_type or not device_port:
+        return None
+    cable_name = _name_of(cable)
+    device_name = _name_of(device)
+    if cable_type.upper() == device_port.upper():
+        return CompatibilityIssue(
+            level="info",
+            component_a=cable_name,
+            component_b=device_name,
+            message=f"Cáp khớp cổng: {cable_type} ↔ {device_name}.",
+        )
+    return CompatibilityIssue(
+        level="error",
+        component_a=cable_name,
+        component_b=device_name,
+        message=(
+            f"Cáp không khớp cổng: {cable_name} ({cable_type}) ↔ "
+            f"{device_name} ({device_port})."
+        ),
+    )

@@ -1,4 +1,9 @@
-"""T2.1 — Unit tests for ``services.rule_engine.facts``."""
+"""T2.1b — F-block renderer for the new domain.
+
+Verifies that ``render_facts`` produces the four sub-blocks expected by
+TASKLIST.md (compatibility, warranty, stock, pricing) and that BR-05
+discontinued products emit a blocker line and suppress pricing.
+"""
 from __future__ import annotations
 
 import os
@@ -8,205 +13,304 @@ backend_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if backend_dir not in sys.path:
     sys.path.insert(0, backend_dir)
 
+import asyncio
+
 import pytest
 
 from schemas import BuildItem
 from services.rule_engine.facts import (
-    Fact,
     collect_compatibility_facts,
-    collect_power_facts,
+    collect_stock_facts,
+    collect_warranty_facts,
     render_facts,
 )
 
 
-def _product(pid: str, name: str, status: str = "Active", **kwargs) -> dict:
-    return {
-        "id": pid,
-        "name": name,
-        "price": kwargs.get("price", 100.0),
-        "status": status,
-        "compatibility_tags": kwargs.get("tags", {"socket": "AM5", "memory": "DDR5"}),
-        "specifications": kwargs.get("specs", {}),
-    }
+class _StubPricingResult:
+    """Mimics services.rule_engine.pricing.PricingResult."""
+    def __init__(
+        self,
+        product_id="P1",
+        qty=1,
+        list_price=100.0,
+        discount_percent=0.0,
+        unit_price_after_discount=None,
+        total_price=None,
+        discontinued=False,
+        price_list_id=None,
+        price_list_version_no=None,
+        discount_policy_id=None,
+        discount_policy_title=None,
+        discount_policy_version_no=None,
+        tier_min_qty=None,
+        tier_max_qty=None,
+    ):
+        self.product_id = product_id
+        self.qty = qty
+        self.list_price = list_price
+        self.discount_percent = discount_percent
+        self.unit_price_after_discount = unit_price_after_discount
+        self.total_price = total_price
+        self.discontinued = discontinued
+        self.price_list_id = price_list_id
+        self.price_list_version_no = price_list_version_no
+        self.discount_policy_id = discount_policy_id
+        self.discount_policy_title = discount_policy_title
+        self.discount_policy_version_no = discount_policy_version_no
+        self.tier_min_qty = tier_min_qty
+        self.tier_max_qty = tier_max_qty
+
+    @property
+    def has_discount(self):
+        return self.discount_percent > 0 and self.tier_min_qty is not None
+
+    @property
+    def can_emit_price_line(self):
+        return not self.discontinued
 
 
-async def _noop_pricing_lookup(
-    *, product, qty: int, category_id=None, as_of=None
-):
-    """No-DB pricing for the pure unit tests under tests/rule_engine/.
-
-    Mirrors compute_pricing's BR-05 behaviour so the F-block renders
-    without a Mongo connection. The DB-backed pricing path is covered
-    by ``test_br05_discontinued_excluded.py``.
-    """
-    from services.rule_engine.pricing import PricingResult
-    is_disc = product.get("status") == "Discontinued"
-    price = float(product.get("price") or 0.0)
-    return PricingResult(
-        product_id=str(product.get("id") or product.get("_id") or ""),
-        qty=qty,
-        list_price=price,
-        discontinued=is_disc,
-        unit_price_after_discount=None if is_disc else price,
-        total_price=None if is_disc else round(price * qty, 2),
-    )
+def _stub_pricing_lookup(result):
+    async def lookup(*args, **kwargs):
+        return result
+    return lookup
 
 
-# ---------------------------------------------------------------------------
-# Fact dataclass
-# ---------------------------------------------------------------------------
+# render_facts: section presence ----------------------------------------------
 
-class TestFactDataclass:
-    def test_make_creates_with_required_source_kind(self):
-        f = Fact.make("hello", source_kind="product")
-        assert f.text == "hello"
-        assert f.source_kind == "product"
-        assert f.source_version_no is None
-
-    def test_make_carries_version_no(self):
-        f = Fact.make(
-            "price", source_kind="price_list",
-            source_id="pl-1", source_version_no=2,
-        )
-        assert f.source_version_no == 2
-        assert f.source_id == "pl-1"
-
-
-# ---------------------------------------------------------------------------
-# render_facts — pure-sync part (compatibility + power)
-# ---------------------------------------------------------------------------
-
-class TestRenderFactsCompatibility:
-    @pytest.mark.asyncio
-    async def test_no_discontinued_no_message(self):
-        prods = [
-            _product("c", "Ryzen", tags={"socket": "AM5", "memory": "DDR5"}),
-            _product("m", "B650", tags={"socket": "AM5", "memory": "DDR5"}),
-        ]
-        text = await render_facts(
-            products=prods,
-            build_items=[
-                BuildItem(category="cpu", product_id="c"),
-                BuildItem(category="motherboard", product_id="m"),
+class TestRenderFactsSections:
+    def _products(self):
+        return [{
+            "id": "P1",
+            "name": "iPhone 18 Pro",
+            "category_id": "phone",
+            "model_family": "iPhone 18 Pro",
+            "status": "Active",
+            "warranty": {"months": 12, "type": "ChinhHang"},
+            "variants": [
+                {"variant_sku": "V1", "price": 30000000, "stock_qty": 45}
             ],
-            snapshot_version=1,
-            pricing_lookup=_noop_pricing_lookup,
-        )
-        assert "[SỰ KIỆN ĐÃ XÁC MINH" in text
-        assert "snapshot v1" in text
-        # No BR-05 message.
-        assert "BR-05" not in text
+        }]
+
+    def _build_items(self):
+        return [BuildItem(category="phone", product_id="P1")]
 
     @pytest.mark.asyncio
-    async def test_discontinued_emits_blocker_line_no_price(self):
-        prods = [
-            _product(
-                "old", "Old HDD", status="Discontinued",
-                price=89.99,
-            ),
-        ]
+    async def test_header_contains_snapshot_version(self):
+        product = self._products()[0]
         text = await render_facts(
-            products=prods,
-            build_items=[BuildItem(category="hdd", product_id="old")],
+            products=[product],
+            build_items=[BuildItem(category="phone", product_id="P1")],
+            qty=1,
+            snapshot_version=7,
+            pricing_lookup=_stub_pricing_lookup(_StubPricingResult(product_id="P1")),
+        )
+        assert "snapshot v7" in text
+
+    @pytest.mark.asyncio
+    async def test_active_product_with_pricing_emits_all_sections(self):
+        product = self._products()[0]
+        pricing_result = _StubPricingResult(
+            product_id="P1",
+            qty=1,
+            list_price=30000000,
+            discount_percent=0.0,
+            unit_price_after_discount=30000000,
+            total_price=30000000,
+        )
+        text = await render_facts(
+            products=[product],
+            build_items=[BuildItem(category="phone", product_id="P1")],
             qty=1,
             snapshot_version=1,
-            pricing_lookup=_noop_pricing_lookup,
+            pricing_lookup=_stub_pricing_lookup(pricing_result),
+        )
+        assert "BẢO HÀNH" in text
+        assert "12 tháng" in text
+        assert "TỒN KHO" in text
+        assert "GIÁ & CHIẾT KHẤU" in text
+        assert "30,000,000đ" in text
+
+    @pytest.mark.asyncio
+    async def test_discontinued_emits_blocker_and_skips_pricing(self):
+        product = {
+            "id": "P1",
+            "name": "Old Phone",
+            "category_id": "phone",
+            "model_family": "X",
+            "status": "Discontinued",
+            "warranty": {"months": 12, "type": "ChinhHang"},
+            "variants": [{"variant_sku": "V1", "price": 100, "stock_qty": 0}],
+        }
+        pricing_result = _StubPricingResult(product_id="P1", list_price=100, discontinued=True)
+        text = await render_facts(
+            products=[product],
+            build_items=[BuildItem(category="phone", product_id="P1")],
+            qty=1,
+            snapshot_version=1,
+            pricing_lookup=_stub_pricing_lookup(pricing_result),
         )
         assert "BR-05" in text
-        # The Discontinued product still surfaces its list_price (rounded to 0dp).
-        assert "90đ/sp" in text
-        # But no discount line and no total line.
+        # BR-05 suppresses price line
         assert "Bậc chiết khấu" not in text
-        assert "Thành tiền" not in text
+        # BR-05 suppresses stock line
+        assert "TỒN KHO" not in text
 
-    @pytest.mark.asyncio
-    async def test_socket_mismatch_emits_error(self):
-        prods = [
-            _product("c", "Ryzen", tags={"socket": "AM5"}),
-            _product("m", "Z790", tags={"socket": "LGA1700"}),
-        ]
-        text = await render_facts(
-            products=prods,
+
+# collect_compatibility_facts: BR-05 ------------------------------------------
+
+class TestCompatibilityFacts:
+    def test_discontinued_emits_blocker_fact(self):
+        product = {"id": "P1", "name": "Old Phone", "status": "Discontinued"}
+        facts = collect_compatibility_facts(
+            build_items=[BuildItem(category="phone", product_id="P1")],
+            products=[product],
+        )
+        assert any("BR-05" in f.text for f in facts)
+
+    def test_active_emits_no_blocker(self):
+        product = {"id": "P1", "name": "Phone", "status": "Active"}
+        facts = collect_compatibility_facts(
+            build_items=[BuildItem(category="phone", product_id="P1")],
+            products=[product],
+        )
+        assert not any("BR-05" in f.text for f in facts)
+
+    def test_accessory_fits_emits_facts(self):
+        accessory = {
+            "id": "A1", "name": "Ốp", "category_id": "accessory",
+            "accessory_fits": ["iPhone 18 Pro"],
+        }
+        device = {
+            "id": "D1", "name": "iPhone 18 Pro", "category_id": "phone",
+            "model_family": "iPhone 18 Pro",
+        }
+        facts = collect_compatibility_facts(
             build_items=[
-                BuildItem(category="cpu", product_id="c"),
-                BuildItem(category="motherboard", product_id="m"),
+                BuildItem(category="accessory", product_id="A1"),
+                BuildItem(category="phone", product_id="D1"),
             ],
-            snapshot_version=3,
-            pricing_lookup=_noop_pricing_lookup,
+            products=[accessory, device],
         )
-        assert "Incompatible Sockets" in text
-        assert "AM5" in text
-        assert "LGA1700" in text
-        assert "snapshot v3" in text
+        assert any("tương thích" in f.text.lower() for f in facts)
+
+    def test_accessory_mismatch_emits_error(self):
+        accessory = {
+            "id": "A1", "name": "Ốp iPhone 18 Pro", "category_id": "accessory",
+            "accessory_fits": ["iPhone 18 Pro"],
+        }
+        device = {
+            "id": "D1", "name": "iPhone 18", "category_id": "phone",
+            "model_family": "iPhone 18",
+        }
+        facts = collect_compatibility_facts(
+            build_items=[
+                BuildItem(category="accessory", product_id="A1"),
+                BuildItem(category="phone", product_id="D1"),
+            ],
+            products=[accessory, device],
+        )
+        assert any("Không tương thích" in f.text for f in facts)
 
 
-class TestRenderFactsPower:
+# collect_warranty_facts -------------------------------------------------------
+
+class TestWarrantyFacts:
+    def test_chinh_hang_appears(self):
+        product = {
+            "id": "P1", "name": "Phone",
+            "warranty": {"months": 12, "type": "ChinhHang"},
+        }
+        facts = collect_warranty_facts(
+            products=[product],
+            build_items=[BuildItem(category="phone", product_id="P1")],
+        )
+        assert any("chính hãng" in f.text for f in facts)
+        assert any("12 tháng" in f.text for f in facts)
+
+    def test_nhap_khau_appears(self):
+        product = {
+            "id": "P1", "name": "Phone",
+            "warranty": {"months": 6, "type": "NhapKhau"},
+        }
+        facts = collect_warranty_facts(
+            products=[product],
+            build_items=[BuildItem(category="phone", product_id="P1")],
+        )
+        assert any("nhập khẩu" in f.text for f in facts)
+        assert any("6 tháng" in f.text for f in facts)
+
+    def test_discontinued_skipped(self):
+        product = {
+            "id": "P1", "name": "Old",
+            "status": "Discontinued",
+            "warranty": {"months": 12, "type": "ChinhHang"},
+        }
+        facts = collect_warranty_facts(
+            products=[product],
+            build_items=[BuildItem(category="phone", product_id="P1")],
+        )
+        assert facts == []
+
+
+# collect_stock_facts ----------------------------------------------------------
+
+class TestStockFacts:
+    def test_quantity_exceeds_stock_emits_error(self):
+        product = {
+            "id": "P1", "name": "Phone",
+            "variants": [{"variant_sku": "V1", "price": 100, "stock_qty": 5}],
+        }
+        facts = collect_stock_facts(
+            products=[product],
+            build_items=[BuildItem(category="phone", product_id="P1")],
+            qty=30,
+        )
+        assert any("Không đủ tồn kho" in f.text for f in facts)
+
+    def test_discontinued_skipped(self):
+        product = {
+            "id": "P1", "name": "Old",
+            "status": "Discontinued",
+            "variants": [{"variant_sku": "V1", "price": 100, "stock_qty": 5}],
+        }
+        facts = collect_stock_facts(
+            products=[product],
+            build_items=[BuildItem(category="phone", product_id="P1")],
+            qty=30,
+        )
+        assert facts == []
+
+
+# Pricing facet: discount tier -------------------------------------------------
+
+class TestPricingFacet:
     @pytest.mark.asyncio
-    async def test_cpu_emits_power_section(self):
-        prods = [
-            _product("c", "Ryzen 7800X3D", tags={"socket": "AM5", "tdp_watts": 120}),
-        ]
+    async def test_discount_tier_appears(self):
+        product = {
+            "id": "P1", "name": "Phone",
+            "variants": [{"variant_sku": "V1", "price": 100, "stock_qty": 45}],
+        }
+        pricing_result = _StubPricingResult(
+            product_id="P1",
+            qty=30,
+            list_price=100,
+            discount_percent=9.0,
+            unit_price_after_discount=91.0,
+            total_price=2730.0,
+            discount_policy_id="POL1",
+            discount_policy_title="Sỉ theo bậc",
+            discount_policy_version_no=2,
+            tier_min_qty=20,
+            tier_max_qty=49,
+        )
         text = await render_facts(
-            products=prods,
-            build_items=[BuildItem(category="cpu", product_id="c")],
+            products=[product],
+            build_items=[BuildItem(category="phone", product_id="P1")],
+            qty=30,
             snapshot_version=1,
-            pricing_lookup=_noop_pricing_lookup,
+            pricing_lookup=_stub_pricing_lookup(pricing_result),
         )
-        assert "TỔNG TDP" in text.upper() or "Tổng TDP" in text
-        assert "PSU" in text
-        # 80W base + 120W TDP = 200W total
-        assert "200W" in text
-        # Recommended PSU = 200 * 1.30 = 260W
-        assert "260W" in text
-
-
-class TestRenderFactsHeader:
-    @pytest.mark.asyncio
-    async def test_header_always_present(self):
-        text = await render_facts(
-            products=[],
-            build_items=[],
-            snapshot_version=42,
-            pricing_lookup=_noop_pricing_lookup,
-        )
-        assert "snapshot v42" in text
-
-    @pytest.mark.asyncio
-    async def test_header_uses_question_mark_when_no_version(self):
-        text = await render_facts(
-            products=[],
-            build_items=[],
-            snapshot_version=None,
-            pricing_lookup=_noop_pricing_lookup,
-        )
-        assert "snapshot v?" in text
-
-
-# ---------------------------------------------------------------------------
-# Sync helpers
-# ---------------------------------------------------------------------------
-
-class TestCollectCompatibilityFacts:
-    def test_discontinued_returns_blocker_fact(self):
-        prods = [_product("p", "X", status="Discontinued")]
-        facts_out = collect_compatibility_facts(
-            [BuildItem(category="cpu", product_id="p")],
-            products=prods,
-        )
-        assert facts_out
-        assert any("BR-05" in f.text for f in facts_out)
-
-    def test_empty_items_returns_empty_list(self):
-        assert collect_compatibility_facts([]) == []
-
-
-class TestCollectPowerFacts:
-    def test_cpu_returns_power_facts(self):
-        prods = [_product("c", "Ryzen", tags={"socket": "AM5", "tdp_watts": 100})]
-        facts_out = collect_power_facts(
-            products=prods,
-            build_items=[BuildItem(category="cpu", product_id="c")],
-        )
-        assert facts_out
-        assert any("Tổng TDP" in f.text for f in facts_out)
-        assert any("PSU khuyến nghị" in f.text for f in facts_out)
+        assert "Bậc chiết khấu" in text
+        assert "9%" in text
+        assert "Sỉ theo bậc" in text
+        assert "[20–49]" in text

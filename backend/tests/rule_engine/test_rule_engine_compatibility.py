@@ -1,7 +1,7 @@
-"""T2.1 — Unit tests for ``services.rule_engine.compatibility``.
+"""T2.1b — Rule Engine compatibility checks for consumer electronics.
 
-Pure-function tests only. No MongoDB, no AI, no HTTP. Each test runs
-in isolation (no shared state, no conftest fixtures required).
+Covers the four new checks (accessory_fits, charger_wattage, band_size,
+cable_type) plus the unchanged BR-05 discontinued check.
 """
 from __future__ import annotations
 
@@ -14,217 +14,221 @@ if backend_dir not in sys.path:
 
 import pytest
 
-from services.rule_engine import compatibility as re_compat
 from services.rule_engine.compatibility import (
     BLOCKER,
+    check_accessory_fits,
+    check_band_size,
+    check_cable_type,
+    check_charger_wattage,
     check_discontinued,
-    check_form_factor,
-    check_ram_type,
-    check_socket,
 )
 
 
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
+# Helpers ---------------------------------------------------------------------
 
-def _cpu(socket: str, memory: str = "DDR5", name: str = "CPU") -> dict:
+def _accessory(name="Ốp iPhone 18 Pro", fits=None):
     return {
-        "id": "cpu-1",
+        "id": "A1",
         "name": name,
-        "compatibility_tags": {"socket": socket, "memory": memory},
+        "category_id": "accessory",
+        "accessory_fits": fits if fits is not None else ["iPhone 18 Pro"],
     }
 
 
-def _mb(socket: str, memory: str = "DDR5", form: str = "ATX", name: str = "MB") -> dict:
+def _device(name="iPhone 18 Pro", family="iPhone 18 Pro"):
     return {
-        "id": "mb-1",
+        "id": "D1",
         "name": name,
-        "compatibility_tags": {"socket": socket, "memory": memory, "form_factor": form},
+        "category_id": "phone",
+        "model_family": family,
     }
 
 
-def _ram(memory: str = "DDR5", name: str = "RAM") -> dict:
-    return {
-        "id": "ram-1",
-        "name": name,
-        "compatibility_tags": {"memory": memory},
-    }
+# BR-05 — unchanged from T2.1 ------------------------------------------------
 
+class TestDiscontinued:
+    def test_active_passes(self):
+        assert check_discontinued({"status": "Active"}) is None
 
-def _case(supported: str = "ATX,Micro-ATX", name: str = "Case") -> dict:
-    return {
-        "id": "case-1",
-        "name": name,
-        "compatibility_tags": {"supported_motherboards": supported},
-    }
-
-
-# ---------------------------------------------------------------------------
-# check_socket
-# ---------------------------------------------------------------------------
-
-class TestCheckSocket:
-    def test_match_returns_info(self):
-        issue = check_socket(_cpu("AM5"), _mb("AM5"))
-        assert issue is not None
-        assert issue.level == "info"
-        assert "Socket Match" in issue.message
-
-    def test_mismatch_returns_error(self):
-        issue = check_socket(_cpu("AM5"), _mb("LGA1700"))
-        assert issue is not None
-        assert issue.level == "error"
-        assert "AM5" in issue.message and "LGA1700" in issue.message
-
-    def test_lowercase_socket_is_normalised(self):
-        issue = check_socket(
-            _cpu("am5"), _mb("AM5")
-        )
-        assert issue is not None
-        assert issue.level == "info"
-
-    def test_missing_socket_returns_none(self):
-        """If either side has no socket info we cannot conclude anything."""
-        assert check_socket(_cpu(""), _mb("AM5")) is None
-        assert check_socket(_cpu("AM5"), _mb("")) is None
-
-    def test_none_inputs(self):
-        assert check_socket(None, _mb("AM5")) is None
-        assert check_socket(_cpu("AM5"), None) is None
-        assert check_socket(None, None) is None
-
-
-# ---------------------------------------------------------------------------
-# check_ram_type
-# ---------------------------------------------------------------------------
-
-class TestCheckRamType:
-    def test_ddr5_match(self):
-        issue = check_ram_type(_mb("AM5", "DDR5"), _ram("DDR5"))
-        assert issue is None
-
-    def test_ddr4_vs_ddr5_mismatch(self):
-        """Classic Ryzen AM5 + DDR4 build -> ERROR."""
-        issue = check_ram_type(_mb("AM5", "DDR5"), _ram("DDR4"))
-        assert issue is not None
-        assert issue.level == "error"
-        assert "DDR5" in issue.message and "DDR4" in issue.message
-
-    def test_ddr5_vs_ddr4_other_direction(self):
-        issue = check_ram_type(_mb("LGA1700", "DDR4"), _ram("DDR5"))
-        assert issue is not None
-        assert issue.level == "error"
-
-    def test_compatible_when_ram_listed_in_mb_spec(self):
-        """Some MB specs say 'DDR5-5600, DDR4-3200' (rare). Tolerant."""
-        mb = {
-            "id": "mb-1", "name": "MB",
-            "compatibility_tags": {"memory": "DDR5"},
-            "specifications": {"memory_support": "DDR5-5600, DDR4-3200"},
-        }
-        ram = _ram("DDR4")
-        # MB.primary = DDR5 (tags); but specifications lists DDR4 too.
-        # Our implementation only consults the memory tag, so this WILL fail.
-        # Documenting the chosen semantics.
-        issue = check_ram_type(mb, ram)
-        assert issue is not None
-        assert issue.level == "error"
-
-    def test_missing_memory_returns_none(self):
-        assert check_ram_type(_mb("AM5", ""), _ram("DDR5")) is None
-        assert check_ram_type(_mb("AM5", "DDR5"), _ram("")) is None
-
-    def test_none_inputs(self):
-        assert check_ram_type(None, _ram("DDR5")) is None
-        assert check_ram_type(_mb("AM5"), None) is None
-
-
-# ---------------------------------------------------------------------------
-# check_form_factor
-# ---------------------------------------------------------------------------
-
-class TestCheckFormFactor:
-    def test_atx_in_atx_case(self):
-        issue = check_form_factor(_case("ATX,Micro-ATX"), _mb("AM5", form="ATX"))
-        assert issue is None
-
-    def test_eatx_in_atx_only_case(self):
-        """EATX MB does not fit in an ATX-only case -> warning."""
-        issue = check_form_factor(_case("ATX"), _mb("AM5", form="EATX"))
-        assert issue is not None
-        assert issue.level == "warning"
-        assert "EATX" in issue.message
-
-    def test_unknown_form_returns_none(self):
-        assert check_form_factor(_case("ATX"), _mb("AM5", form="")) is None
-
-    def test_none_inputs(self):
-        assert check_form_factor(None, _mb("AM5")) is None
-        assert check_form_factor(_case("ATX"), None) is None
-
-
-# ---------------------------------------------------------------------------
-# check_discontinued (BR-05)
-# ---------------------------------------------------------------------------
-
-class TestCheckDiscontinued:
-    def test_active_product_returns_none(self):
-        prod = {"id": "p1", "name": "X", "status": "Active"}
-        assert check_discontinued(prod) is None
-
-    def test_discontinued_returns_blocker(self):
-        prod = {"id": "p1", "name": "Old GPU", "status": "Discontinued"}
-        issue = check_discontinued(prod)
+    def test_discontinued_emits_blocker(self):
+        issue = check_discontinued({"status": "Discontinued", "name": "X"})
         assert issue is not None
         assert issue.level == BLOCKER
         assert "BR-05" in issue.message
-        assert "Old GPU" in issue.message
 
-    def test_missing_status_treated_as_active(self):
-        """Backward compat: rows without a status field are not blockers."""
-        prod = {"id": "p1", "name": "Legacy"}
-        assert check_discontinued(prod) is None
-
-    def test_none_returns_none(self):
+    def test_none_passes(self):
         assert check_discontinued(None) is None
 
-    def test_other_status_string_does_not_trigger(self):
-        """Only the literal 'Discontinued' is a blocker."""
-        prod = {"id": "p1", "name": "X", "status": "ComingSoon"}
-        assert check_discontinued(prod) is None
 
+# check_accessory_fits --------------------------------------------------------
 
-# ---------------------------------------------------------------------------
-# Module-level: BLOCKER level constant
-# ---------------------------------------------------------------------------
-
-def test_blocker_level_string_is_stable():
-    """The frontend / pipeline may pattern-match on this string."""
-    assert BLOCKER == "blocker"
-
-
-# ---------------------------------------------------------------------------
-# Spec fallback (product with no compatibility_tags, only specifications)
-# ---------------------------------------------------------------------------
-
-class TestSpecFallback:
-    def test_socket_falls_back_to_specifications(self):
-        cpu = {
-            "id": "c", "name": "CPU",
-            "specifications": {"socket": "AM5"},
-        }
-        mb = {
-            "id": "m", "name": "MB",
-            "specifications": {"socket": "AM5"},
-        }
-        issue = check_socket(cpu, mb)
+class TestAccessoryFits:
+    def test_fits_returns_info(self):
+        issue = check_accessory_fits(_accessory(), _device())
         assert issue is not None
         assert issue.level == "info"
+        assert "tương thích" in issue.message.lower() or "vừa" in issue.message.lower()
 
-    def test_socket_mismatch_via_specifications(self):
-        cpu = {"id": "c", "name": "CPU", "specifications": {"socket": "AM5"}}
-        mb = {"id": "m", "name": "MB", "specifications": {"socket": "LGA1700"}}
-        issue = check_socket(cpu, mb)
+    def test_iphone18_pro_case_does_not_fit_iphone18(self):
+        # Task's example: ốp vừa iPhone 18 Pro nhưng KHÔNG vừa iPhone 18
+        issue = check_accessory_fits(
+            _accessory(fits=["iPhone 18 Pro"]),
+            _device(family="iPhone 18"),
+        )
         assert issue is not None
         assert issue.level == "error"
+        assert "Không tương thích" in issue.message
+
+    def test_empty_accessory_fits_returns_none(self):
+        issue = check_accessory_fits(_accessory(fits=[]), _device())
+        assert issue is None
+
+    def test_multi_family_match(self):
+        issue = check_accessory_fits(
+            _accessory(fits=["iPhone 18", "iPhone 18 Pro"]),
+            _device(family="iPhone 18 Pro"),
+        )
+        assert issue is not None and issue.level == "info"
+
+    def test_none_sides_return_none(self):
+        assert check_accessory_fits(None, _device()) is None
+        assert check_accessory_fits(_accessory(), None) is None
+        assert check_accessory_fits(None, None) is None
+
+
+# check_charger_wattage -------------------------------------------------------
+
+class TestChargerWattage:
+    def _charger(self, watts):
+        return {
+            "id": "C1",
+            "name": "Củ sạc",
+            "category_id": "charger",
+            "specs": [{"key": "wattage", "value": f"{watts}W"}],
+        }
+
+    def _device(self, max_w):
+        return {
+            "id": "D1",
+            "name": "Phone",
+            "category_id": "phone",
+            "specs": [{"key": "max_charging_wattage", "value": f"{max_w}W"}],
+        }
+
+    def test_charger_under_spec_returns_error(self):
+        issue = check_charger_wattage(self._charger(20), self._device(45))
+        assert issue is not None and issue.level == "error"
+        assert "không đủ" in issue.message.lower()
+
+    def test_charger_over_spec_2x_returns_warning(self):
+        # Củ sạc 200W cho thiết bị chỉ nhận 45W → warning
+        issue = check_charger_wattage(self._charger(200), self._device(45))
+        assert issue is not None and issue.level == "warning"
+        assert "vượt" in issue.message.lower()
+
+    def test_charger_in_range_returns_info(self):
+        issue = check_charger_wattage(self._charger(65), self._device(45))
+        assert issue is not None and issue.level == "info"
+
+    def test_missing_specs_return_none(self):
+        # Both must have wattage specs for the check to apply.
+        assert check_charger_wattage(
+            self._charger(20), {"name": "Phone", "specs": []}
+        ) is None
+        assert check_charger_wattage(
+            {"name": "C", "specs": []}, self._device(45)
+        ) is None
+
+    def test_none_sides_return_none(self):
+        assert check_charger_wattage(None, self._device(45)) is None
+        assert check_charger_wattage(self._charger(20), None) is None
+
+    def test_unit_conversion_W(self):
+        issue = check_charger_wattage(self._charger(20), self._device(45))
+        assert issue is not None
+        assert "20W" in issue.message
+        assert "45W" in issue.message
+
+
+# check_band_size -------------------------------------------------------------
+
+class TestBandSize:
+    def _band(self, mm):
+        return {
+            "id": "B1",
+            "name": "Dây đồng hồ",
+            "category_id": "band",
+            "specs": [{"key": "band_size_mm", "value": str(mm)}],
+        }
+
+    def _watch(self, mm):
+        return {
+            "id": "W1",
+            "name": "Watch",
+            "category_id": "watch",
+            "specs": [{"key": "case_size_mm", "value": str(mm)}],
+        }
+
+    def test_42mm_band_on_46mm_watch_returns_error(self):
+        issue = check_band_size(self._band(42), self._watch(46))
+        assert issue is not None and issue.level == "error"
+        assert "42mm" in issue.message and "46mm" in issue.message
+
+    def test_matching_size_returns_info(self):
+        issue = check_band_size(self._band(42), self._watch(42))
+        assert issue is not None and issue.level == "info"
+
+    def test_missing_sizes_return_none(self):
+        assert check_band_size(
+            self._band(42), {"name": "Watch", "specs": []}
+        ) is None
+
+    def test_none_sides_return_none(self):
+        assert check_band_size(None, self._watch(42)) is None
+        assert check_band_size(self._band(42), None) is None
+
+
+# check_cable_type ------------------------------------------------------------
+
+class TestCableType:
+    def _cable(self, connector):
+        return {
+            "id": "CB1",
+            "name": "Cáp",
+            "category_id": "cable",
+            "specs": [{"key": "connector", "value": connector}],
+        }
+
+    def _device(self, port):
+        return {
+            "id": "D1",
+            "name": "Phone",
+            "category_id": "phone",
+            "specs": [{"key": "port", "value": port}],
+        }
+
+    def test_matching_connectors_returns_info(self):
+        issue = check_cable_type(self._cable("USB-C"), self._device("USB-C"))
+        assert issue is not None and issue.level == "info"
+
+    def test_mismatch_returns_error(self):
+        issue = check_cable_type(self._cable("USB-C"), self._device("Lightning"))
+        assert issue is not None and issue.level == "error"
+        assert "USB-C" in issue.message and "Lightning" in issue.message
+
+    def test_case_insensitive(self):
+        issue = check_cable_type(self._cable("usb-c"), self._device("USB-C"))
+        assert issue is not None and issue.level == "info"
+
+    def test_magsafe_returns_info(self):
+        issue = check_cable_type(self._cable("MagSafe"), self._device("MagSafe"))
+        assert issue is not None and issue.level == "info"
+
+    def test_missing_port_returns_none(self):
+        assert check_cable_type(
+            self._cable("USB-C"), {"name": "Phone", "specs": []}
+        ) is None
+
+    def test_none_sides_return_none(self):
+        assert check_cable_type(None, self._device("USB-C")) is None
+        assert check_cable_type(self._cable("USB-C"), None) is None

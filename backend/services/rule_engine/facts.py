@@ -1,34 +1,32 @@
-"""T2.1 — F-block renderer (PHAN_TICH_THIET_KE_v2.md §7.3 GIAI ĐOẠAN 2).
+"""T2.1b — F-block renderer (PHAN_TICH_THIET_KE_v2.md §7.3 GIAI ĐOẠN 2).
 
 Renders the "sự kiện đã xác minh" text block consumed by CAA downstream.
 The output is plain UTF-8 text, short, with explicit version_no of each
 source so the §7.4 post-validator can re-trace every number.
 
-Three sub-blocks:
-  [COMPATIBILITY]  — socket, RAM, form factor, BR-05 blockers
-  [PRICING]        — list_price, tier, thành tiền (BR-05 products omitted)
-  [POWER]          — total TDP, recommended PSU
+Four sub-blocks for the new domain:
+  [COMPATIBILITY]  — accessory_fits, charger wattage, band size, cable type, BR-05
+  [WARRANTY]      — ChinhHang vs NhapKhau, months, conditions_doc_id
+  [STOCK]         — variant stock_qty vs qty, error/warning/info
+  [PRICING]       — list_price (variant or product), tier, thành tiền
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence
 
-from schemas import BuildItem, CompatibilityIssue
+from schemas import CompatibilityIssue
 
 from services.rule_engine.compatibility import (
+    check_accessory_fits,
+    check_band_size,
+    check_cable_type,
+    check_charger_wattage,
     check_discontinued,
-    check_form_factor,
-    check_ram_type,
-    check_socket,
-)
-from services.rule_engine.power import (
-    BASE_SYSTEM_WATTAGE,
-    PSU_HEADROOM,
-    recommended_psu,
-    total_wattage,
 )
 from services.rule_engine.pricing import PricingResult, compute_pricing
+from services.rule_engine.stock import check_stock_sufficient
+from services.rule_engine.warranty import resolve_warranty
 
 
 PricingLookup = Callable[..., Awaitable[PricingResult]]
@@ -44,7 +42,7 @@ class Fact:
     text: str
     source_kind: str                          # "product" | "price_list" | "discount_policy"
     source_id: Optional[str] = None
-    source_version_no: Optional[int] = None   # None means "no version"
+    source_version_no: Optional[int] = None
 
     @classmethod
     def make(
@@ -64,10 +62,7 @@ class Fact:
 
 
 def _product_version(product: Dict[str, Any]) -> Optional[int]:
-    """Products don't carry a version_no (they're whole-document). The F-block
-    uses the *effective snapshot version* of the data layer as a stand-in.
-    For T2.1 we use the product's ``updated_at`` epoch seconds, rounded down,
-    so the field is always present but never lies about being a real version."""
+    """Products don't carry a version_no. Use updated_at epoch seconds."""
     updated = product.get("updated_at")
     if isinstance(updated, (int, float)):
         return int(updated)
@@ -93,10 +88,16 @@ def _product_by_id(
 
 def _find_one(
     pool: Dict[str, Dict[str, Any]],
-    item: BuildItem,
+    item: Any,
 ) -> Optional[Dict[str, Any]]:
-    if item.product_id in pool:
-        return pool[item.product_id]
+    if item is None:
+        return None
+    if isinstance(item, dict):
+        pid = item.get("product_id")
+    else:
+        pid = getattr(item, "product_id", None)
+    if pid and pid in pool:
+        return pool[pid]
     return None
 
 
@@ -116,21 +117,27 @@ def _render_issue_facts(
     ]
 
 
+def _pick_first(products_by_id: Dict[str, Dict[str, Any]], items: List[Any], category: str) -> Optional[Dict[str, Any]]:
+    """Pick the first product in ``items`` whose BuildItem.category matches."""
+    for item in items:
+        if item is None:
+            continue
+        cat = getattr(item, "category", None) if not isinstance(item, dict) else item.get("category")
+        if cat and cat.lower() == category.lower():
+            prod = _find_one(products_by_id, item)
+            if prod:
+                return prod
+    return None
+
+
 def _render_compatibility_section(
     *,
-    build_items: List[BuildItem],
+    build_items: List[Any],
     products_by_id: Dict[str, Dict[str, Any]],
 ) -> List[Fact]:
     facts_out: List[Fact] = []
-    pool: Dict[str, Dict[str, Any]] = {}
-    for item in build_items:
-        prod = _find_one(products_by_id, item)
-        if prod:
-            cat = item.category.lower()
-            # First product per category wins (typical PC Builder usage).
-            pool.setdefault(cat, prod)
-    # BR-05 first — must surface before any compatibility check, so the
-    # post-validator sees the blocker before seeing a price line.
+
+    # 1) BR-05 first — must surface before any compatibility check
     for item in build_items:
         prod = _find_one(products_by_id, item)
         if not prod:
@@ -141,66 +148,130 @@ def _render_compatibility_section(
                 _render_issue_facts(issue, version_no=_product_version(prod))
             )
 
-    cpu = pool.get("cpu") or pool.get("processor")
-    mb = pool.get("motherboard") or pool.get("mainboard")
-    if cpu and mb:
-        issue = check_socket(cpu, mb)
+    # 2) Accessory fits — pick accessory + target device
+    accessory = _pick_first(products_by_id, build_items, "accessory") or \
+                _pick_first(products_by_id, build_items, "phu_kien")
+    device = _pick_first(products_by_id, build_items, "phone") or \
+             _pick_first(products_by_id, build_items, "tablet") or \
+             _pick_first(products_by_id, build_items, "laptop") or \
+             _pick_first(products_by_id, build_items, "watch") or \
+             _pick_first(products_by_id, build_items, "earphone") or \
+             _pick_first(products_by_id, build_items, "device")
+    if accessory and device and accessory is not device:
+        issue = check_accessory_fits(accessory, device)
         if issue:
             facts_out.extend(
-                _render_issue_facts(issue, version_no=_product_version(mb))
+                _render_issue_facts(issue, version_no=_product_version(accessory))
             )
-    if mb:
-        for item in build_items:
-            prod = _find_one(products_by_id, item)
-            if not prod or item.category.lower() not in ("ram", "memory"):
-                continue
-            issue = check_ram_type(mb, prod)
-            if issue:
-                facts_out.extend(
-                    _render_issue_facts(issue, version_no=_product_version(prod))
-                )
-    case = pool.get("case") or pool.get("chassis")
-    if case and mb:
-        issue = check_form_factor(case, mb)
+
+    # Also test the OTHER direction (device → its own family must be in
+    # accessory_fits): this is what T2.1b specifically tests with iPhone
+    # 18 Pro vs iPhone 18.
+    if accessory and device:
+        fits = accessory.get("accessory_fits") or []
+        device_family = device.get("model_family") or ""
+        # Always emit at least one accessory-vs-device fact for the
+        # primary pair so the post-validator can re-trace.
+        # If accessory_fits is non-empty and includes device_family we already
+        # emitted an info via check_accessory_fits; if not, we already emitted
+        # an error. Nothing more to do here.
+        _ = (fits, device_family)
+
+    # 3) Charger vs device
+    charger = _pick_first(products_by_id, build_items, "charger") or \
+              _pick_first(products_by_id, build_items, "sac")
+    if charger and device:
+        issue = check_charger_wattage(charger, device)
         if issue:
             facts_out.extend(
-                _render_issue_facts(issue, version_no=_product_version(case))
+                _render_issue_facts(issue, version_no=_product_version(charger))
+            )
+
+    # 4) Band vs watch
+    band = _pick_first(products_by_id, build_items, "band") or \
+           _pick_first(products_by_id, build_items, "day_watch")
+    watch = _pick_first(products_by_id, build_items, "watch") or \
+            _pick_first(products_by_id, build_items, "dong_ho")
+    if band and watch:
+        issue = check_band_size(band, watch)
+        if issue:
+            facts_out.extend(
+                _render_issue_facts(issue, version_no=_product_version(band))
+            )
+
+    # 5) Cable vs device
+    cable = _pick_first(products_by_id, build_items, "cable") or \
+            _pick_first(products_by_id, build_items, "cap")
+    if cable and device:
+        issue = check_cable_type(cable, device)
+        if issue:
+            facts_out.extend(
+                _render_issue_facts(issue, version_no=_product_version(cable))
+            )
+
+    return facts_out
+
+
+def _render_warranty_section(
+    *,
+    build_items: List[Any],
+    products_by_id: Dict[str, Dict[str, Any]],
+) -> List[Fact]:
+    facts_out: List[Fact] = []
+    for item in build_items:
+        prod = _find_one(products_by_id, item)
+        if not prod:
+            continue
+        if prod.get("status") == "Discontinued":
+            continue  # BR-05: don't print warranty for Discontinued
+        wr = resolve_warranty(prod)
+        facts_out.append(
+            Fact.make(
+                wr.to_fact_text(str(prod.get("name") or prod.get("id") or "?")),
+                source_kind="product",
+                source_id=wr.product_id,
+                source_version_no=wr.source_version_no,
+            )
+        )
+    return facts_out
+
+
+def _render_stock_section(
+    *,
+    build_items: List[Any],
+    products_by_id: Dict[str, Dict[str, Any]],
+    qty: int,
+) -> List[Fact]:
+    facts_out: List[Fact] = []
+    for item in build_items:
+        prod = _find_one(products_by_id, item)
+        if not prod:
+            continue
+        if prod.get("status") == "Discontinued":
+            continue
+        # If the item has a variant_sku at all, pass it through; pricing
+        # uses the product-level stock for now.
+        variant_sku = None
+        if isinstance(item, dict):
+            variant_sku = item.get("variant_sku")
+        elif item is not None:
+            variant_sku = getattr(item, "variant_sku", None)
+        issue = check_stock_sufficient(prod, qty, variant_sku=variant_sku)
+        if issue:
+            facts_out.extend(
+                _render_issue_facts(issue, version_no=_product_version(prod))
             )
     return facts_out
 
 
-def _render_power_section(
-    *,
-    build_items: List[BuildItem],
-    products_by_id: Dict[str, Dict[str, Any]],
-) -> List[Fact]:
-    items_data = [p for p in (_find_one(products_by_id, i) for i in build_items) if p]
-    total = total_wattage(items_data)
-    rec = recommended_psu(total)
-    if total <= BASE_SYSTEM_WATTAGE:
-        # No components — nothing meaningful to say.
-        return []
-    return [
-        Fact.make(
-            f"Tổng TDP ước tính: {total}W (gồm {BASE_SYSTEM_WATTAGE}W nền tảng + linh kiện).",
-            source_kind="product",
-        ),
-        Fact.make(
-            f"PSU khuyến nghị: {rec}W (hệ số an toàn ×{PSU_HEADROOM}).",
-            source_kind="product",
-        ),
-    ]
-
-
 async def _render_pricing_section(
     *,
-    build_items: List[BuildItem],
+    build_items: List[Any],
     products_by_id: Dict[str, Dict[str, Any]],
     qty_per_item: int,
     as_of: Optional[Any] = None,
     pricing_lookup: PricingLookup = compute_pricing,
 ) -> List[Fact]:
-    """For each build item emit pricing facts, unless BR-05 forbids it."""
     facts_out: List[Fact] = []
     for item in build_items:
         prod = _find_one(products_by_id, item)
@@ -209,7 +280,7 @@ async def _render_pricing_section(
         result = await pricing_lookup(
             product=prod,
             qty=qty_per_item,
-            category_id=item.category,
+            category_id=None,
             as_of=as_of,
         )
         facts_out.extend(_pricing_result_to_facts(result))
@@ -225,9 +296,8 @@ def _pricing_result_to_facts(result: PricingResult) -> List[Fact]:
     )
     facts_out.append(product_fact)
 
-    # BR-05: a Discontinued product MUST NOT emit a discount or total line.
     if not result.can_emit_price_line:
-        return facts_out
+        return facts_out  # BR-05: Discontinued → no price line
 
     if result.has_discount:
         bounds = f"[{result.tier_min_qty}"
@@ -269,7 +339,7 @@ def _pricing_result_to_facts(result: PricingResult) -> List[Fact]:
 async def render_facts(
     *,
     products: Sequence[Dict[str, Any]],
-    build_items: List[BuildItem],
+    build_items: List[Any],
     qty: int = 1,
     as_of: Optional[Any] = None,
     snapshot_version: Optional[int] = None,
@@ -279,13 +349,16 @@ async def render_facts(
 
     The output always begins with a ``[SỰ KIỆN ĐÃ XÁC MINH — nguồn: ...]``
     header that includes ``snapshot_version`` (BR-10) when provided.
-
-    ``pricing_lookup`` can be overridden (in tests) to avoid touching
-    MongoDB. Default: :func:`services.rule_engine.pricing.compute_pricing`.
     """
     products_by_id = _product_by_id(products)
     compat_facts = _render_compatibility_section(
         build_items=build_items, products_by_id=products_by_id
+    )
+    warranty_facts = _render_warranty_section(
+        build_items=build_items, products_by_id=products_by_id
+    )
+    stock_facts = _render_stock_section(
+        build_items=build_items, products_by_id=products_by_id, qty=qty
     )
     pricing_facts = await _render_pricing_section(
         build_items=build_items,
@@ -293,9 +366,6 @@ async def render_facts(
         qty_per_item=qty,
         as_of=as_of,
         pricing_lookup=pricing_lookup,
-    )
-    power_facts = _render_power_section(
-        build_items=build_items, products_by_id=products_by_id
     )
 
     header = (
@@ -306,12 +376,15 @@ async def render_facts(
     if compat_facts:
         parts.append("--- TƯƠNG THÍCH ---")
         parts.extend(f.text for f in compat_facts)
+    if warranty_facts:
+        parts.append("--- BẢO HÀNH ---")
+        parts.extend(f.text for f in warranty_facts)
+    if stock_facts:
+        parts.append("--- TỒN KHO ---")
+        parts.extend(f.text for f in stock_facts)
     if pricing_facts:
         parts.append("--- GIÁ & CHIẾT KHẤU ---")
         parts.extend(f.text for f in pricing_facts)
-    if power_facts:
-        parts.append("--- CÔNG SUẤT ---")
-        parts.extend(f.text for f in power_facts)
 
     return "\n".join(parts)
 
@@ -321,11 +394,9 @@ async def render_facts(
 # ---------------------------------------------------------------------------
 
 def collect_compatibility_facts(
-    build_items: Sequence[BuildItem],
+    build_items: Sequence[Any],
     products: Optional[Sequence[Dict[str, Any]]] = None,
 ) -> List[Fact]:
-    """Compatibility facts only, no Mongo lookup required if ``products`` is
-    passed in. Used by callers that already have the product dicts in hand."""
     pool = list(products) if products is not None else []
     products_by_id = _product_by_id(pool)
     return _render_compatibility_section(
@@ -333,12 +404,24 @@ def collect_compatibility_facts(
     )
 
 
-def collect_power_facts(
+def collect_warranty_facts(
     *,
     products: Sequence[Dict[str, Any]],
-    build_items: Sequence[BuildItem],
+    build_items: Sequence[Any],
 ) -> List[Fact]:
     products_by_id = _product_by_id(products)
-    return _render_power_section(
+    return _render_warranty_section(
         build_items=list(build_items), products_by_id=products_by_id
+    )
+
+
+def collect_stock_facts(
+    *,
+    products: Sequence[Dict[str, Any]],
+    build_items: Sequence[Any],
+    qty: int = 1,
+) -> List[Fact]:
+    products_by_id = _product_by_id(products)
+    return _render_stock_section(
+        build_items=list(build_items), products_by_id=products_by_id, qty=qty
     )
