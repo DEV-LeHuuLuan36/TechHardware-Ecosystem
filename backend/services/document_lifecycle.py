@@ -28,8 +28,11 @@ called directly from tests / scripts.
 from __future__ import annotations
 
 import difflib
+import logging
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
+
+logger = logging.getLogger(__name__)
 
 from fastapi import HTTPException, status
 
@@ -342,6 +345,20 @@ class DocumentLifecycleService:
                 # Don't propagate — the approval itself is valid; cache
                 # will be rebuilt on next chat request.
                 pass
+            # T2.2 BR-12: snapshot_version must bump whenever the set of
+            # approved versions changes. We rebuild after the in-memory
+            # cache is cleared so the next chat request reads the new
+            # snapshot. Failures here are non-fatal (the approval stands;
+            # CAA will rebuild on its next request).
+            try:
+                from services.knowledge_builder import knowledge_builder
+                await knowledge_builder.rebuild()
+            except Exception as exc:
+                logger.warning(
+                    "document_lifecycle: post-approve rebuild failed (%s); "
+                    "snapshot will lag until next rebuild.",
+                    exc,
+                )
         else:  # reject
             updated = await document_version_repo.update_status(
                 version_id,
@@ -428,6 +445,17 @@ class DocumentLifecycleService:
             ai_service.refresh_context()
         except Exception:
             pass
+        # T2.2 BR-12: expiring an Approved version changes the
+        # included set of the knowledge snapshot, so we rebuild.
+        try:
+            from services.knowledge_builder import knowledge_builder
+            await knowledge_builder.rebuild()
+        except Exception as exc:
+            logger.warning(
+                "document_lifecycle: post-expire rebuild failed (%s); "
+                "snapshot will lag until next rebuild.",
+                exc,
+            )
         return updated
 
     # ------------------------------------------------------------------

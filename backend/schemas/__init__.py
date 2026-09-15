@@ -443,6 +443,48 @@ class KnowledgeMatrixResponse(BaseModel):
     prompts: List[str]
     matrix: Dict[str, Dict[str, str]]  # doc_title -> prompt_name -> answer
 
+
+# T2.2 — KnowledgeSnapshot contract for the CAA layer (T3.1).
+class KnowledgeSnapshotDocVersion(BaseModel):
+    """One row of ``included_doc_versions``.
+
+    Carries enough info that the CAA layer (T3.1) can reference the
+    exact source for every citation without re-querying MongoDB.
+    """
+    doc_id: str
+    version_id: str
+    version_no: int
+    title: str
+    token_count: int
+
+
+class KnowledgeSnapshotPolicyVersion(BaseModel):
+    policy_id: str
+    version_no: int
+
+
+class KnowledgeSnapshotResponse(BaseModel):
+    """One immutable snapshot of the approved knowledge base.
+
+    ``snapshot_version`` is the foreign key every AI ``Message``
+    produced by T3.x will carry, so we can answer "what did the model
+    see?" months after the fact.
+    """
+    id: str
+    snapshot_version: int
+    built_at: datetime
+    included_doc_versions: List[KnowledgeSnapshotDocVersion]
+    included_policy_versions: List[KnowledgeSnapshotPolicyVersion]
+    product_data_hash: str
+    total_tokens: int
+
+
+class KnowledgeSnapshotVersionsResponse(BaseModel):
+    """Debug helper — returns all known snapshot versions, newest first."""
+    versions: List[int]
+    latest: Optional[int] = None
+
+
 # NOTE: The legacy ``DocumentResponse`` class used to live here with the
 # fields ``file_path`` and ``extracted_text_preview``. It was the schema
 # for the pre-T1.2 flat ``documents`` collection. T1.2 introduces a new
