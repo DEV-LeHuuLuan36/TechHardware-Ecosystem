@@ -545,4 +545,65 @@ class AIService:
             compatibility_assessment="Verified with TechHardware In-Context Knowledge Base."
         )
 
+    async def build_context_via_caa(
+        self,
+        query: str,
+        *,
+        qty: int = 1,
+        product_keywords: Optional[List[str]] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """Build the prompt via the T3.1 Context Assembly Algorithm.
+
+        Returns a dict with keys ``mode``, ``tokens_used``, ``C``, ``snapshot_version``,
+        ``segments``. Returns ``None`` when no snapshot has been built
+        yet OR when the extractor returns NO_DATA (BR-08) — in either
+        case the caller should fall back to the deterministic
+        ``build_knowledge_context`` path or refuse to call the LLM.
+
+        T3.1: this method is the OPT-IN entry point. The default
+        ``chat()`` path still uses ``build_knowledge_context`` so
+        existing behaviour is preserved until T4.1 is wired in.
+        """
+        try:
+            from services.context_assembly import (
+                ContextBuildOptions,
+                build_context,
+                NO_DATA,
+            )
+            from services.context_assembly.orchestrator import (
+                SnapshotNotBuilt,
+                ContextBudgetExceeded,
+            )
+        except ImportError:
+            return None
+
+        try:
+            build = await build_context(
+                ContextBuildOptions(
+                    query=query,
+                    qty=qty,
+                    product_keywords=product_keywords,
+                )
+            )
+        except (SnapshotNotBuilt, ContextBudgetExceeded) as exc:
+            logger.warning("AI: CAA build failed (%s); falling back to legacy context.", exc)
+            return None
+
+        if build.mode == NO_DATA:
+            return {
+                "mode": NO_DATA,
+                "tokens_used": build.tokens_used,
+                "C": build.C,
+                "snapshot_version": build.snapshot_version,
+                "segments": [s.__dict__ for s in build.segments],
+            }
+
+        return {
+            "mode": build.mode,
+            "tokens_used": build.tokens_used,
+            "C": build.C,
+            "snapshot_version": build.snapshot_version,
+            "segments": [s.__dict__ for s in build.segments],
+        }
+
 ai_service = AIService()
