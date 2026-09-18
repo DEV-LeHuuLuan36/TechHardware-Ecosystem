@@ -114,8 +114,16 @@ async def test_num_ctx_is_sent_in_options(monkeypatch, fake_token_count):
 async def test_warning_logged_when_prompt_exceeds_num_ctx(
     monkeypatch, fake_token_count, caplog
 ):
-    """Prompt > num_ctx -> WARNING log + result.truncated=True."""
-    fake_token_count["tokens"] = 17000   # > num_ctx (16384)
+    """Prompt > num_ctx -> WARNING log + result.truncated=True.
+
+    The gateway's pre-flight uses a character-based heuristic
+    (2.5 chars/token) — to trip it we need a prompt larger than
+    ``num_ctx * 2.5 = 16384 * 2.5 = 40961`` characters. We build a
+    50,000-char prompt here so the WARNING fires reliably.
+    """
+    fake_token_count["tokens"] = 17000   # unused now (heuristic-only) but kept for back-compat
+
+    big_prompt = "a" * 50_000   # > 40961 → heuristic flags as truncated
 
     async def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(
@@ -144,7 +152,7 @@ async def test_warning_logged_when_prompt_exceeds_num_ctx(
     monkeypatch.setattr(_gw.httpx, "AsyncClient", _Client)
 
     with caplog.at_level("WARNING", logger="uvicorn.error"):
-        result = await gw.ask(LLMRequest(prompt="way too big", system="sys"))
+        result = await gw.ask(LLMRequest(prompt=big_prompt, system="sys"))
 
     assert result.ok is True
     assert result.truncated is True

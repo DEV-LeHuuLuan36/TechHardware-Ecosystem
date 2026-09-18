@@ -159,29 +159,26 @@ class LLMGateway:
             )
 
         # Pre-flight: estimate the rendered prompt length so we can warn
-        # before Ollama silently truncates. We join all message contents
-        # with a separator that approximates chat-template framing.
+        # before Ollama silently truncates. We use the character-based
+        # heuristic only — the live ``LlamaTokenizer`` is reserved for
+        # T3.1's budgeter (the authoritative gate for BR-11). Asking
+        # the live tokenizer here would multiply the user's perceived
+        # FALLBACK wait by the tokenizer's 3-attempt probe when Ollama
+        # is down, which violates NFR-10 (≤ 2s perceived wait).
+        #
+        # The heuristic over-counts Vietnamese (2.5 chars/token vs the
+        # 4 chars/token English estimate) so it errs on the side of
+        # WARNING the operator; it can never silently allow an
+        # over-budget prompt through because T3.1 budgeter runs first.
         flat_prompt = "\n".join((m.get("content") or "") for m in messages)
-        truncated = False
-        try:
-            # Imported lazily so this module stays importable in tests
-            # that do not configure the Ollama connection.
-            from core.tokenizer import LlamaTokenizer
-            approx_tokens = int(LlamaTokenizer.count(flat_prompt))
-            if approx_tokens > self.num_ctx:
-                logger.warning(
-                    "[T3.2 GATEWAY] Prompt token estimate (%d) EXCEEDS "
-                    "OLLAMA_NUM_CTX=%d. Ollama will likely truncate. "
-                    "Inspect the upstream context build (BR-11 / NFR-05).",
-                    approx_tokens, self.num_ctx,
-                )
-                truncated = True
-        except Exception as exc:  # noqa: BLE001
-            # Tokenizer probe must never break the request path.
-            logger.debug(
-                "[T3.2 GATEWAY] Pre-flight token probe failed (%s); "
-                "continuing without truncation check.",
-                exc,
+        approx_tokens = self._heuristic_token_estimate(flat_prompt)
+        truncated = approx_tokens > self.num_ctx
+        if truncated:
+            logger.warning(
+                "[T3.2 GATEWAY] Prompt token estimate (%d, heuristic) "
+                "EXCEEDS OLLAMA_NUM_CTX=%d. Ollama will likely truncate. "
+                "Inspect the upstream context build (BR-11 / NFR-05).",
+                approx_tokens, self.num_ctx,
             )
 
         payload = {
@@ -344,6 +341,22 @@ class LLMGateway:
 
     def model_label(self, model: Optional[str] = None) -> str:
         return self.DEFAULT_MODEL_LABEL_TEMPLATE.format(model=model or self.model)
+
+    @staticmethod
+    def _heuristic_token_estimate(text: str) -> int:
+        """Fast, sub-millisecond token estimate for the truncation WARNING.
+
+        Llama-3 tokenises Vietnamese characters at roughly 2.5-3 chars
+        per token (worse than the 4 chars/token English estimate). We
+        use a conservative 2.5 chars/token divisor so we **over**-count
+        for Vietnamese and err on the side of WARNING the operator. The
+        authoritative count is the live ``LlamaTokenizer`` and the
+        T3.1 budgeter; this heuristic only drives the gateway's
+        pre-flight WARNING — it cannot trigger BR-11 by itself.
+        """
+        if not text:
+            return 0
+        return max(int(len(text) / 2.5), 1)
 
     @staticmethod
     def _normalise_messages(req: LLMRequest) -> List[Dict[str, str]]:
