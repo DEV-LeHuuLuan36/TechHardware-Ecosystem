@@ -1,12 +1,14 @@
-from pydantic import BaseModel, EmailStr, Field
-from typing import Optional, List, Dict, Any, Literal
 from datetime import datetime
+from typing import Any, Dict, List, Literal, Optional
+
+from pydantic import BaseModel, ConfigDict, EmailStr, Field
+
 
 # ================= AUTH & USER =================
 class UserBase(BaseModel):
     username: str
     email: EmailStr
-    full_name: Optional[str] = None
+    full_name: str | None = None
     # Role must be one of Role.* values (see core/rbac.py).
     # Default SALES is the lowest-privilege role; admin must assign higher.
     role: str = "SALES"
@@ -21,7 +23,7 @@ class UserLogin(BaseModel):
 class UserResponse(UserBase):
     id: str
     is_active: bool = True
-    created_at: Optional[datetime] = None
+    created_at: datetime | None = None
 
 class Token(BaseModel):
     access_token: str
@@ -37,7 +39,7 @@ class UserCreateByAdmin(BaseModel):
     """UC-A04: admin creates a user with a specific role."""
     username: str = Field(..., min_length=3, max_length=64)
     email: EmailStr
-    full_name: Optional[str] = None
+    full_name: str | None = None
     password: str = Field(..., min_length=8)
     role: str = Field(..., description="One of SALES, PRODUCT_ADMIN, SALES_MANAGER, SYSTEM_ADMIN")
     is_active: bool = True
@@ -45,7 +47,7 @@ class UserCreateByAdmin(BaseModel):
 class UserUpdateRole(BaseModel):
     """UC-A05: admin changes another user's role."""
     role: str = Field(..., description="One of SALES, PRODUCT_ADMIN, SALES_MANAGER, SYSTEM_ADMIN")
-    is_active: Optional[bool] = None
+    is_active: bool | None = None
 
 # ================= DOCUMENT LIFECYCLE (T1.2) =================
 # All four T1.2 collections (documents, document_versions,
@@ -55,7 +57,7 @@ class UserUpdateRole(BaseModel):
 class DocumentBase(BaseModel):
     title: str
     file_type: str  # "pdf" | "docx" | "txt" | "md"
-    group_id: Optional[str] = None
+    group_id: str | None = None
 
 
 class DocumentCreate(DocumentBase):
@@ -81,15 +83,15 @@ class DocumentVersionResponse(BaseModel):
     status: str
     created_by: str
     created_at: datetime
-    submitted_at: Optional[datetime] = None
-    approved_by: Optional[str] = None
-    approved_at: Optional[datetime] = None
-    rejection_note: Optional[str] = None
+    submitted_at: datetime | None = None
+    approved_by: str | None = None
+    approved_at: datetime | None = None
+    rejection_note: str | None = None
 
 
 class DocumentVersionWithContent(DocumentVersionResponse):
     content_text: str
-    file_path: Optional[str] = None
+    file_path: str | None = None
     file_size: int = 0
 
 
@@ -100,12 +102,12 @@ class ApprovalDecision(BaseModel):
     required when rejecting, optional when approving.
     """
     decision: str = Field(..., description="Either 'approve' or 'reject'")
-    note: Optional[str] = Field(default=None, max_length=2000)
+    note: str | None = Field(default=None, max_length=2000)
 
 
 class ExpireRequest(BaseModel):
     """UC-D06: SALES_MANAGER expires an Approved version."""
-    note: Optional[str] = Field(default=None, max_length=2000)
+    note: str | None = Field(default=None, max_length=2000)
 
 
 class VersionDiffResponse(BaseModel):
@@ -129,7 +131,7 @@ class ApprovalRecordResponse(BaseModel):
     action: str
     actor_username: str
     actor_role: str
-    note: Optional[str] = None
+    note: str | None = None
     created_at: datetime
 
 
@@ -140,30 +142,30 @@ class AuditLogResponse(BaseModel):
     action: str
     target_type: str
     target_id: str
-    details: Dict[str, Any] = Field(default_factory=dict)
+    details: dict[str, Any] = Field(default_factory=dict)
     created_at: datetime
 
 # ================= CATEGORY =================
 class CategoryBase(BaseModel):
     name: str
     slug: str
-    description: Optional[str] = None
-    icon: Optional[str] = None
-    parent_id: Optional[str] = None
+    description: str | None = None
+    icon: str | None = None
+    parent_id: str | None = None
 
 class CategoryCreate(CategoryBase):
     pass
 
 class CategoryUpdate(BaseModel):
-    name: Optional[str] = None
-    slug: Optional[str] = None
-    description: Optional[str] = None
-    icon: Optional[str] = None
-    parent_id: Optional[str] = None
+    name: str | None = None
+    slug: str | None = None
+    description: str | None = None
+    icon: str | None = None
+    parent_id: str | None = None
 
 class CategoryResponse(CategoryBase):
     id: str
-    product_count: Optional[int] = 0
+    product_count: int | None = 0
 
 # ================= PRODUCT =================
 # T2.1b — switched domain from PC components to finished consumer
@@ -177,11 +179,12 @@ class CategoryResponse(CategoryBase):
 # Old fields are GONE per task T2.1b "BỎ" — see TASKLIST.md §T2.1b (a).
 from typing import List as _List
 
+
 class VariantSpec(BaseModel):
     variant_sku: str = Field(..., description="Unique variant SKU: STORAGE-COLOR-REGION")
-    storage: Optional[str] = None
-    color: Optional[str] = None
-    region: Optional[str] = None  # "VN" | "US" | "JP" | ...
+    storage: str | None = None
+    color: str | None = None
+    region: str | None = None  # "VN" | "US" | "JP" | ...
     price: float = Field(..., ge=0)
     stock_qty: int = Field(..., ge=0)
 
@@ -189,14 +192,14 @@ class VariantSpec(BaseModel):
 class WarrantySpec(BaseModel):
     months: int = Field(..., ge=0, le=120)
     type: Literal["ChinhHang", "NhapKhau"]
-    conditions_doc_id: Optional[str] = None
+    conditions_doc_id: str | None = None
 
 
 class ProductSpec(BaseModel):
     key: str
     value: str
-    unit: Optional[str] = None
-    normalized_value: Optional[str] = None
+    unit: str | None = None
+    normalized_value: str | None = None
 
 
 class ProductBase(BaseModel):
@@ -208,17 +211,17 @@ class ProductBase(BaseModel):
     model_family: str = Field(..., description="e.g. 'iPhone 18 Pro', 'Galaxy S26'")
     # BR-05: a Discontinued product MUST NOT be suggested for new quotes.
     status: Literal["Active", "Discontinued"] = "Active"
-    variants: _List[VariantSpec] = Field(default_factory=list)
-    accessory_fits: _List[str] = Field(
+    variants: list[VariantSpec] = Field(default_factory=list)
+    accessory_fits: list[str] = Field(
         default_factory=list,
         description="List of model_family this accessory is compatible with; empty for non-accessories",
     )
-    specs: _List[ProductSpec] = Field(default_factory=list)
-    short_desc: Optional[str] = None
-    description: Optional[str] = None
-    images: _List[str] = []
-    thumbnail: Optional[str] = None
-    warranty: Optional[WarrantySpec] = None
+    specs: list[ProductSpec] = Field(default_factory=list)
+    short_desc: str | None = None
+    description: str | None = None
+    images: list[str] = []
+    thumbnail: str | None = None
+    warranty: WarrantySpec | None = None
     is_featured: bool = False
 
 
@@ -227,22 +230,22 @@ class ProductCreate(ProductBase):
 
 
 class ProductUpdate(BaseModel):
-    name: Optional[str] = None
-    slug: Optional[str] = None
-    category_id: Optional[str] = None
-    brand: Optional[str] = None
-    sku: Optional[str] = None
-    model_family: Optional[str] = None
-    status: Optional[Literal["Active", "Discontinued"]] = None
-    variants: Optional[_List[VariantSpec]] = None
-    accessory_fits: Optional[_List[str]] = None
-    specs: Optional[_List[ProductSpec]] = None
-    short_desc: Optional[str] = None
-    description: Optional[str] = None
-    images: Optional[_List[str]] = None
-    thumbnail: Optional[str] = None
-    warranty: Optional[WarrantySpec] = None
-    is_featured: Optional[bool] = None
+    name: str | None = None
+    slug: str | None = None
+    category_id: str | None = None
+    brand: str | None = None
+    sku: str | None = None
+    model_family: str | None = None
+    status: Literal["Active", "Discontinued"] | None = None
+    variants: list[VariantSpec] | None = None
+    accessory_fits: list[str] | None = None
+    specs: list[ProductSpec] | None = None
+    short_desc: str | None = None
+    description: str | None = None
+    images: list[str] | None = None
+    thumbnail: str | None = None
+    warranty: WarrantySpec | None = None
+    is_featured: bool | None = None
 
 
 class VariantResponse(VariantSpec):
@@ -253,7 +256,7 @@ class ProductResponse(ProductBase):
     id: str
     rating: float = 5.0
     review_count: int = 0
-    created_at: Optional[datetime] = None
+    created_at: datetime | None = None
 
 # ================= COMPATIBILITY =================
 class BuildItem(BaseModel):
@@ -261,7 +264,7 @@ class BuildItem(BaseModel):
     product_id: str
 
 class CompatibilityCheckRequest(BaseModel):
-    items: List[BuildItem]
+    items: list[BuildItem]
 
 class CompatibilityIssue(BaseModel):
     level: str  # "error", "warning", "info"
@@ -273,17 +276,17 @@ class CompatibilityCheckResponse(BaseModel):
     is_compatible: bool
     total_wattage: int
     recommended_psu_wattage: int
-    issues: List[CompatibilityIssue] = []
+    issues: list[CompatibilityIssue] = []
     total_price: float = 0.0
 
 # ================= PRICING & WARRANTY =================
 class PricingPolicyBase(BaseModel):
     name: str
-    category_id: Optional[str] = None
+    category_id: str | None = None
     discount_percentage: float = 0.0
     min_quantity: int = 1
-    start_date: Optional[datetime] = None
-    end_date: Optional[datetime] = None
+    start_date: datetime | None = None
+    end_date: datetime | None = None
     is_active: bool = True
 
 class PricingPolicyCreate(PricingPolicyBase):
@@ -319,7 +322,7 @@ class WarrantyPolicyResponse(WarrantyPolicyBase):
 
 class DiscountTierSchema(BaseModel):
     min_qty: int = Field(..., ge=1, description="Inclusive lower bound")
-    max_qty: Optional[int] = Field(
+    max_qty: int | None = Field(
         default=None, ge=1,
         description="Inclusive upper bound; null = unlimited"
     )
@@ -331,8 +334,8 @@ class PriceListBase(BaseModel):
     product_id: str
     list_price: float = Field(..., ge=0, description="Giá niêm yết VND")
     effective_from: datetime
-    effective_to: Optional[datetime] = None
-    notes: Optional[str] = Field(default=None, max_length=2000)
+    effective_to: datetime | None = None
+    notes: str | None = Field(default=None, max_length=2000)
 
 
 class PriceListCreate(PriceListBase):
@@ -344,29 +347,29 @@ class PriceListResponse(PriceListBase):
     status: str
     created_by: str
     created_at: datetime
-    submitted_at: Optional[datetime] = None
-    approved_by: Optional[str] = None
-    approved_at: Optional[datetime] = None
-    rejection_note: Optional[str] = None
+    submitted_at: datetime | None = None
+    approved_by: str | None = None
+    approved_at: datetime | None = None
+    rejection_note: str | None = None
 
 
 class DiscountPolicyBase(BaseModel):
     title: str = Field(..., max_length=200)
-    product_ids: List[str] = Field(
+    product_ids: list[str] = Field(
         default_factory=list,
         description="Specific product IDs; empty = all products"
     )
-    category_ids: List[str] = Field(
+    category_ids: list[str] = Field(
         default_factory=list,
         description="Specific category IDs; empty = all categories"
     )
-    tiers: List[DiscountTierSchema] = Field(
+    tiers: list[DiscountTierSchema] = Field(
         ...,
         min_length=1,
         description="At least one tier is required"
     )
     effective_from: datetime
-    effective_to: Optional[datetime] = None
+    effective_to: datetime | None = None
 
 
 class DiscountPolicyCreate(DiscountPolicyBase):
@@ -378,21 +381,21 @@ class DiscountPolicyResponse(DiscountPolicyBase):
     status: str
     created_by: str
     created_at: datetime
-    submitted_at: Optional[datetime] = None
-    approved_by: Optional[str] = None
-    approved_at: Optional[datetime] = None
-    rejection_note: Optional[str] = None
+    submitted_at: datetime | None = None
+    approved_by: str | None = None
+    approved_at: datetime | None = None
+    rejection_note: str | None = None
 
 
 class PolicyDecision(BaseModel):
     decision: Literal["approve", "reject"] = Field(
         ..., description="Either 'approve' or 'reject'"
     )
-    note: Optional[str] = Field(default=None, max_length=2000)
+    note: str | None = Field(default=None, max_length=2000)
 
 
 class PolicyExpireRequest(BaseModel):
-    note: Optional[str] = Field(default=None, max_length=2000)
+    note: str | None = Field(default=None, max_length=2000)
 
 
 class ActivePolicyResponse(BaseModel):
@@ -400,10 +403,10 @@ class ActivePolicyResponse(BaseModel):
     product_id: str
     qty: int
     as_of: datetime
-    price_list: Optional[PriceListResponse] = None
-    discount_policy_id: Optional[str] = None
-    discount_policy_title: Optional[str] = None
-    selected_tier: Optional[DiscountTierSchema] = None
+    price_list: PriceListResponse | None = None
+    discount_policy_id: str | None = None
+    discount_policy_title: str | None = None
+    selected_tier: DiscountTierSchema | None = None
     unit_price_before_discount: float
     discount_percent: float = 0.0
     unit_price_after_discount: float
@@ -425,20 +428,20 @@ class OrderItem(BaseModel):
     product_name: str
     price: float
     quantity: int
-    image: Optional[str] = None
+    image: str | None = None
 
 class OrderCreate(BaseModel):
-    items: List[OrderItem]
-    shipping_address: Dict[str, str]
+    items: list[OrderItem]
+    shipping_address: dict[str, str]
     payment_method: str = "cod"  # "cod", "bank_transfer", "card"
-    customer_notes: Optional[str] = None
+    customer_notes: str | None = None
 
 class OrderResponse(BaseModel):
     id: str
-    user_id: Optional[str] = None
-    items: List[OrderItem]
+    user_id: str | None = None
+    items: list[OrderItem]
     total_amount: float
-    shipping_address: Dict[str, str]
+    shipping_address: dict[str, str]
     payment_method: str
     status: str = "pending"  # "pending", "confirmed", "shipping", "completed", "cancelled"
     created_at: datetime
@@ -446,12 +449,12 @@ class OrderResponse(BaseModel):
 # ================= KNOWLEDGE BASE =================
 class KnowledgeGroupCreate(BaseModel):
     name: str
-    description: Optional[str] = None
+    description: str | None = None
 
 class KnowledgeGroupResponse(BaseModel):
     id: str
     name: str
-    description: Optional[str] = None
+    description: str | None = None
     document_count: int = 0
     created_at: datetime
 
@@ -479,9 +482,9 @@ class KnowledgeItemResponse(BaseModel):
     created_at: datetime
 
 class KnowledgeMatrixResponse(BaseModel):
-    records: List[str]
-    prompts: List[str]
-    matrix: Dict[str, Dict[str, str]]  # doc_title -> prompt_name -> answer
+    records: list[str]
+    prompts: list[str]
+    matrix: dict[str, dict[str, str]]  # doc_title -> prompt_name -> answer
 
 
 # T2.2 — KnowledgeSnapshot contract for the CAA layer (T3.1).
@@ -513,16 +516,16 @@ class KnowledgeSnapshotResponse(BaseModel):
     id: str
     snapshot_version: int
     built_at: datetime
-    included_doc_versions: List[KnowledgeSnapshotDocVersion]
-    included_policy_versions: List[KnowledgeSnapshotPolicyVersion]
+    included_doc_versions: list[KnowledgeSnapshotDocVersion]
+    included_policy_versions: list[KnowledgeSnapshotPolicyVersion]
     product_data_hash: str
     total_tokens: int
 
 
 class KnowledgeSnapshotVersionsResponse(BaseModel):
     """Debug helper — returns all known snapshot versions, newest first."""
-    versions: List[int]
-    latest: Optional[int] = None
+    versions: list[int]
+    latest: int | None = None
 
 
 # NOTE: The legacy ``DocumentResponse`` class used to live here with the
@@ -540,34 +543,34 @@ class AIChatMessage(BaseModel):
     content: str
 
 class AIChatRequest(BaseModel):
-    messages: Optional[List[AIChatMessage]] = None
-    message: Optional[str] = None
-    mode: Optional[str] = "qa"  # "qa", "customer_reply", "sales_script", "marketing_content"
-    context_type: Optional[str] = "hardware_advisor"  # "hardware_advisor", "build_pc", "troubleshoot"
-    selected_product_ids: Optional[List[str]] = []
+    messages: list[AIChatMessage] | None = None
+    message: str | None = None
+    mode: str | None = "qa"  # "qa", "customer_reply", "sales_script", "marketing_content"
+    context_type: str | None = "hardware_advisor"  # "hardware_advisor", "build_pc", "troubleshoot"
+    selected_product_ids: list[str] | None = []
 
 class CustomerReplyRequest(BaseModel):
     customer_query: str
-    tone: Optional[str] = "professional"  # "professional", "friendly", "concise"
-    selected_product_ids: Optional[List[str]] = []
+    tone: str | None = "professional"  # "professional", "friendly", "concise"
+    selected_product_ids: list[str] | None = []
 
 class SalesScriptRequest(BaseModel):
     scenario: str
-    target_customer: Optional[str] = "Gamer / Professional"
-    selected_product_ids: Optional[List[str]] = []
+    target_customer: str | None = "Gamer / Professional"
+    selected_product_ids: list[str] | None = []
 
 class MarketingContentRequest(BaseModel):
     product_or_topic: str
-    channel: Optional[str] = "Facebook / Fanpage / Website"
-    tone: Optional[str] = "persuasive"
-    selected_product_ids: Optional[List[str]] = []
+    channel: str | None = "Facebook / Fanpage / Website"
+    tone: str | None = "persuasive"
+    selected_product_ids: list[str] | None = []
 
 class AIChatResponse(BaseModel):
     reply: str
-    mode: Optional[str] = "qa"
-    recommended_products: List[ProductResponse] = []
-    compatibility_assessment: Optional[str] = None
-    model_used: Optional[str] = None
+    mode: str | None = "qa"
+    recommended_products: list[ProductResponse] = []
+    compatibility_assessment: str | None = None
+    model_used: str | None = None
 
 
 # ================= ASSISTANT ASK (T3.2) =================
@@ -575,7 +578,6 @@ class AIChatResponse(BaseModel):
 # mirrors ``contracts/assistant_ask_response.schema.json`` so the FE
 # CitationPanel and History pages consume the JSON verbatim.
 from typing import Literal as _Literal
-
 
 #: Outcome of an assistant ask. Frozen by the contract schema.
 AssistantOutcome = _Literal["OK", "NO_DATA", "FALLBACK", "CORRECTED"]
@@ -593,11 +595,11 @@ class AssistantAskRequest(BaseModel):
 
     query: str = Field(..., min_length=1, max_length=4000)
     qty: int = Field(default=1, ge=1, le=10_000)
-    product_keywords: Optional[List[str]] = None
+    product_keywords: list[str] | None = None
     #: Mode override for the assistant UI. ``assistant`` is the default
     #: sales-copilot path; ``qa`` keeps the legacy behaviour. The endpoint
     #: currently treats both the same way — kept for future branching.
-    mode: Optional[_Literal["assistant", "qa"]] = "assistant"
+    mode: _Literal["assistant", "qa"] | None = "assistant"
 
 
 class AssistantCitation(BaseModel):
@@ -606,8 +608,8 @@ class AssistantCitation(BaseModel):
     source_type: _Literal["document", "product", "policy"]
     source_id: str
     version_no: int
-    snippet_ref: Optional[str] = None
-    excerpt: Optional[str] = None
+    snippet_ref: str | None = None
+    excerpt: str | None = None
 
 
 class AssistantAskResponse(BaseModel):
@@ -619,18 +621,21 @@ class AssistantAskResponse(BaseModel):
     """
 
     answer: str
-    citations: List[AssistantCitation] = Field(default_factory=list)
+    citations: list[AssistantCitation] = Field(default_factory=list)
     context_build_id: str = Field(..., min_length=1)
     outcome: AssistantOutcome
     mode: AssistantMode
     snapshot_version: int = Field(..., ge=1)
     latency_ms: int = Field(..., ge=0)
-    prompt_tokens: Optional[int] = None
-    completion_tokens: Optional[int] = None
-    ttft_ms: Optional[int] = None
-    model_used: Optional[str] = None
-    warnings: List[str] = Field(default_factory=list)
-    recommended_products: List[Dict[str, Any]] = Field(default_factory=list)
+    prompt_tokens: int | None = None
+    completion_tokens: int | None = None
+    ttft_ms: int | None = None
+    model_used: str | None = None
+    warnings: list[str] = Field(default_factory=list)
+    recommended_products: list[dict[str, Any]] = Field(default_factory=list)
+    corrected_fields: list[dict[str, Any]] | None = None
+
+    model_config = ConfigDict(exclude_none=True)
 
 
 # ================= HEALTH =================

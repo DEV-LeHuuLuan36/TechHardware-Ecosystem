@@ -346,3 +346,112 @@ async def test_assistant_ask_requires_auth():
     # FastAPI returns 403 for missing-bearer; we accept either 401 or 403
     # since the project uses HTTPBearer which yields 403 on missing creds.
     assert res.status_code in (401, 403), res.text
+
+
+# ---------------------------------------------------------------------------
+# 6) T3.3 - LLM quotes a wrong discount % -> Post-Validator rewrites it,
+#    outcome becomes CORRECTED, corrected_fields[] populated, and
+#    audit_logs gets a 'post_validator_can_thiep' row.
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_assistant_ask_post_validator_corrections(
+    monkeypatch, snapshot_ready
+):
+    """The endpoint rewrites a wrong quoted discount % to the F-block
+    value and marks the response as CORRECTED (T3.3 / BR-07).
+
+    Strategy:
+      * Inject an F-block into ``build.C`` via the snapshot's known
+        layout so the validator has a ground-truth value.
+      * Make the LLM quote a wrong % (15%) - the validator should
+        detect the mismatch and replace with the F-block value (9%).
+      * Verify the response shape and the audit_logs row.
+    """
+    from services import llm_gateway as _gw
+    from services.llm_gateway import LLMResult
+
+    # The validator pulls the F-block out of build.C using the literal
+    # marker ``[SỰ KIỆN ĐÃ XÁC MINH — nguồn: ...]``. We monkeypatch
+    # the orchestrator's view of ``compose`` (which is the symbol the
+    # orchestrator resolved at import time) so the test does not need
+    # a full rule-engine wiring. NOTE: we patch the orchestrator's
+    # import - patching the layout module alone has no effect because
+    # the orchestrator already grabbed a reference.
+    from services.context_assembly import orchestrator as _orch
+
+    real_compose = _orch.compose
+
+    def _compose_with_injected_f(plan, *, query, F_token_count=0):
+        c, segs = real_compose(plan, query=query, F_token_count=F_token_count)
+        f_block = (
+            "\n\n[SỰ KIỆN ĐÃ XÁC MINH — nguồn: snapshot v1]\n"
+            "--- GIÁ & CHIẾT KHẤU ---\n"
+            "Bậc chiết khấu áp dụng (SL=30): 9% — chính sách CK v2.\n"
+            "Giá niêm yết: 29.990.000đ/sp\n"
+            "Thành tiền 30 sp: 818.727.000đ\n"
+        )
+        # Splice the F-block just before the === RÀNG BUỘC === marker
+        marker = "=== RÀNG BUỘC ==="
+        if marker in c:
+            c = c.replace(marker, f_block + "\n" + marker, 1)
+        return c, segs
+
+    monkeypatch.setattr(_orch, "compose", _compose_with_injected_f)
+
+    async def _fake_ask(req):  # noqa: ARG001
+        # LLM claims a 15% discount - WRONG (F says 9%).
+        return LLMResult(
+            ok=True,
+            answer=(
+                "Bên em lấy 30 chiếc iPhone 18 Pro 256GB. "
+                "Chiết khấu áp dụng cho đơn này là 15%. "
+                "Thành tiền 818.727.000đ."
+            ),
+            prompt_tokens=2048,
+            completion_tokens=128,
+            total_tokens=2176,
+            ttft_ms=1500,
+            total_latency_ms=1800,
+            truncated=False,
+            model_used="Ollama (llama3.1:8b)",
+        )
+
+    monkeypatch.setattr(_gw.llm_gateway, "ask", _fake_ask)
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(
+        transport=transport, base_url="http://test", timeout=20
+    ) as client:
+        token = await _login(client, "sysadmin", "SysAdm@2026")
+        res = await client.post(
+            "/api/v1/assistant/ask",
+            headers=_auth_headers(token),
+            json={
+                "query": "Bên em muốn lấy 30 chiếc iPhone 18 Pro 256GB",
+                "qty": 30,
+            },
+        )
+
+    assert res.status_code == 200, res.text
+    body = res.json()
+    # Outcome escalated to CORRECTED because the wrong % was rewritten.
+    assert body["outcome"] == "CORRECTED", body
+    # corrected_fields[] carries at least one entry describing the fix.
+    assert "corrected_fields" in body
+    cf = body["corrected_fields"]
+    assert cf and isinstance(cf, list)
+    fields = {item["field"] for item in cf}
+    assert "discount_percent" in fields, body
+    # The rewritten answer must include the F-block ground truth (9%).
+    assert "9%" in body["answer"]
+    assert "15%" not in body["answer"]
+
+    # Audit log row was created.
+    from core.database import get_database
+    db = get_database()
+    rows = await db["audit_logs"].find(
+        {"action": "post_validator_can_thiep",
+         "target_type": "assistant_message"}
+    ).to_list(length=5)
+    assert rows, "expected at least one audit_logs row for the correction"

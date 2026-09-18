@@ -19,16 +19,22 @@ two properties together cover NFR-10 and BR-08.
 """
 from __future__ import annotations
 
+import re
 import time
-from typing import Any, Dict, List
-
-from fastapi import APIRouter, Depends, HTTPException, status
+from datetime import datetime
+from typing import Any
 
 from core.security import get_current_user
+from fastapi import APIRouter, Depends, HTTPException, status
+from repositories.documents import audit_log_repo
 from schemas import (
     AssistantAskRequest,
     AssistantAskResponse,
     AssistantCitation,
+)
+from services.answer_validator import (
+    ValidationFinding,
+    validate_answer,
 )
 from services.llm_gateway import LLMRequest, llm_gateway
 
@@ -50,7 +56,104 @@ _RULE_ENGINE_FALLBACK_BODY = (
 )
 
 
-def _build_citations(segments: List[Any]) -> List[AssistantCitation]:
+#: T3.3 - extract the F-block text from the full context prompt. The
+#: F-block is bounded by the literal header
+#: ``[SỰ KIỆN ĐÃ XÁC MINH — nguồn: ...]`` and the next ``=== ... ===``
+#: marker (or end-of-string). We don't extend T3.1's ``ContextBuild``
+#: to carry a separate ``F_text`` field (out of T3.3 scope), so the
+#: validator pulls it out of ``build.C`` here.
+_F_HEADER_RE = re.compile(
+    r"\[SỰ KIỆN ĐÃ XÁC MINH — nguồn:([^\]]+)\]",
+)
+_F_SECTION_END_RE = re.compile(r"=== |\[RÀNG BUỘC")
+
+
+def _extract_f_block(prompt_text: str) -> str:
+    """Pull out the verbatim F-block from ``prompt_text``.
+
+    Returns ``""`` if the F-block is missing (e.g. NO_DATA mode) so
+    callers can pass it straight to the validator without branching.
+    """
+    if not prompt_text:
+        return ""
+    m = _F_HEADER_RE.search(prompt_text)
+    if not m:
+        return ""
+    start = m.start()
+    end_match = _F_SECTION_END_RE.search(prompt_text, m.end())
+    end = end_match.start() if end_match else len(prompt_text)
+    return prompt_text[start:end].strip()
+
+
+def _corrections_to_contract_fields(
+    findings: list[ValidationFinding],
+) -> list[dict[str, Any]]:
+    """Translate internal ValidationFinding rows to ``corrected_fields[]``.
+
+    The contract requires ``{field, original_value, replaced_with}``
+    per item; ``reason`` is included if present. We emit one row per
+    finding that actually replaced a value (textual intervention).
+    Pure warnings (no replaced_with) are NOT included - they ride in
+    ``warnings[]`` instead.
+    """
+    out: list[dict[str, Any]] = []
+    for f in findings:
+        if f.replaced_with is None:
+            continue
+        item: dict[str, Any] = {
+            "field": f.field or "unknown",
+            "original_value": f.original_value,
+            "replaced_with": f.replaced_with,
+        }
+        if f.reason:
+            item["reason"] = f.reason
+        out.append(item)
+    return out
+
+
+async def _audit_validation(
+    *,
+    context_build_id: str,
+    user: dict[str, Any],
+    findings: list[ValidationFinding],
+) -> None:
+    """Persist the validator's decisions into ``audit_logs``.
+
+    We re-use the existing ``audit_logs`` collection (read by
+    ``/api/v1/audit-logs``) with ``target_type='assistant_message'``.
+    """
+    if not findings:
+        return
+    details: dict[str, Any] = {
+        "changes": [
+            {
+                "rule": f.rule,
+                "field": f.field,
+                "original_value": f.original_value,
+                "replaced_with": f.replaced_with,
+                "reason": f.reason,
+            }
+            for f in findings
+        ]
+    }
+    entry = {
+        "actor_username": user.get("username", ""),
+        "actor_role": user.get("role", ""),
+        "action": "post_validator_can_thiep",
+        "target_type": "assistant_message",
+        "target_id": str(context_build_id),
+        "details": details,
+        "created_at": datetime.utcnow(),
+    }
+    try:
+        await audit_log_repo.create(entry)
+    except Exception:
+        # We never want a logging failure to bubble up into the
+        # response - the validator's outcome is already baked in.
+        pass
+
+
+def _build_citations(segments: list[Any]) -> list[AssistantCitation]:
     """Map CAA segments to the contract's citation objects.
 
     Segments come from ``ContextBuild.segments`` and have ``source_type``
@@ -59,7 +162,7 @@ def _build_citations(segments: List[Any]) -> List[AssistantCitation]:
     dropped from citations (they belong to the F block, which is inlined
     in the prompt but not cited as a document).
     """
-    out: List[AssistantCitation] = []
+    out: list[AssistantCitation] = []
     for seg in segments:
         st = getattr(seg, "source_type", None)
         if st not in ("doc", "product", "policy"):
@@ -80,7 +183,7 @@ def _build_citations(segments: List[Any]) -> List[AssistantCitation]:
     return out
 
 
-def _recommended_products_from_query(query: str, limit: int = 3) -> List[Dict[str, Any]]:
+def _recommended_products_from_query(query: str, limit: int = 3) -> list[dict[str, Any]]:
     """Best-effort product chip suggestions keyed off the user query.
 
     NOTE: kept as a stub so the module surface is stable. The real async
@@ -89,7 +192,7 @@ def _recommended_products_from_query(query: str, limit: int = 3) -> List[Dict[st
     return []
 
 
-async def _async_recommended_products(query: str, limit: int = 3) -> List[Dict[str, Any]]:
+async def _async_recommended_products(query: str, limit: int = 3) -> list[dict[str, Any]]:
     """Async sibling of ``_recommended_products_from_query``.
 
     Mirrors the keyword-routing the legacy ``AIService.chat`` does so
@@ -105,7 +208,7 @@ async def _async_recommended_products(query: str, limit: int = 3) -> List[Dict[s
         return []
 
     q = (query or "").lower()
-    keywords: List[str] = []
+    keywords: list[str] = []
     if "iphone" in q:
         keywords.append("iphone")
     if "ipad" in q:
@@ -147,7 +250,7 @@ async def _async_recommended_products(query: str, limit: int = 3) -> List[Dict[s
     except Exception:  # noqa: BLE001
         return []
 
-    out: List[Dict[str, Any]] = []
+    out: list[dict[str, Any]] = []
     for it in items:
         if "_id" in it:
             it["id"] = str(it.pop("_id"))
@@ -185,7 +288,10 @@ async def assistant_ask(
 
     # ----- 1. Build context (T3.1) -----------------------------------------
     from services.context_assembly import ContextBuildOptions, build_context
-    from services.context_assembly.orchestrator import ContextBudgetExceeded, SnapshotNotBuilt
+    from services.context_assembly.orchestrator import (
+        ContextBudgetExceeded,
+        SnapshotNotBuilt,
+    )
 
     try:
         build = await build_context(
@@ -234,11 +340,31 @@ async def assistant_ask(
     recommended_products = await _async_recommended_products(payload.query)
 
     if llm_result.ok:
-        return AssistantAskResponse(
+        # ----- T3.3 Post-Validator (BR-07 + anti-hallucination) -------
+        f_block_text = _extract_f_block(build.C)
+        validation = validate_answer(
             answer=llm_result.answer or "",
+            build=build,
+            f_block_text=f_block_text,
+            citations=citations,
+            llm_outcome="OK",
+        )
+        corrected_fields = _corrections_to_contract_fields(validation.findings)
+        # Persist audit log when any textual intervention happened.
+        # Pure warnings (no replaced_with) do NOT write to audit_logs.
+        if corrected_fields:
+            await _audit_validation(
+                context_build_id=str(build.id or "unknown"),
+                user=user,
+                findings=validation.findings,
+            )
+        response_warnings: list[str] = list(validation.warnings)
+        response_outcome: str = "CORRECTED" if corrected_fields else "OK"
+        return AssistantAskResponse(
+            answer=validation.corrected_answer or "",
             citations=citations,
             context_build_id=str(build.id or "unknown"),
-            outcome="OK",
+            outcome=response_outcome,
             mode=build.mode,                       # FULL_CONTEXT | DOS_RAG
             snapshot_version=int(build.snapshot_version or 0) or 1,
             latency_ms=latency_ms,
@@ -246,8 +372,9 @@ async def assistant_ask(
             completion_tokens=llm_result.completion_tokens,
             ttft_ms=llm_result.ttft_ms,
             model_used=llm_result.model_used,
-            warnings=[],
+            warnings=response_warnings,
             recommended_products=recommended_products,
+            corrected_fields=corrected_fields,
         )
 
     # ----- 4. FALLBACK path (LLM unavailable / timeout / error) -----------
