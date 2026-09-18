@@ -569,6 +569,70 @@ class AIChatResponse(BaseModel):
     compatibility_assessment: Optional[str] = None
     model_used: Optional[str] = None
 
+
+# ================= ASSISTANT ASK (T3.2) =================
+# Public contract for ``POST /api/v1/assistant/ask``. Response shape
+# mirrors ``contracts/assistant_ask_response.schema.json`` so the FE
+# CitationPanel and History pages consume the JSON verbatim.
+from typing import Literal as _Literal
+
+
+#: Outcome of an assistant ask. Frozen by the contract schema.
+AssistantOutcome = _Literal["OK", "NO_DATA", "FALLBACK", "CORRECTED"]
+#: Build mode used for this ask. Mirrors ContextBuild.mode.
+AssistantMode = _Literal["FULL_CONTEXT", "DOS_RAG", "FALLBACK"]
+
+
+class AssistantAskRequest(BaseModel):
+    """Body of ``POST /api/v1/assistant/ask``.
+
+    Mirrors the T3.1 ``ContextPreviewRequest`` shape so the same CAA
+    entry point is reused end-to-end. ``qty`` only affects Rule-Engine
+    fact generation (tier selection).
+    """
+
+    query: str = Field(..., min_length=1, max_length=4000)
+    qty: int = Field(default=1, ge=1, le=10_000)
+    product_keywords: Optional[List[str]] = None
+    #: Mode override for the assistant UI. ``assistant`` is the default
+    #: sales-copilot path; ``qa`` keeps the legacy behaviour. The endpoint
+    #: currently treats both the same way — kept for future branching.
+    mode: Optional[_Literal["assistant", "qa"]] = "assistant"
+
+
+class AssistantCitation(BaseModel):
+    """One citation row embedded in ``AssistantAskResponse.citations``."""
+
+    source_type: _Literal["document", "product", "policy"]
+    source_id: str
+    version_no: int
+    snippet_ref: Optional[str] = None
+    excerpt: Optional[str] = None
+
+
+class AssistantAskResponse(BaseModel):
+    """Response of ``POST /api/v1/assistant/ask``.
+
+    Field set mirrors ``contracts/assistant_ask_response.schema.json`` 1-1
+    so the JSON Schema validator (``scripts/validate_contracts.py``) and
+    the FE citation panel can rely on a single source of truth.
+    """
+
+    answer: str
+    citations: List[AssistantCitation] = Field(default_factory=list)
+    context_build_id: str = Field(..., min_length=1)
+    outcome: AssistantOutcome
+    mode: AssistantMode
+    snapshot_version: int = Field(..., ge=1)
+    latency_ms: int = Field(..., ge=0)
+    prompt_tokens: Optional[int] = None
+    completion_tokens: Optional[int] = None
+    ttft_ms: Optional[int] = None
+    model_used: Optional[str] = None
+    warnings: List[str] = Field(default_factory=list)
+    recommended_products: List[Dict[str, Any]] = Field(default_factory=list)
+
+
 # ================= HEALTH =================
 class HealthResponse(BaseModel):
     status: str

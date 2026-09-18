@@ -99,12 +99,12 @@
       "description": "Total wall-clock time including context build + LLM inference."
     },
     "prompt_tokens": {
-      "type": "integer",
+      "type": ["integer", "null"],
       "minimum": 0,
-      "description": "Tokens reported by Ollama for the prompt. MUST be <= num_ctx (16384)."
+      "description": "Tokens reported by Ollama for the prompt. MUST be <= num_ctx (16384). Null when outcome=FALLBACK (no LLM call)."
     },
     "completion_tokens": {
-      "type": "integer",
+      "type": ["integer", "null"],
       "minimum": 0
     },
     "ttft_ms": {
