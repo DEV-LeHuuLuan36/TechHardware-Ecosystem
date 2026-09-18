@@ -22,7 +22,13 @@ import os
 import sys
 from datetime import datetime, timedelta
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+# Allow running from project root OR backend dir: ensure both
+# project root (for ``scripts``) and backend root (for ``core``) are importable.
+_HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, _HERE)                            # scripts/ (none needed but safe)
+sys.path.insert(0, os.path.dirname(_HERE))           # project root
+sys.path.insert(0, os.path.join(os.path.dirname(_HERE), "backend"))  # backend root
+os.chdir(os.path.join(os.path.dirname(_HERE), "backend"))
 
 from motor.motor_asyncio import AsyncIOMotorClient
 
@@ -182,6 +188,8 @@ PHONES = [
         category_id="phone", brand="Samsung",
         variants=[
             _variant("GZFL7-512-DEN-VN", "512GB", "Đen", "VN", 44000000, 10),
+            _variant("GZFL7-1T-BAC-VN",   "1TB",   "Bạc", "VN", 49000000, 6),
+            _variant("GZFL7-512-XNH-VN", "512GB", "Xanh", "VN", 44000000, 8),
         ],
         specs=[_spec("max_charging_wattage", "25", "W"), _spec("port", "USB-C")],
         warranty={"months": 12, "type": "ChinhHang"},
@@ -210,7 +218,11 @@ PHONES = [
         sku="XIAOMI-14", model_family="Xiaomi 14",
         name="Xiaomi 14", slug="xiaomi-14",
         category_id="phone", brand="Xiaomi",
-        variants=[_variant("X14-256-XNH-VN", "256GB", "Xanh", "VN", 15000000, 30)],
+        variants=[
+            _variant("X14-256-XNH-VN", "256GB", "Xanh",  "VN", 15000000, 30),
+            _variant("X14-256-DEN-VN", "256GB", "Đen",   "VN", 15000000, 25),
+            _variant("X14-512-TRG-VN", "512GB", "Trắng", "VN", 17500000, 15),
+        ],
         specs=[_spec("max_charging_wattage", "90", "W"), _spec("port", "USB-C")],
         warranty={"months": 12, "type": "ChinhHang"},
     ),
@@ -219,7 +231,9 @@ PHONES = [
         name="OPPO Find X8 Pro", slug="oppo-find-x8-pro",
         category_id="phone", brand="OPPO",
         variants=[
-            _variant("OFX8P-256-DEN-VN", "256GB", "Đen", "VN", 21000000, 20),
+            _variant("OFX8P-256-DEN-VN",  "256GB", "Đen",  "VN", 21000000, 20),
+            _variant("OFX8P-512-XNH-VN",  "512GB", "Xanh", "VN", 24000000, 14),
+            _variant("OFX8P-256-TRG-VN",  "256GB", "Trắng","VN", 21000000, 18),
         ],
         specs=[_spec("max_charging_wattage", "80", "W"), _spec("port", "USB-C")],
         warranty={"months": 12, "type": "ChinhHang"},
@@ -228,7 +242,10 @@ PHONES = [
         sku="OPPO-R12PRO", model_family="OPPO Reno12 Pro",
         name="OPPO Reno12 Pro", slug="oppo-reno12-pro",
         category_id="phone", brand="OPPO",
-        variants=[_variant("OR12P-256-HONG-VN", "256GB", "Hồng", "VN", 12000000, 35)],
+        variants=[
+            _variant("OR12P-256-HONG-VN", "256GB", "Hồng", "VN", 12000000, 35),
+            _variant("OR12P-512-XNH-VN",  "512GB", "Xanh", "VN", 14500000, 20),
+        ],
         specs=[_spec("max_charging_wattage", "67", "W"), _spec("port", "USB-C")],
         warranty={"months": 12, "type": "ChinhHang"},
     ),
@@ -324,7 +341,10 @@ LAPTOPS = [
         sku="APPLE-MBP-M4-14", model_family="MacBook Pro M4 14",
         name="MacBook Pro M4 14 inch", slug="macbook-pro-m4-14",
         category_id="laptop", brand="Apple",
-        variants=[_variant("MBPM4-512-XAM-VN", "512GB", "Xám", "VN", 49000000, 12)],
+        variants=[
+            _variant("MBPM4-512-XAM-VN", "512GB", "Xám", "VN", 49000000, 12),
+            _variant("MBPM4-1T-BAC-VN",  "1TB",   "Bạc", "VN", 59000000, 8),
+        ],
         specs=[_spec("port", "MagSafe")],
         warranty={"months": 12, "type": "ChinhHang"},
     ),
@@ -332,7 +352,10 @@ LAPTOPS = [
         sku="DELL-XPS15", model_family="Dell XPS 15",
         name="Dell XPS 15", slug="dell-xps-15",
         category_id="laptop", brand="Dell",
-        variants=[_variant("DXPS15-1T-BAC-VN", "1TB", "Bạc", "VN", 38000000, 15)],
+        variants=[
+            _variant("DXPS15-1T-BAC-VN",  "1TB",   "Bạc", "VN", 38000000, 15),
+            _variant("DXPS15-512-DEN-VN", "512GB", "Đen", "VN", 32000000, 18),
+        ],
         specs=[_spec("port", "USB-C")],
         warranty={"months": 24, "type": "ChinhHang"},
     ),
@@ -431,7 +454,10 @@ WATCHES = [
         sku="SAMSUNG-GW7-44", model_family="Galaxy Watch 7 44mm",
         name="Samsung Galaxy Watch 7 44mm", slug="galaxy-watch-7-44",
         category_id="watch", brand="Samsung",
-        variants=[_variant("GW7-44-XAM-VN", "—", "Xám", "VN", 7500000, 30)],
+        variants=[
+            _variant("GW7-44-XAM-VN", "—", "Xám", "VN", 7500000, 30),
+            _variant("GW7-44-BAC-VN", "—", "Bạc", "VN", 7500000, 12),
+        ],
         specs=[_spec("case_size_mm", "44", "mm")],
         warranty={"months": 12, "type": "ChinhHang"},
     ),
@@ -495,7 +521,10 @@ EARPHONES = [
         sku="SAMSUNG-BUDS-PRO3", model_family="Galaxy Buds Pro 3",
         name="Samsung Galaxy Buds Pro 3", slug="galaxy-buds-pro-3",
         category_id="earphone", brand="Samsung",
-        variants=[_variant("GBUP3-DEN-VN", "—", "Đen", "VN", 4500000, 28)],
+        variants=[
+            _variant("GBUP3-DEN-VN", "—", "Đen",  "VN", 4500000, 28),
+            _variant("GBUP3-TRG-VN", "—", "Trắng","VN", 4500000, 22),
+        ],
         warranty={"months": 12, "type": "ChinhHang"},
     ),
     _product(
