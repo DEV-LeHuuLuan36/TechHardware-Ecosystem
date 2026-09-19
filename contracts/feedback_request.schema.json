@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ipksa.local/contracts/feedback_request.schema.json",
+  "title": "IPKSA POST /api/assistant/messages/{id}/feedback request",
+  "description": "Frozen request contract for UC-I06 (Sales đánh giá câu trả lời). Backend MUST accept bodies matching this schema; the resulting ``messages.feedback`` sub-document is read by T5.1 (History) and T5.2 (Assistant quality dashboard).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["rating"],
+  "properties": {
+    "rating": {
+      "type": "string",
+      "enum": ["up", "down"],
+      "description": "\"up\" = câu trả lời hữu ích; \"down\" = không hữu ích / sai."
+    },
+    "comment": {
+      "type": "string",
+      "maxLength": 2000,
+      "description": "Nhận xét tự do (tùy chọn)."
+    }
+  }
+}

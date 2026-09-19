@@ -55,3 +55,61 @@ export interface Category {
   description?: string;
   product_count?: number;
 }
+
+// ---------------------------------------------------------------------------
+// T4.1 — Assistant (UC-I01, UC-I02, UC-I06)
+// ---------------------------------------------------------------------------
+
+export type AssistantOutcome = 'OK' | 'NO_DATA' | 'FALLBACK' | 'CORRECTED';
+export type AssistantMode = 'FULL_CONTEXT' | 'DOS_RAG' | 'FALLBACK';
+
+export interface AssistantCitation {
+  source_type: 'document' | 'product' | 'policy';
+  source_id: string;
+  version_no: number;
+  snippet_ref?: string | null;
+  excerpt?: string | null;
+  title?: string | null;
+  approved_at?: string | null;
+  source_label?: string | null;
+}
+
+export interface CorrectedField {
+  field: string;
+  original_value: string;
+  replaced_with: string | number;
+  reason?: string;
+}
+
+export interface AssistantAskResponse {
+  answer: string;
+  citations: AssistantCitation[];
+  context_build_id: string;
+  message_id?: string | null;
+  outcome: AssistantOutcome;
+  mode: AssistantMode;
+  snapshot_version: number;
+  latency_ms: number;
+  prompt_tokens?: number | null;
+  completion_tokens?: number | null;
+  ttft_ms?: number | null;
+  model_used?: string | null;
+  warnings: string[];
+  corrected_fields?: CorrectedField[] | null;
+}
+
+export interface AssistantCitationsResponse {
+  message_id: string;
+  citations: AssistantCitation[];
+}
+
+export interface FeedbackRequestBody {
+  rating: 'up' | 'down';
+  comment?: string;
+}
+
+export interface FeedbackResponse {
+  ok: boolean;
+  message_id: string;
+}
+

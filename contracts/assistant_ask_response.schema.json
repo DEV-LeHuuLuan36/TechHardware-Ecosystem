@@ -80,6 +80,11 @@
       "minLength": 1,
       "description": "Reference to the ContextBuild record stored in MongoDB. Used by /api/conversations/{id}/trace (UC-L02)."
     },
+    "message_id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "T4.1 — Mongo ``_id`` of the persisted ``messages`` row. Used by ``GET /messages/{id}/citations`` (UC-I02) and ``POST /messages/{id}/feedback`` (UC-I06). Null only on legacy responses that predate T4.1 persistence."
+    },
     "outcome": {
       "enum": ["OK", "NO_DATA", "FALLBACK", "CORRECTED"],
       "description": "OK = clean answer grounded on citations. NO_DATA = no approved data, LLM was not called (BR-08). FALLBACK = LLM unavailable, Rule Engine only (NFR-12). CORRECTED = Post-Validator replaced LLM numbers with Rule Engine values (BR-07)."

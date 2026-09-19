@@ -65,3 +65,19 @@ export const aiAPI = {
   getConfig: () => api.get('/ai/config'),
   refreshContext: () => api.post('/ai/refresh-context'),
 };
+
+// T4.1 — Sales Copilot backed by the Context Assembly + LLM Gateway.
+// Mirrors ``POST /api/v1/assistant/ask`` and the two new companion
+// routes for citations (UC-I02) and feedback (UC-I06).
+export const assistantAPI = {
+  ask: (data: {
+    query: string;
+    qty?: number;
+    product_keywords?: string[];
+    mode?: 'assistant' | 'qa';
+  }) => api.post('/assistant/ask', data),
+  getCitations: (messageId: string) =>
+    api.get(`/assistant/messages/${messageId}/citations`),
+  sendFeedback: (messageId: string, data: { rating: 'up' | 'down'; comment?: string }) =>
+    api.post(`/assistant/messages/${messageId}/feedback`, data),
+};
