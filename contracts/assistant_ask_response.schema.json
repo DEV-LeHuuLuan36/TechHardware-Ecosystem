@@ -71,6 +71,18 @@
           "excerpt": {
             "type": ["string", "null"],
             "description": "Short verbatim excerpt used to ground the claim. UI displays this when the user clicks a citation. Null when no excerpt was extracted."
+          },
+          "title": {
+            "type": ["string", "null"],
+            "description": "T4.1 followup — display title of the source (document title, product name, policy name). Null when the lookup could not resolve the source (e.g. version deleted)."
+          },
+          "approved_at": {
+            "type": ["string", "null"],
+            "description": "T4.1 followup — ISO 8601 timestamp of when the cited version was Approved. Document citations only; null for product/policy or when not found."
+          },
+          "source_label": {
+            "type": ["string", "null"],
+            "description": "T4.1 followup — human-friendly display label formatted as `<title> · v<n>` (or `<source_id> · v<n>` as fallback). Renders in the FE CitationPanel as 'Tên tài liệu · v3 · duyệt 01/09/2026'."
           }
         }
       }

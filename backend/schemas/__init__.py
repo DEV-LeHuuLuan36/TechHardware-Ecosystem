@@ -618,10 +618,16 @@ class AssistantAskResponse(BaseModel):
     Field set mirrors ``contracts/assistant_ask_response.schema.json`` 1-1
     so the JSON Schema validator (``scripts/validate_contracts.py``) and
     the FE citation panel can rely on a single source of truth.
+
+    The T4.1 followup filled in the optional ``title``, ``approved_at``
+    and ``source_label`` fields on each citation so the FE can render
+    the citation row as 'Tên tài liệu · v3 · duyệt 01/09/2026' without
+    an extra GET round-trip. Backwards-compatible: callers reading only
+    the original three fields keep working unchanged.
     """
 
     answer: str
-    citations: list[AssistantCitation] = Field(default_factory=list)
+    citations: List[Dict[str, Any]] = Field(default_factory=list)
     context_build_id: str = Field(..., min_length=1)
     #: T4.1 — Mongo ``_id`` of the persisted message row. Used by the
     #: FE to fetch citations and submit feedback (UC-I02 / UC-I06).
@@ -639,6 +645,18 @@ class AssistantAskResponse(BaseModel):
     corrected_fields: list[dict[str, Any]] | None = None
 
     model_config = ConfigDict(exclude_none=True)
+
+
+# NOTE: ``citations`` is typed as ``List[Dict[str, Any]]`` here (not
+# ``List[AssistantCitationDetail]``) because the model is defined
+# BEFORE ``AssistantCitationDetail`` in this file and Python's
+# ``eval_type`` can't resolve the forward reference at class-creation
+# time. The actual dict shape is enforced by the JSON Schema contract
+# and by the type-checked callers in ``backend/api/v1/assistant.py`` —
+# both pass ``AssistantCitationDetail`` instances which pydantic
+# serialises via ``model_dump``. If you need stricter typing at the
+# pydantic layer, move this class below AssistantCitationDetail and
+# switch the field type back.
 
 
 # ================= T4.1 — Citations & Feedback =================

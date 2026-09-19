@@ -43,6 +43,12 @@ class SegmentMeta:
     token_count: int
     title: str | None = None
     bm25_score: float | None = None
+    #: Verbatim text rendered into the prompt for this segment. Used by
+    #: the API layer (assistant.py) to populate the citation ``excerpt``
+    #: field so the FE CitationPanel can show the source snippet when a
+    #: user clicks a citation. Not stored on the ContextBuild document;
+    #: the prompt string itself is the canonical record.
+    text: str | None = None
 
 
 #: Hard guard string repeated at the END of the prompt — closest to
@@ -80,6 +86,7 @@ def _render_D(segments: List[DocSegment]) -> tuple[str, List[SegmentMeta]]:
             token_count=seg.token_count,
             title=title,
             bm25_score=seg.bm25_score or None,
+            text=seg.text,
         ))
     return "\n".join(parts), metas
 

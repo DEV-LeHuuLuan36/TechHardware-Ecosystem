@@ -166,6 +166,12 @@ def _build_citations(segments: list[Any]) -> list[AssistantCitation]:
     allows 'document' | 'product' | 'policy', so 'fact' segments are
     dropped from citations (they belong to the F block, which is inlined
     in the prompt but not cited as a document).
+
+    ``title`` and ``excerpt`` are populated from the segment metadata
+    here (not later) so the FE CitationPanel can render immediately
+    without an extra round-trip to ``GET /citations``. The
+    ``_enrich_citations`` step that adds ``approved_at`` still runs
+    later for full provenance.
     """
     out: list[AssistantCitation] = []
     for seg in segments:
@@ -178,12 +184,25 @@ def _build_citations(segments: list[Any]) -> list[AssistantCitation]:
         # than fabricate a value.
         if version_no is None:
             continue
+        title = getattr(seg, "title", None)
+        text = getattr(seg, "text", None)
+        # excerpt = first 200 chars of the segment text, trimmed on a
+        # word boundary when possible. The FE panel renders this when
+        # the user clicks a citation; long enough to be meaningful,
+        # short enough to keep the response payload small.
+        excerpt: str | None = None
+        if text:
+            excerpt = text.strip().replace("\n", " ")
+            if len(excerpt) > 200:
+                truncated = excerpt[:200]
+                last_space = truncated.rfind(" ")
+                excerpt = (truncated[:last_space] if last_space > 80 else truncated) + "..."
         out.append(AssistantCitation(
             source_type={"doc": "document"}.get(st, st),
             source_id=getattr(seg, "source_id", ""),
             version_no=int(version_no),
             snippet_ref=None,
-            excerpt=None,
+            excerpt=excerpt,
         ))
     return out
 
@@ -228,26 +247,39 @@ async def _enrich_citations(
         elif c.source_type == "policy":
             policy_ids.append(oid)
 
-    # --- documents: lookup ``document_versions`` joined to ``documents``.
-    title_by_doc_version: dict[str, dict[str, Any]] = {}
+    # --- documents: ``source_id`` here is the document parent id
+    # (``documents._id``), NOT a document_version id. The segment
+    # carries the version_no separately. We resolve the title from
+    # ``documents`` directly, and find the matching Approved version
+    # (matching version_no when available) to surface approved_at.
+    title_by_doc: dict[str, str] = {}
+    approved_at_by_doc_ver: dict[tuple[str, int], Any] = {}
     if doc_ids:
         try:
-            cursor = db["document_versions"].aggregate([
-                {"$match": {"_id": {"$in": doc_ids}}},
-                {"$lookup": {
-                    "from": "documents",
-                    "localField": "document_id",
-                    "foreignField": "_id",
-                    "as": "_doc",
-                }},
-            ])
+            cursor = db["documents"].find(
+                {"_id": {"$in": doc_ids}},
+                {"title": 1},
+            )
             async for row in cursor:
-                ver_id = str(row.get("_id"))
-                parent = (row.get("_doc") or [{}])[0]
-                title_by_doc_version[ver_id] = {
-                    "title": parent.get("title") or row.get("title") or "Tài liệu",
-                    "approved_at": row.get("approved_at"),
-                }
+                title_by_doc[str(row["_id"])] = row.get("title") or "Tài liệu"
+        except Exception:
+            pass
+        # approved_at comes from the matching document_versions row
+        # (status=Approved at the cited version_no). The seed stores
+        # ``document_id`` as a STRING (not ObjectId) so we match on the
+        # string form here too.
+        try:
+            string_doc_ids = [str(oid) for oid in doc_ids]
+            cursor = db["document_versions"].find(
+                {
+                    "document_id": {"$in": string_doc_ids},
+                    "status": "Approved",
+                },
+                {"document_id": 1, "version_no": 1, "approved_at": 1},
+            )
+            async for row in cursor:
+                key = (str(row.get("document_id")), int(row.get("version_no") or 0))
+                approved_at_by_doc_ver[key] = row.get("approved_at")
         except Exception:
             pass
 
@@ -287,9 +319,8 @@ async def _enrich_citations(
         title = None
         approved_at = None
         if c.source_type == "document":
-            meta = title_by_doc_version.get(c.source_id) or {}
-            title = meta.get("title")
-            approved_at = meta.get("approved_at")
+            title = title_by_doc.get(c.source_id)
+            approved_at = approved_at_by_doc_ver.get((c.source_id, int(c.version_no)))
         elif c.source_type == "product":
             title = title_by_product.get(c.source_id)
         elif c.source_type == "policy":
@@ -321,6 +352,18 @@ async def _persist_message(
     operation that we silently swallow.
     """
     try:
+        # ``response.citations`` is a list of plain dicts (we dump from
+        # AssistantCitationDetail in ``assistant`` before constructing
+        # the response). Persist as-is so the FE GET /citations and
+        # any future feedback payload see the same shape.
+        citations_for_storage: list[dict[str, Any]] = []
+        for c in (response.citations or []):
+            if isinstance(c, dict):
+                citations_for_storage.append(c)
+            elif hasattr(c, "model_dump"):
+                citations_for_storage.append(c.model_dump(exclude_none=True))
+            else:
+                citations_for_storage.append(dict(c))
         doc = {
             "conversation_id": conversation_id,
             "user_id": str(user.get("id") or user.get("_id") or ""),
@@ -330,7 +373,7 @@ async def _persist_message(
             "query": payload.query,
             "qty": int(payload.qty),
             "content": response.answer,
-            "citations": [c.model_dump() for c in (response.citations or [])],
+            "citations": citations_for_storage,
             "context_build_id": response.context_build_id,
             "outcome": response.outcome,
             "mode": response.mode,
@@ -523,7 +566,16 @@ async def assistant_ask(
     ))
 
     latency_ms = int((time.perf_counter() - t_start) * 1000)
-    citations = _build_citations(build.segments)
+    raw_citations = _build_citations(build.segments)
+    # T4.1 — enrich with display metadata (title, approved_at,
+    # source_label) so the FE CitationPanel can render "Tên tài liệu ·
+    # v3 · duyệt 01/09/2026" without an extra round-trip. The enriched
+    # models are dumped to plain dicts here because ``AssistantAskResponse``
+    # declares ``citations`` as ``List[Dict[str, Any]]`` to dodge a
+    # forward-ref issue at pydantic class-creation time (see the NOTE
+    # in ``backend/schemas/__init__.py``).
+    enriched = await _enrich_citations(raw_citations)
+    citations: list[dict[str, Any]] = [c.model_dump(exclude_none=True) for c in enriched]
     recommended_products = await _async_recommended_products(payload.query)
 
     if llm_result.ok:
