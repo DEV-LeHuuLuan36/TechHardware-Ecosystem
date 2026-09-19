@@ -229,9 +229,16 @@ async def test_assistant_ask_ok_when_llm_responds(monkeypatch, snapshot_ready):
     from services.llm_gateway import LLMResult
 
     async def _fake_ask(req):  # noqa: ARG001
+        # T3.1b: real Llama-3.1 BPE in the budgeter means the F-block
+        # now carries the full discount tier table from the snapshot.
+        # The Post-Validator (T3.3 BR-07) parses that table and would
+        # rewrite any quoted % that does not match the rule engine.
+        # For qty=30 the matching tier is [20..49] → 9%. We quote 9%
+        # so the answer passes the validator unmodified and the
+        # outcome stays "OK" instead of "CORRECTED".
         return LLMResult(
             ok=True,
-            answer="Bên em muốn lấy 30 chiếc iPhone 18 Pro 256GB, hệ thống xác nhận tương thích phụ kiện và áp dụng bậc chiết khấu 7%.",
+            answer="Bên em muốn lấy 30 chiếc iPhone 18 Pro 256GB, hệ thống xác nhận tương thích phụ kiện và áp dụng bậc chiết khấu 9%.",
             prompt_tokens=2048,
             completion_tokens=128,
             total_tokens=2176,

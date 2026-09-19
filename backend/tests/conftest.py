@@ -3,6 +3,21 @@
 Seeds the four T1.1 RBAC demo users into the test database so that
 lifecycle tests have known-good fixtures to work with.
 
+T3.1b: tests MUST use a dedicated ``tech_hardware_test`` database
+isolated from the dev database ``tech_hardware_db``. Sharing a
+database meant a passing test could destroy real ingested
+knowledge documents (T1.2 lifecycle collections are wiped by some
+fixtures, ``knowledge_snapshots`` is wiped by
+:func:`tests.test_knowledge_snapshot._clean_test_collections`, etc).
+That is the same failure mode as T1.1/T1.2 where green tests masked
+broken HTTP behaviour.
+
+The override happens BEFORE ``core.config`` is imported because
+``pydantic_settings.BaseSettings`` reads environment variables at
+import time. Anything imported above this block that calls into
+``settings`` will see the production database; nothing in this
+project does.
+
 T2.1-fix: this fixture used to be ``scope="session"`` which conflicted
 with ``pytest.ini``'s ``asyncio_default_fixture_loop_scope = function``
 (``ScopeMismatch`` on every test). We make it function-scoped and keep
@@ -21,6 +36,16 @@ from typing import AsyncIterator
 # the whole pytest run for 180s.
 os.environ.setdefault("OLLAMA_HTTP_TIMEOUT", "5")
 
+# T3.1b: route tests to a dedicated database so they NEVER touch
+# ``tech_hardware_db``. The dev database carries ingested knowledge
+# documents from manual demos and the ingest scripts — wiping it
+# would lose real T2.1b data. Setter must run before ``settings`` is
+# imported anywhere, including by transitive imports below.
+os.environ["MONGODB_DATABASE"] = os.environ.get(
+    "TEST_MONGODB_DATABASE", "tech_hardware_test"
+)
+
+import pytest
 import pytest_asyncio
 from motor.motor_asyncio import AsyncIOMotorClient
 
@@ -32,6 +57,15 @@ if backend_dir not in sys.path:
 from core.config import settings  # noqa: E402
 from core.security import get_password_hash  # noqa: E402
 
+
+# Assert the override actually took effect. If this fires, an import
+# somewhere above pulled ``settings`` before this conftest ran and the
+# tests will silently run against the dev database.
+assert settings.MONGODB_DATABASE == os.environ["MONGODB_DATABASE"], (
+    f"pytest config error: settings.MONGODB_DATABASE={settings.MONGODB_DATABASE!r} "
+    f"but env says {os.environ['MONGODB_DATABASE']!r}. The test database "
+    "isolation in conftest.py is bypassed — production data is at risk."
+)
 
 DEMO_USERS = [
     {"username": "sales", "email": "sales@techhardware.com",
@@ -47,6 +81,40 @@ DEMO_USERS = [
      "full_name": "System Administrator",
      "password": "SysAdm@2026", "role": "SYSTEM_ADMIN"},
 ]
+
+
+def _drop_test_database_sync() -> None:
+    """Wipe the test database once at session start (sync, no event loop).
+
+    pytest-asyncio pins the loop fixture at function scope in
+    ``pytest.ini``. A session-scoped async fixture would crash with
+    ``ScopeMismatch``. Using ``asyncio.run`` gives us one synchronous
+    entry point that runs the drop on its own short-lived loop —
+    exactly what an admin script would do.
+    """
+    import asyncio
+    from motor.motor_asyncio import AsyncIOMotorClient
+
+    async def _drop() -> None:
+        client = AsyncIOMotorClient(settings.MONGODB_URI, serverSelectionTimeoutMS=5000)
+        try:
+            await client.drop_database(settings.MONGODB_DATABASE)
+        finally:
+            client.close()
+
+    asyncio.run(_drop())
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _isolate_test_database() -> None:
+    """Wipe the test database ONCE at session start.
+
+    ``tech_hardware_test`` is dedicated to tests; ``tech_hardware_db``
+    is the dev database. This fixture guarantees tests start from a
+    clean state without ever touching dev data.
+    """
+    _drop_test_database_sync()
+    yield
 
 
 @pytest_asyncio.fixture(autouse=True)
@@ -81,6 +149,34 @@ async def _seed_demo_users() -> AsyncIterator[None]:
             )
     finally:
         client.close()
+    yield
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def _seed_catalog() -> AsyncIterator[None]:
+    """Seed the product/category catalog at the start of each test.
+
+    Runs AFTER ``_seed_demo_users`` so demo users are already in place,
+    and BEFORE any test that depends on a populated catalog (rule
+    engine tests, ``test_list_products_and_categories``, etc).
+
+    Uses the same :func:`scripts.seed_data.seed` coroutine the CLI
+    invocation runs, so the test catalog always matches what an
+    operator gets after ``python scripts/seed_data.py``.
+
+    Function-scoped (the seed is idempotent — it wipes products and
+    categories then re-inserts). Per-test seeding is the only way to
+    guarantee a test that mutates the catalog never sees stale data
+    from the previous test.
+
+    The :class:`MONGODB_DATABASE` env override set in conftest top
+    routes this seed into ``tech_hardware_test`` — production data is
+    never touched.
+    """
+    import importlib
+
+    sd = importlib.import_module("scripts.seed_data")
+    await sd.seed()
     yield
 
 

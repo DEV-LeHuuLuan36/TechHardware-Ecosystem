@@ -65,12 +65,12 @@
             "description": "Frozen version the citation points to (BR-10)."
           },
           "snippet_ref": {
-            "type": "string",
-            "description": "Opaque pointer to the snippet inside the source (e.g. section anchor)."
+            "type": ["string", "null"],
+            "description": "Opaque pointer to the snippet inside the source (e.g. section anchor). Null when the citation comes from a non-document source (product, policy) where there is no canonical anchor."
           },
           "excerpt": {
-            "type": "string",
-            "description": "Short verbatim excerpt used to ground the claim. UI displays this when the user clicks a citation."
+            "type": ["string", "null"],
+            "description": "Short verbatim excerpt used to ground the claim. UI displays this when the user clicks a citation. Null when no excerpt was extracted."
           }
         }
       }

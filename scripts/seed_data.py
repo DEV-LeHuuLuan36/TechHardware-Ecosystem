@@ -743,6 +743,15 @@ DISCOUNT_POLICY = {
 # ----------------------------------------------------------------------------
 
 async def main():
+    """T2.1b catalog seed.
+
+    Used by:
+      - the CLI invocation ``python scripts/seed_data.py`` (see the
+        ``if __name__ == "__main__"`` block below),
+      - the autouse pytest fixture ``_seed_catalog`` in conftest.py,
+      - :mod:`tests.test_migration` which calls :func:`seed` twice to
+        prove migration idempotency.
+    """
     client = AsyncIOMotorClient(settings.MONGODB_URI, serverSelectionTimeoutMS=5000)
     db = client[settings.MONGODB_DATABASE]
 
@@ -810,3 +819,11 @@ async def main():
 
 if __name__ == "__main__":
     asyncio.run(main())
+
+
+#: Alias used by pytest fixtures and tests that want to call the
+#: catalog seed by a neutral name (the ``main`` entry point reads as
+#: "the script's main" which is misleading when invoked from tests).
+#: Both names point at the same coroutine so a fixture and a CLI
+#: invocation stay interchangeable.
+seed = main

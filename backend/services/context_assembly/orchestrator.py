@@ -26,7 +26,7 @@ import time
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
-from core.tokenizer import LlamaTokenizer
+from core.local_tokenizer import LocalLlamaTokenizer
 
 from services.context_assembly.budgeter import (
     BuildPlan,
@@ -73,17 +73,21 @@ async def _load_snapshot() -> Dict[str, Any]:
 
 
 def _safe_count_tokens(text: str) -> int:
-    """Count tokens, fall back to a coarse heuristic if Ollama is offline.
+    """Count tokens for ``text`` using the real Llama-3.1 BPE tokenizer.
 
-    Uses the same fallback policy as :func:`LlamaTokenizer.count`
-    but never raises (so a stuck Ollama daemon cannot crash a build).
+    Used only by :func:`_NO_DATA_build` to label the BR-08 stub
+    segment with a ``token_count`` that matches the units
+    :class:`LocalLlamaTokenizer` uses everywhere else (so the
+    pinned ``tokens_used`` for a NO_DATA build is comparable to
+    other builds — same units, same calibration).
+
+    The previous implementation used ``len(text) // 4`` (a heuristic
+    that drifted 10-40% from the real count on Vietnamese prose).
+    It is gone.
     """
     if not text:
         return 0
-    try:
-        return int(LlamaTokenizer.count(text))
-    except Exception:
-        return max(len(text) // 4, 1)
+    return LocalLlamaTokenizer.count(text)
 
 
 def _NO_DATA_build(query: str) -> ContextBuild:
@@ -149,7 +153,13 @@ async def build_context(options: ContextBuildOptions) -> ContextBuild:
     plan_in: CollectionPlan = await collect(
         snapshot=snapshot,
         entities=entities,
-        count_tokens=_safe_count_tokens,
+        # Use the SAME real BPE counter as :func:`build_metadata` so
+        # F/R/P/D ``token_count`` values are in the same units as the
+        # final ``tokens_used``. Heuristic len/4 was good enough for
+        # NAS metric consistency (T0.1a) but loses the
+        # ``tokens(C) <= B_eff`` invariant once ``C`` is counted
+        # with a real BPE downstream.
+        count_tokens=LocalLlamaTokenizer.count,
         product_keywords_hint=options.product_keywords,
     )
 
@@ -168,7 +178,12 @@ async def build_context(options: ContextBuildOptions) -> ContextBuild:
         build_plan: BuildPlan = budgeter_choose(
             plan_in,
             B_eff=B_eff,
-            count_tokens=_safe_count_tokens,
+            # Match the counter used for ``F_size/R_size/P_size/D_size``
+            # above so the budgeter's reserve uses the same units as
+            # the collector. ``choose`` itself only uses this for
+            # segment-level cost; the section-level reserve uses
+            # ``LocalLlamaTokenizer`` directly.
+            count_tokens=LocalLlamaTokenizer.count,
             query=options.query,
         )
     except ContextBudgetExceeded:
@@ -179,14 +194,18 @@ async def build_context(options: ContextBuildOptions) -> ContextBuild:
     C, segments = compose(build_plan, query=options.query)
 
     # ---- Stage 6: pinning
-    C_tokens = _safe_count_tokens(C)
+    # ``build_metadata`` re-tokenises ``C`` once with the real BPE so
+    # ``tokens_used`` is grounded in the final prompt string. We do
+    # NOT pass a precomputed value — the orchestrator's job is to
+    # produce ``C``; pinning owns the truthful accounting.
+    C_tokens_for_plan = LocalLlamaTokenizer.count(C)
     D_size = sum(s.token_count for s in build_plan.D_segments)
     build = pinning_build(
         snapshot_version=build_plan.snapshot_version,
         mode=build_plan.mode,
         B_eff=build_plan.B_eff,
         C=C,
-        C_tokens=C_tokens,
+        C_tokens=C_tokens_for_plan,
         segments=segments,
         query=options.query,
         F_size=build_plan.F_tokens,

@@ -39,7 +39,6 @@ from typing import Any, Dict, List, Optional
 from repositories.documents import document_version_repo
 from repositories.policies import discount_policy_repo
 from repositories.knowledge_snapshots import knowledge_snapshot_repo
-from core.tokenizer import LlamaTokenizer
 from core.database import get_database
 
 logger = logging.getLogger(__name__)
@@ -155,26 +154,35 @@ async def _compute_product_hash() -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
-def _count_tokens_for_text(text: str) -> int:
-    """Count tokens for one document text.
+def _count_tokens_for_text(text: str, *, cached_token_count: int | None = None) -> int:
+    """Return the real Llama-3.1 token count for ``text``.
 
-    Goes through ``LlamaTokenizer`` so the number matches what the
-    Ollama runtime would report at inference time. If the daemon is
-    unreachable (e.g. CI without Ollama), fall back to a coarse
-    character-based estimate and log a warning — never silently
-    return zero, because that would corrupt the B_eff accounting.
+    SOURCE OF TRUTH: ``document_versions.token_count`` — written at
+    upload time by :func:`services.document_lifecycle._count_tokens`
+    (which itself delegates to :class:`LocalLlamaTokenizer`). We do
+    NOT re-tokenise here; doing so would re-run BPE for ~22 versions
+    on every rebuild even though the value is already correct on the
+    row. We trust the cached value.
+
+    If a caller passes ``cached_token_count`` we return it verbatim.
+    If the cached value is missing (legacy rows from before this
+    rewrite) we compute once with the real tokenizer and warn so
+    the operator knows to backfill. The previous ``len/4`` heuristic
+    fallback is gone: it drifted 10-30% from the real Llama-3.1 count
+    on Vietnamese prose, silently breaking BR-11.
     """
+    if cached_token_count is not None and int(cached_token_count) > 0:
+        return int(cached_token_count)
     if not text:
         return 0
-    try:
-        return int(LlamaTokenizer.count(text))
-    except Exception as exc:
-        logger.warning(
-            "KnowledgeBuilder: LlamaTokenizer unavailable (%s); "
-            "falling back to len/4 heuristic for this version.",
-            exc,
-        )
-        return max(len(text) // 4, 1)
+    from core.local_tokenizer import LocalLlamaTokenizer  # local to avoid cycles
+    logger.warning(
+        "KnowledgeBuilder: missing cached token_count for %d-char text; "
+        "computing with LocalLlamaTokenizer (was len/4 heuristic). "
+        "Re-run ingest to backfill the row.",
+        len(text),
+    )
+    return LocalLlamaTokenizer.count(text)
 
 
 class KnowledgeBuilder:
@@ -202,9 +210,31 @@ class KnowledgeBuilder:
 
         included_doc_versions: List[Dict[str, Any]] = []
         total_tokens = 0
+        backfilled: List[str] = []
         for v in versions:
             text = v.get("content_text") or ""
-            tokens = _count_tokens_for_text(text)
+            # SOURCE OF TRUTH: document_versions.token_count, set by the
+            # lifecycle service at upload time. Never re-tokenise via
+            # Ollama here — see _count_tokens_for_text for rationale.
+            cached = v.get("token_count")
+            tokens = _count_tokens_for_text(text, cached_token_count=cached)
+            # Backfill: if a legacy version slipped through without a
+            # token_count (older code paths), compute once via the
+            # estimate and persist it so future rebuilds are exact.
+            if (cached is None or int(cached) <= 0) and text:
+                version_id = v.get("id") or v.get("_id")
+                if version_id is not None:
+                    try:
+                        await document_version_repo.collection.update_one(
+                            {"_id": version_id},
+                            {"$set": {"token_count": int(tokens)}},
+                        )
+                        backfilled.append(str(version_id))
+                    except Exception as exc:
+                        logger.warning(
+                            "KnowledgeBuilder: backfill token_count failed for %s: %s",
+                            version_id, exc,
+                        )
             total_tokens += int(tokens)
             included_doc_versions.append({
                 "doc_id": str(v.get("document_id") or ""),
@@ -213,6 +243,11 @@ class KnowledgeBuilder:
                 "title": str(v.get("title") or ""),
                 "token_count": int(tokens),
             })
+        if backfilled:
+            logger.info(
+                "KnowledgeBuilder: backfilled token_count on %d legacy versions",
+                len(backfilled),
+            )
 
         active_policies = await _active_policies(now)
         included_policy_versions: List[Dict[str, Any]] = []

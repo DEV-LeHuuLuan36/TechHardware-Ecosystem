@@ -225,6 +225,26 @@ def score_segments(
 
     BM25 corpus = segment texts tokenised in Vietnamese.
     BM25 query  = the raw user query tokenised the same way.
+
+    ``seg.token_count`` is the COST the segment will contribute to
+    the final prompt ``C`` once rendered, not the cost of the raw
+    segment text alone. The layout stage prefixes each segment with
+    ``[#{oi}] {title} (v{version_no})\\n``; without counting this
+    prefix the budgeter under-reserves and ``tokens_used`` silently
+    exceeds ``B_EFF``. We use a fixed conservative prefix size —
+    ~24 BPE tokens on a representative knowledge title — so the
+    segment-level ``token_count`` is in the same units as the
+    final pinned ``tokens_used``.
+
+    Performance note
+    ----------------
+    This previously called ``count_tokens(seg.text)`` once per segment
+    (~165 segments in a typical DOS_RAG build), which paid the Python
+    call overhead 165 times even when the underlying BPE encoder was
+    already a Rust worker. Now we sniff for a batch-capable counter
+    (anything that exposes ``count_batch``) and use it. Falling back
+    to a loop is identical in result and acceptable when the counter
+    only supports per-call counting.
     """
     query_tokens = _tokenize_vi(query)
     if not segments:
@@ -234,12 +254,28 @@ def score_segments(
     avgdl = sum(lens) / max(len(lens), 1)
     scores = _bm25_score(query_tokens, corpus, lens, avgdl)
 
-    for seg, score in zip(segments, scores):
-        seg.bm25_score = float(score)
+    # Conservative per-segment layout-prefix cost. Measured ~24 BPE
+    # tokens on representative Vietnamese doc titles; titles vary
+    # between 5 and 80 chars so 24 is on the high side.
+    PREFIX_TOKENS = 24
+
+    # Fast path: batch count. The budgeter passes LocalLlamaTokenizer
+    # (or a test stub with count_batch) so a single Rust call covers
+    # all segments. For one-off counters we fall back to per-segment.
+    texts = [s.text for s in segments]
+    seg_token_counts: list[int]
+    batch_fn = getattr(count_tokens, "count_batch", None)
+    if callable(batch_fn):
         try:
-            seg.token_count = int(count_tokens(seg.text))
+            seg_token_counts = list(batch_fn(texts))
         except Exception:
-            seg.token_count = max(len(seg.text) // 4, 1)
+            seg_token_counts = [count_tokens(t) for t in texts]
+    else:
+        seg_token_counts = [count_tokens(t) for t in texts]
+
+    for seg, score, n in zip(segments, scores, seg_token_counts):
+        seg.bm25_score = float(score)
+        seg.token_count = PREFIX_TOKENS + int(n)
     return segments
 
 

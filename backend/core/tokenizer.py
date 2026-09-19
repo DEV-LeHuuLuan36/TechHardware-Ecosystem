@@ -159,6 +159,25 @@ class LlamaTokenizer:
     _init_lock = threading.Lock()
     _cfg: _TokenCounterConfig | None = None
     _baseline: int | None = None
+    # Process-local LRU cache: same text -> same token count, so we
+    # never re-ask Ollama for a repeated prompt. Without this, T3.1
+    # build_context floods Ollama with one /api/generate per Approved
+    # document (~22 calls per build), each costing ~32s of cold model
+    # load on a 4 GB VRAM GPU. Cache makes the second-and-subsequent
+    # builds within the process effectively free.
+    #
+    # The cache is intentionally process-local and small (256 entries).
+    # Long-lived rebuild loops benefit; one-shot scripts do not pay a
+    # memory cost. Entries are hashed (sha256) so a 10-MB document does
+    # not bloat the key.
+    _cache_lock = threading.Lock()
+    _CACHE_MAX = 256
+    _cache: dict[str, int] = {}
+
+    @classmethod
+    def _cache_get(cls, key: str) -> int | None:
+        with cls._cache_lock:
+            return cls._cache.get(key)
 
     @classmethod
     def _ensure_initialized(cls) -> None:
@@ -188,6 +207,17 @@ class LlamaTokenizer:
         exceed ``num_ctx - safety_margin`` — measuring a truncated prompt
         would silently return a wrong count.
         """
+        # LRU-style cache lookup. ``text`` is the only thing that
+        # determines the token count for a given model + tokenizer
+        # config, so hashing it gives a stable key.
+        if text:
+            import hashlib
+            cache_key = hashlib.sha256(text.encode("utf-8")).hexdigest()
+            cached = cls._cache_get(cache_key)
+            if cached is not None:
+                logger.debug("LlamaTokenizer: cache HIT len(text)=%d", len(text))
+                return cached
+            logger.info("LlamaTokenizer: cache MISS len(text)=%d; calling Ollama", len(text))
         cls._ensure_initialized()
         assert cls._cfg is not None and cls._baseline is not None
         cfg = cls._cfg
@@ -207,7 +237,18 @@ class LlamaTokenizer:
         # nonce_cost is measured separately to avoid drift if nonce format changes.
         nonce_cost = cls._measure_nonce_cost(nonce_str)
         measured = int(n) - baseline - nonce_cost
-        return max(measured, 0)
+        result = max(measured, 0)
+        if text:
+            with cls._cache_lock:
+                if len(cls._cache) >= cls._CACHE_MAX:
+                    # FIFO eviction: drop the oldest half. Simplest
+                    # correct strategy for a bounded cache that needs no
+                    # auxiliary index.
+                    keys_to_drop = list(cls._cache.keys())[: cls._CACHE_MAX // 2]
+                    for k in keys_to_drop:
+                        cls._cache.pop(k, None)
+                cls._cache[cache_key] = result
+        return result
 
     @classmethod
     def count_batch(cls, texts: list[str]) -> list[int]:

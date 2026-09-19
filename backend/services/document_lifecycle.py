@@ -101,20 +101,27 @@ async def _audit(
 
 
 def _count_tokens(text: str) -> int:
-    """Compute ``token_count`` using the real LlamaTokenizer; fall back to
-    a len/3.5 heuristic if Ollama is unreachable so tests can still run
-    on a developer machine without Ollama.
+    """Count ``token_count`` using the real Llama-3.1 BPE tokenizer.
 
-    The fallback NEVER runs in production (Ollama is a hard requirement
-    per backend/core/config.py). The value is approximate and the docs
-    are clearly tagged ``token_count_estimated=True`` in that case so
-    downstream code knows not to trust the number for budget enforcement.
+    Source of truth is :func:`services.document_lifecycle` writing
+    the same column back at upload time. The previous implementation
+    used ``len(text) / 3.5`` (a T0.1a-era heuristic) which drifted
+    10-30% from the real Llama-3.1 count on Vietnamese prose and
+    silently broke the BR-11 invariant when the snapshot's
+    ``total_tokens`` was summed.
+
+    The real tokenizer is fast (BPE in pure Rust) and never blocks on
+    Ollama: a few hundred short Vietnamese paragraphs encode in a
+    few ms, well under the upload latency budget.
+
+    The calibration script ``scripts/calibrate_tokenizer.py`` proves
+    the local count matches ``prompt_eval_count`` from a live
+    llama3.1:8b chat request to within 0% on 10 sample strings.
     """
-    try:
-        from core.tokenizer import LlamaTokenizer  # type: ignore
-        return int(LlamaTokenizer.count(text))
-    except Exception:
-        return max(int(len(text) / 3.5), 1)
+    if not text:
+        return 0
+    from core.local_tokenizer import LocalLlamaTokenizer  # local to avoid cycles
+    return LocalLlamaTokenizer.count(text)
 
 
 class DocumentLifecycleService:

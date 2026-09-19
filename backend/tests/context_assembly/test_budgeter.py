@@ -25,7 +25,24 @@ from services.context_assembly.extractor import extract
 
 
 def _count(text: str) -> int:
-    return max(len(text) // 4, 1)
+    """Count tokens via the real Llama-3.1 BPE tokenizer.
+
+    T3.1b: budgeter ``_layout_overhead_tokens`` already uses
+    :class:`LocalLlamaTokenizer` directly. To keep the test's
+    segment-level numbers in the same units as the budget's
+    reserve, ``_count`` MUST use the same real tokenizer — not the
+    pre-T3.1b ``len//4`` heuristic, which drifted 10-40% on
+    Vietnamese prose and silently broke BR-11.
+
+    We import here (not at module top) to keep the test file
+    importable when ``backend/assets/llama31_tokenizer.json`` is
+    not yet on disk; the import error then points at the missing
+    asset instead of breaking test collection for unrelated files.
+    """
+    if not text:
+        return 0
+    from core.local_tokenizer import LocalLlamaTokenizer
+    return LocalLlamaTokenizer.count(text)
 
 
 def _mk_doc(oi: int, repeats: int) -> DocCandidate:
@@ -71,29 +88,34 @@ def test_full_context_when_total_fits():
 
 
 def test_dos_rag_when_total_overflows():
-    # Doc text "lorem ipsum " × N → roughly N*2 tokens because each
-    # 2-char pair costs 1 token in the heuristic; we want each chunk
-    # to be SMALL (~5 tokens) so DOS_RAG can fit 2-3 of them inside
-    # the D-budget.
+    # 3 docs of "lorem ipsum " × 10 → 23 real BPE tokens each (70 total
+    # for D), plus a layout overhead of ~200 tokens that the budget
+    # reserves out of B_eff for the [CONTEXT BUILD] header, section
+    # headings, the anti-hallucination tail, and per-segment prefixes.
+    #
+    # The window where DOS_RAG fires is:
+    #     overhead + F+R+P < B_eff < overhead + F+R+P + D_total
+    #     217 < B_eff < 287
+    # We pick B_eff=250 to land squarely inside it.
     plan_in = _mk_plan(
         F_tokens=5, R_tokens=5, P_tokens=5,
         D=[
-            _mk_doc(1, 10),   # ~5 tokens per chunk (3 chunks × 5 ≈ 15)
+            _mk_doc(1, 10),
             _mk_doc(2, 10),
             _mk_doc(3, 10),
         ],
     )
-    # static=15, total D≈45, B_eff=30 → static 15 + D 45 > 30 → DOS_RAG,
-    # D_budget = 15 → must prune.
-    bp = choose(plan_in, B_eff=30, count_tokens=_count, query="lorem")
+    # static=15 (real BPE), D≈70, overhead≈202.
+    # B_eff=250 → 250 - 202 - 15 = 33 for D → DOS_RAG must prune.
+    bp = choose(plan_in, B_eff=250, count_tokens=_count, query="lorem")
     assert bp.mode == "DOS_RAG"
     assert bp.full_D is False
     # F, R, P must NEVER be truncated.
     assert bp.F_tokens == 5
     assert bp.R_tokens == 5
     assert bp.P_tokens == 5
-    # Budget respected.
-    assert bp.tokens_used <= 30
+    # Budget respected (B_eff is the hard ceiling).
+    assert bp.tokens_used <= 250
     # Reordered by original_order_index.
     oi_seq = [s.original_order_index for s in bp.D_segments]
     assert oi_seq == sorted(oi_seq)
