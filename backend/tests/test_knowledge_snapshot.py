@@ -69,6 +69,7 @@ async def _seed_doc(
     title: str = "Sample Doc",
     effective_from: Optional[datetime] = None,
     effective_to: Optional[datetime] = None,
+    token_count: Optional[int] = None,
 ) -> Dict[str, str]:
     client = AsyncIOMotorClient(settings.MONGODB_URI, serverSelectionTimeoutMS=5000)
     db = client[settings.MONGODB_DATABASE]
@@ -105,6 +106,7 @@ async def _seed_doc(
                     "effective_from": effective_from,
                     "effective_to": effective_to,
                     "_test_marker": True,
+                    **({"token_count": int(token_count)} if token_count is not None else {}),
                 }
             },
             upsert=True,
@@ -179,43 +181,50 @@ async def test_rebuild_returns_only_approved_in_effect_versions():
 
 
 # ----------------------------------------------------------------------
-# 2. Token counter is wired to LlamaTokenizer
+# 2. Token counter reads document_versions.token_count (T3.1b fix)
 # ----------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
-async def test_total_tokens_uses_llama_tokenizer():
-    """Verify rebuild calls LlamaTokenizer exactly once per version
-    and sums the returned counts into ``total_tokens``.
+async def test_total_tokens_reads_from_document_versions():
+    """rebuild() MUST use the ``token_count`` written at upload time on
+    ``document_versions`` — not re-tokenise via Ollama.
 
-    We patch the tokenizer to return a deterministic count. If rebuild
-    ever bypasses LlamaTokenizer (e.g. falls back to len//4 silently),
-    the patch never fires and the assertion fails.
+    Tokenising per-version floods the daemon (one /api/generate per
+    Approved version) and silently corrupts B_eff accounting when the
+    daemon is wedged. The fix is to treat ``document_versions.token_count``
+    as the single source of truth.
     """
     await _seed_doc(
-        status="Approved", content="alpha", title="A", version_no=1
+        status="Approved", content="alpha", title="A", version_no=1, token_count=7
     )
     await _seed_doc(
         doc_id=_oid(), version_id=_oid(),
         status="Approved", content="beta", title="B", version_no=1,
+        token_count=9,
     )
 
-    expected = {"alpha": 7, "beta": 9}
-    call_log: List[str] = []
-
-    def fake_count(text: str) -> int:
-        call_log.append(text)
-        return expected.get(text, 1)
+    # If rebuild EVER calls LlamaTokenizer.count the patch fires and
+    # this assertion fails — the test is the guardrail for T3.1b.
+    # The patch targets ``core.tokenizer`` directly (the actual module)
+    # because rebuild.py no longer imports LlamaTokenizer at all —
+    # a guarantee we want to preserve by failing any future
+    # re-introduction.
+    def _must_not_be_called(text: str) -> int:  # pragma: no cover - sentinel
+        raise AssertionError(
+            "rebuild() must read token_count from document_versions, "
+            "not call LlamaTokenizer.count(text)"
+        )
 
     with patch(
-        "services.knowledge_builder.LlamaTokenizer.count", side_effect=fake_count
+        "core.tokenizer.LlamaTokenizer.count",
+        side_effect=_must_not_be_called,
     ):
         snapshot = await knowledge_builder.rebuild()
 
-    assert set(call_log) == {"alpha", "beta"}
-    assert snapshot["total_tokens"] == expected["alpha"] + expected["beta"]
+    assert snapshot["total_tokens"] == 7 + 9
     included = {d["title"]: d["token_count"] for d in snapshot["included_doc_versions"]}
-    assert included == {"A": expected["alpha"], "B": expected["beta"]}
+    assert included == {"A": 7, "B": 9}
 
 
 # ----------------------------------------------------------------------

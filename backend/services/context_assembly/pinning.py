@@ -13,6 +13,7 @@ from typing import Any, Dict, List, Optional
 
 from repositories.context_builds import context_build_repo
 
+from core.local_tokenizer import LocalLlamaTokenizer
 from services.context_assembly.layout import SegmentMeta
 
 
@@ -83,12 +84,25 @@ def build_metadata(
     """Construct a ContextBuild in memory (no DB write).
 
     Used by the orchestrator which then calls :func:`persist` once.
+
+    The ``tokens_used`` field is the AUTHORITATIVE count for the
+    absolute constraint #1 (``tokens(C) <= B_eff``). We re-tokenise
+    ``C`` once with :class:`LocalLlamaTokenizer` (real BPE, no
+    Ollama call) here so the value downstream consumers see is
+    grounded in the same prompt string we hand to the LLM, not in
+    a stale or heuristic sum from earlier stages.
+
+    If this number exceeds ``B_eff``, the budgeter has under-counted
+    layout overhead (heading lines, system prompt, tail constraint
+    block, question). The orchestrator subtracts that overhead from
+    ``B_eff`` before segment selection; see :mod:`budgeter`.
     """
+    real_tokens_used = LocalLlamaTokenizer.count(C)
     return ContextBuild(
         snapshot_version=int(snapshot_version),
         mode=mode,
         token_budget=int(B_eff),
-        tokens_used=int(C_tokens),
+        tokens_used=int(real_tokens_used),
         segments=list(segments),
         build_latency_ms=int(build_latency_ms),
         query=query,
