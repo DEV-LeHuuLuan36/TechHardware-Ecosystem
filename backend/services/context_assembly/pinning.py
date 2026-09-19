@@ -85,12 +85,18 @@ def build_metadata(
 
     Used by the orchestrator which then calls :func:`persist` once.
 
-    The ``tokens_used`` field is the AUTHORITATIVE count for the
-    absolute constraint #1 (``tokens(C) <= B_eff``). We re-tokenise
-    ``C`` once with :class:`LocalLlamaTokenizer` (real BPE, no
-    Ollama call) here so the value downstream consumers see is
-    grounded in the same prompt string we hand to the LLM, not in
-    a stale or heuristic sum from earlier stages.
+    The ``tokens_used`` field is the conservative runtime estimate for
+    the absolute constraint #1 (``tokens(C) <= B_eff``). We re-tokenise
+    ``C`` once with :class:`LocalLlamaTokenizer` (real BPE, no Ollama
+    call) here so the value downstream consumers see is grounded in the
+    same prompt string we hand to the LLM, not in a stale or heuristic
+    sum from earlier stages.
+
+    Per calibration results/tokenizer_accuracy.md (2026-09-19), the
+    BPE local counter is consistently ~3% ABOVE the runtime Ollama
+    count. This direction is the safe one: ``tokens_used`` is the
+    upper bound, so BR-11 (``tokens(C) <= B_eff``) is never violated
+    because the budget was set against a conservative number.
 
     If this number exceeds ``B_eff``, the budgeter has under-counted
     layout overhead (heading lines, system prompt, tail constraint

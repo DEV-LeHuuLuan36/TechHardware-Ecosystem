@@ -88,7 +88,7 @@ def _tokenizer():
 
 
 class LocalLlamaTokenizer:
-    """Count tokens locally with the real Llama-3.1 BPE tokenizer.
+    """Count tokens locally with the Llama-3.1 BPE tokenizer.
 
     Thread-safe. The tokenizer is loaded once via :func:`_tokenizer`
     (LRU cache) and reused across threads.
@@ -97,6 +97,18 @@ class LocalLlamaTokenizer:
     classmethods so it mirrors :class:`core.tokenizer.LlamaTokenizer`'s
     interface. Call sites that already injected ``count_tokens`` as a
     callable keep working without code changes.
+
+    Calibration note (results/tokenizer_accuracy.md, 2026-09-19)
+    -----------------------------------------------------------
+    Calibration against the live Ollama runtime on 15 Vietnamese
+    samples (~250-400 tokens each) found a systematic +3% gap
+    (BPE local >= runtime on every sample). This is the safe
+    direction: callers who set budgets from ``count`` never
+    under-count and silently overflow num_ctx. The canonical
+    truth for stored documents is the Ollama prompt_eval_count
+    captured at ingest (see ``document_versions.token_count``);
+    this counter is the runtime estimate used when no stored
+    count is available.
     """
 
     _init_lock = threading.Lock()
