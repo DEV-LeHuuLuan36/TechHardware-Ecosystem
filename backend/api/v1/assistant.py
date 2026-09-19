@@ -27,10 +27,15 @@ from typing import Any
 from core.security import get_current_user
 from fastapi import APIRouter, Depends, HTTPException, status
 from repositories.documents import audit_log_repo
+from repositories.messages import messages_repo
 from schemas import (
     AssistantAskRequest,
     AssistantAskResponse,
     AssistantCitation,
+    AssistantCitationDetail,
+    AssistantCitationsResponse,
+    FeedbackRequest,
+    FeedbackResponse,
 )
 from services.answer_validator import (
     ValidationFinding,
@@ -183,6 +188,168 @@ def _build_citations(segments: list[Any]) -> list[AssistantCitation]:
     return out
 
 
+async def _enrich_citations(
+    citations: list[AssistantCitation],
+) -> list[AssistantCitationDetail]:
+    """Add display metadata (title, approved_at, source_label) to citations.
+
+    This is what the FE CitationPanel renders as
+    ``Tên tài liệu · v3 · duyệt 01/09/2026``. Each enrichment is best-
+    effort: when the source cannot be resolved we still return the
+    original citation (so the panel can render a fallback label).
+    """
+    if not citations:
+        return []
+
+    from bson import ObjectId
+    from core.database import get_database
+
+    db = get_database()
+    if db is None:
+        # No DB available — degrade to plain citations without metadata.
+        return [
+            AssistantCitationDetail(**c.model_dump())  # type: ignore[arg-type]
+            for c in citations
+        ]
+
+    # Bucketize by source_type to minimize the number of round-trips.
+    doc_ids: list[ObjectId] = []
+    product_ids: list[ObjectId] = []
+    policy_ids: list[ObjectId] = []
+    for c in citations:
+        try:
+            oid = ObjectId(c.source_id)
+        except Exception:
+            continue
+        if c.source_type == "document":
+            doc_ids.append(oid)
+        elif c.source_type == "product":
+            product_ids.append(oid)
+        elif c.source_type == "policy":
+            policy_ids.append(oid)
+
+    # --- documents: lookup ``document_versions`` joined to ``documents``.
+    title_by_doc_version: dict[str, dict[str, Any]] = {}
+    if doc_ids:
+        try:
+            cursor = db["document_versions"].aggregate([
+                {"$match": {"_id": {"$in": doc_ids}}},
+                {"$lookup": {
+                    "from": "documents",
+                    "localField": "document_id",
+                    "foreignField": "_id",
+                    "as": "_doc",
+                }},
+            ])
+            async for row in cursor:
+                ver_id = str(row.get("_id"))
+                parent = (row.get("_doc") or [{}])[0]
+                title_by_doc_version[ver_id] = {
+                    "title": parent.get("title") or row.get("title") or "Tài liệu",
+                    "approved_at": row.get("approved_at"),
+                }
+        except Exception:
+            pass
+
+    # --- products: title is the product ``name`` (or model_family).
+    title_by_product: dict[str, str] = {}
+    if product_ids:
+        try:
+            cursor = db["products"].find(
+                {"_id": {"$in": product_ids}},
+                {"name": 1, "model_family": 1, "sku": 1},
+            )
+            async for row in cursor:
+                title_by_product[str(row["_id"])] = (
+                    row.get("name") or row.get("model_family") or row.get("sku") or "Sản phẩm"
+                )
+        except Exception:
+            pass
+
+    # --- policies: title field on discount_policies.
+    title_by_policy: dict[str, str] = {}
+    if policy_ids:
+        try:
+            cursor = db["discount_policies"].find(
+                {"_id": {"$in": policy_ids}},
+                {"name": 1, "title": 1},
+            )
+            async for row in cursor:
+                title_by_policy[str(row["_id"])] = (
+                    row.get("name") or row.get("title") or "Chính sách"
+                )
+        except Exception:
+            pass
+
+    out: list[AssistantCitationDetail] = []
+    for c in citations:
+        enriched = AssistantCitationDetail(**c.model_dump())  # type: ignore[arg-type]
+        title = None
+        approved_at = None
+        if c.source_type == "document":
+            meta = title_by_doc_version.get(c.source_id) or {}
+            title = meta.get("title")
+            approved_at = meta.get("approved_at")
+        elif c.source_type == "product":
+            title = title_by_product.get(c.source_id)
+        elif c.source_type == "policy":
+            title = title_by_policy.get(c.source_id)
+
+        enriched.title = title
+        enriched.approved_at = (
+            approved_at.isoformat(timespec="seconds") if approved_at else None
+        )
+        # Human-friendly display label = `<title> · v<n>`. Falls back to
+        # the source id when the title cannot be resolved.
+        display = title or c.source_id
+        enriched.source_label = f"{display} · v{c.version_no}"
+        out.append(enriched)
+    return out
+
+
+async def _persist_message(
+    *,
+    user: dict[str, Any],
+    payload: AssistantAskRequest,
+    response: AssistantAskResponse,
+    conversation_id: str | None,
+) -> str | None:
+    """Persist one assistant response to ``messages``. Returns new id.
+
+    Failures here MUST NOT bubble up to the user — the LLM has already
+    produced a usable answer, so logging the message is a best-effort
+    operation that we silently swallow.
+    """
+    try:
+        doc = {
+            "conversation_id": conversation_id,
+            "user_id": str(user.get("id") or user.get("_id") or ""),
+            "username": user.get("username", ""),
+            "user_role": user.get("role", ""),
+            "role": "assistant",
+            "query": payload.query,
+            "qty": int(payload.qty),
+            "content": response.answer,
+            "citations": [c.model_dump() for c in (response.citations or [])],
+            "context_build_id": response.context_build_id,
+            "outcome": response.outcome,
+            "mode": response.mode,
+            "snapshot_version": int(response.snapshot_version or 0),
+            "latency_ms": int(response.latency_ms or 0),
+            "prompt_tokens": response.prompt_tokens,
+            "completion_tokens": response.completion_tokens,
+            "ttft_ms": response.ttft_ms,
+            "model_used": response.model_used,
+            "warnings": list(response.warnings or []),
+            "corrected_fields": response.corrected_fields or [],
+            "feedback": None,
+        }
+        created = await messages_repo.create(doc)
+        return created.get("id") or (str(created["_id"]) if created.get("_id") else None)
+    except Exception:
+        return None
+
+
 def _recommended_products_from_query(query: str, limit: int = 3) -> list[dict[str, Any]]:
     """Best-effort product chip suggestions keyed off the user query.
 
@@ -241,8 +408,17 @@ async def _async_recommended_products(query: str, limit: int = 3) -> list[dict[s
         # Build a regex that matches any of the keywords (case-insensitive)
         import re
         pattern = re.compile("|".join(re.escape(k) for k in keywords), re.IGNORECASE)
+        # BR-05: Discontinued products must never appear in
+        # recommendations. Treat missing/legacy `status` field as Active
+        # so data ingested before T2.1b still renders correctly.
         cur = db["products"].find(
-            {"name": {"$regex": pattern}},
+            {
+                "name": {"$regex": pattern},
+                "$or": [
+                    {"status": {"$exists": False}},
+                    {"status": "Active"},
+                ],
+            },
             {"name": 1, "brand": 1, "slug": 1, "thumbnail": 1,
              "variants.price": 1, "model_family": 1},
         ).limit(limit)
@@ -315,7 +491,7 @@ async def assistant_ask(
     # ----- 2. NO_DATA path (BR-08) -----------------------------------------
     if build.mode == "NO_DATA":
         latency_ms = int((time.perf_counter() - t_start) * 1000)
-        return AssistantAskResponse(
+        no_data_resp = AssistantAskResponse(
             answer="",
             citations=[],
             context_build_id=str(build.id or "no_data"),
@@ -326,6 +502,17 @@ async def assistant_ask(
             model_used=None,
             warnings=["no_entities_extracted"],
         )
+        # T4.1 — persist the message so FE can still record the interaction
+        # for History (T5.1).
+        message_id = await _persist_message(
+            user=user,
+            payload=payload,
+            response=no_data_resp,
+            conversation_id=None,
+        )
+        if message_id:
+            no_data_resp.message_id = message_id
+        return no_data_resp
 
     # ----- 3. Call LLM gateway (T3.2) --------------------------------------
     llm_result = await llm_gateway.ask(LLMRequest(
@@ -360,7 +547,7 @@ async def assistant_ask(
             )
         response_warnings: list[str] = list(validation.warnings)
         response_outcome: str = "CORRECTED" if corrected_fields else "OK"
-        return AssistantAskResponse(
+        ok_resp = AssistantAskResponse(
             answer=validation.corrected_answer or "",
             citations=citations,
             context_build_id=str(build.id or "unknown"),
@@ -376,9 +563,20 @@ async def assistant_ask(
             recommended_products=recommended_products,
             corrected_fields=corrected_fields,
         )
+        # T4.1 — persist before returning so FE CitationPanel and feedback
+        # buttons have a stable message_id.
+        message_id = await _persist_message(
+            user=user,
+            payload=payload,
+            response=ok_resp,
+            conversation_id=None,
+        )
+        if message_id:
+            ok_resp.message_id = message_id
+        return ok_resp
 
     # ----- 4. FALLBACK path (LLM unavailable / timeout / error) -----------
-    return AssistantAskResponse(
+    fallback_resp = AssistantAskResponse(
         answer=_RULE_ENGINE_FALLBACK_BODY,
         citations=citations,
         context_build_id=str(build.id or "unknown"),
@@ -393,3 +591,95 @@ async def assistant_ask(
         warnings=[f"llm_unavailable:{llm_result.error_class or 'unknown'}"],
         recommended_products=recommended_products,
     )
+    # T4.1 — persist the fallback so the FE can still render it in
+    # History and Sales can still leave feedback ("not helpful, Ollama
+    # was down").
+    fallback_message_id = await _persist_message(
+        user=user,
+        payload=payload,
+        response=fallback_resp,
+        conversation_id=None,
+    )
+    if fallback_message_id:
+        fallback_resp.message_id = fallback_message_id
+    return fallback_resp
+
+
+# ---------------------------------------------------------------------------
+# T4.1 — Citations retrieval (UC-I02)
+# ---------------------------------------------------------------------------
+
+@router.get(
+    "/messages/{message_id}/citations",
+    response_model=AssistantCitationsResponse,
+)
+async def get_message_citations(
+    message_id: str,
+    user: dict = Depends(get_current_user),
+) -> AssistantCitationsResponse:
+    """Return the citations attached to a single assistant message.
+
+    Used by the FE CitationPanel so Sales can verify what document /
+    product / policy the assistant anchored its answer to. The endpoint
+    is read-only and resolves titles + approved_at via lookup so the
+    UI does not have to.
+    """
+    row = await messages_repo.get_by_id(message_id)
+    if not row:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="message_not_found",
+        )
+
+    raw_citations = row.get("citations") or []
+    citations: list[AssistantCitation] = []
+    for c in raw_citations:
+        try:
+            citations.append(AssistantCitation(
+                source_type=c.get("source_type"),  # type: ignore[arg-type]
+                source_id=str(c.get("source_id") or ""),
+                version_no=int(c.get("version_no") or 0),
+                snippet_ref=c.get("snippet_ref"),
+                excerpt=c.get("excerpt"),
+            ))
+        except Exception:
+            continue
+
+    enriched = await _enrich_citations(citations)
+    return AssistantCitationsResponse(
+        message_id=str(row.get("id") or message_id),
+        citations=enriched,
+    )
+
+
+# ---------------------------------------------------------------------------
+# T4.1 — Feedback (UC-I06)
+# ---------------------------------------------------------------------------
+
+@router.post(
+    "/messages/{message_id}/feedback",
+    response_model=FeedbackResponse,
+)
+async def submit_message_feedback(
+    message_id: str,
+    payload: FeedbackRequest,
+    user: dict = Depends(get_current_user),
+) -> FeedbackResponse:
+    """Persist Sales' thumbs-up/down on a single assistant answer.
+
+    The endpoint is idempotent: a second submission overwrites the
+    first. The FE UX (toggle thumbs-up clears a previous thumbs-down)
+    intentionally keeps only the latest rating per message.
+    """
+    existing = await messages_repo.get_by_id(message_id)
+    if not existing:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="message_not_found",
+        )
+    await messages_repo.set_feedback(
+        message_id,
+        rating=payload.rating,
+        comment=payload.comment,
+    )
+    return FeedbackResponse(ok=True, message_id=str(message_id))

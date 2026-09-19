@@ -623,6 +623,9 @@ class AssistantAskResponse(BaseModel):
     answer: str
     citations: list[AssistantCitation] = Field(default_factory=list)
     context_build_id: str = Field(..., min_length=1)
+    #: T4.1 — Mongo ``_id`` of the persisted message row. Used by the
+    #: FE to fetch citations and submit feedback (UC-I02 / UC-I06).
+    message_id: str | None = None
     outcome: AssistantOutcome
     mode: AssistantMode
     snapshot_version: int = Field(..., ge=1)
@@ -636,6 +639,46 @@ class AssistantAskResponse(BaseModel):
     corrected_fields: list[dict[str, Any]] | None = None
 
     model_config = ConfigDict(exclude_none=True)
+
+
+# ================= T4.1 — Citations & Feedback =================
+
+class AssistantCitationDetail(AssistantCitation):
+    """One enriched citation row for ``GET /messages/{id}/citations``.
+
+    Adds ``title`` and ``approved_at`` (when known) so the FE
+    CitationPanel can render `Tên tài liệu · v3 · duyệt 01/09/2026`
+    without an extra round-trip to the source collections.
+    """
+
+    title: str | None = None
+    approved_at: str | None = None
+    source_label: str | None = None  # human-friendly display name
+
+
+class AssistantCitationsResponse(BaseModel):
+    """Response of ``GET /api/v1/assistant/messages/{message_id}/citations``."""
+
+    message_id: str = Field(..., min_length=1)
+    citations: list[AssistantCitationDetail] = Field(default_factory=list)
+
+
+class FeedbackRequest(BaseModel):
+    """Body of ``POST /api/v1/assistant/messages/{id}/feedback`` (UC-I06).
+
+    ``rating`` is the only required field: ``"up"`` (helpful) or
+    ``"down"`` (not helpful). ``comment`` is optional free-text.
+    """
+
+    rating: _Literal["up", "down"]
+    comment: str | None = Field(default=None, max_length=2000)
+
+
+class FeedbackResponse(BaseModel):
+    """Response of ``POST /api/v1/assistant/messages/{id}/feedback``."""
+
+    ok: bool = True
+    message_id: str = Field(..., min_length=1)
 
 
 # ================= HEALTH =================
