@@ -34,10 +34,7 @@ async def connect_to_mongo():
         
         # Categories indexes
         await db_instance.db["categories"].create_index("slug", unique=True)
-        
-        # Compatibility rules index
-        await db_instance.db["compatibility_rules"].create_index("rule_key", unique=True)
-        
+
         # Orders index
         await db_instance.db["orders"].create_index("user_id")
         await db_instance.db["orders"].create_index("created_at")
