@@ -46,8 +46,6 @@ const NAV_ITEMS: NavItem[] = [
     allowedRoles: ['PRODUCT_ADMIN', 'SYSTEM_ADMIN'] },
   { name: 'Policy Approval', path: '/policies/queue', icon: ShieldAlert,
     allowedRoles: ['SALES_MANAGER', 'SYSTEM_ADMIN'] },
-  { name: 'Warranty Policies', path: '/warranty', icon: ShieldCheck,
-    allowedRoles: ['PRODUCT_ADMIN', 'SYSTEM_ADMIN'] },
   { name: 'Customer Orders', path: '/orders', icon: ShoppingBag,
     allowedRoles: ['SALES', 'PRODUCT_ADMIN', 'SALES_MANAGER', 'SYSTEM_ADMIN'] },
   { name: 'Knowledge Base', path: '/knowledge', icon: Database,

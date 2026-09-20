@@ -9,7 +9,6 @@ import { Dashboard } from './pages/Dashboard';
 import { Products } from './pages/Products';
 import { Categories } from './pages/Categories';
 import { Compatibility } from './pages/Compatibility';
-import { Warranty } from './pages/Warranty';
 import { Orders } from './pages/Orders';
 import { Knowledge } from './pages/Knowledge';
 import { DocumentManager } from './pages/admin/DocumentManager';
@@ -154,17 +153,6 @@ export const App: React.FC = () => {
             </ProtectedRoute>
           }
         />
-        <Route
-          path="/warranty"
-          element={
-            <ProtectedRoute allowedRoles={ADMIN_OR_PRODUCT_ADMIN}>
-              <AdminLayout>
-                <Warranty />
-              </AdminLayout>
-            </ProtectedRoute>
-          }
-        />
-
         {/* System Admin only */}
         <Route
           path="/ai-settings"

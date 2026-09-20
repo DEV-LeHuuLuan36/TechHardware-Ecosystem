@@ -153,11 +153,6 @@ export const pricingAPI = {
   createPolicy: (data: any) => api.post('/policies/discount-policies', data),
 };
 
-export const warrantyAPI = {
-  listPolicies: () => api.get('/warranty/policies'),
-  createPolicy: (data: any) => api.post('/warranty/policies', data),
-};
-
 // T1.3 — Pricing & Discount Policy types + full CRUD + Rule Engine API.
 export interface DiscountTier {
   min_qty: number;

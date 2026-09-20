@@ -279,7 +279,7 @@ class CompatibilityCheckResponse(BaseModel):
     issues: list[CompatibilityIssue] = []
     total_price: float = 0.0
 
-# ================= PRICING & WARRANTY =================
+# ================= PRICING =================
 class PricingPolicyBase(BaseModel):
     name: str
     category_id: str | None = None
@@ -293,18 +293,6 @@ class PricingPolicyCreate(PricingPolicyBase):
     pass
 
 class PricingPolicyResponse(PricingPolicyBase):
-    id: str
-
-class WarrantyPolicyBase(BaseModel):
-    category_id: str
-    period_months: int = 24
-    terms: str
-    exchange_period_days: int = 30
-
-class WarrantyPolicyCreate(WarrantyPolicyBase):
-    pass
-
-class WarrantyPolicyResponse(WarrantyPolicyBase):
     id: str
 
 # ================= PRICING & DISCOUNT POLICY (T1.3) =================

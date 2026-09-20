@@ -368,14 +368,18 @@ class AIService:
                         f"RAM: {compat.get('memory', 'N/A')} | TDP: {compat.get('tdp_watts', compat.get('wattage', 'N/A'))}W"
                     )
 
-            # 3. Add active pricing & promo policies from MongoDB
-            policies = await db["pricing_policies"].find({"is_active": True}).to_list(length=20)
+            # 3. Add active discount policies from MongoDB
+            policies = await db["discount_policies"].find({"status": "Approved"}).to_list(length=20)
             if policies:
-                context_parts.append("\n--- CHÍNH SÁCH MÃ KHUYẾN MÃI HIỆN TẠI ---")
+                context_parts.append("\n--- CHÍNH SÁCH CHIẾT KHẤU ĐANG HIỆU LỰC ---")
                 for pol in policies:
+                    tiers_str = ", ".join(
+                        f"{t['min_qty']}-{t['max_qty'] or '∞'} sp: {t['percent']}%"
+                        for t in pol.get("tiers", [])
+                    )
                     context_parts.append(
-                        f"- Mã: {pol.get('code')} | Giảm: {pol.get('discount_percentage')}% | "
-                        f"Áp dụng đơn từ: ${pol.get('min_order_amount')} | {pol.get('description')}"
+                        f"- {pol.get('title', pol.get('name', 'N/A'))} "
+                        f"(bậc: {tiers_str})"
                     )
 
             # 4. Add dynamic knowledge documents from MongoDB
