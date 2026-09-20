@@ -64,11 +64,11 @@ _RULE_ENGINE_FALLBACK_BODY = (
 #: T3.3 - extract the F-block text from the full context prompt. The
 #: F-block is bounded by the literal header
 #: ``[SỰ KIỆN ĐÃ XÁC MINH — nguồn: ...]`` and the next ``=== ... ===``
-#: marker (or end-of-string). We don't extend T3.1's ``ContextBuild``
-#: to carry a separate ``F_text`` field (out of T3.3 scope), so the
-#: validator pulls it out of ``build.C`` here.
+#: marker (or end-of-string). We match BOTH em-dash (— U+2014)
+#: and en-dash (– U+2013) so the regex is robust against render_facts
+#: changing its dash character at any point.
 _F_HEADER_RE = re.compile(
-    r"\[SỰ KIỆN ĐÃ XÁC MINH — nguồn:([^\]]+)\]",
+    r"\[SỰ KIỆN ĐÃ XÁC MINH\s*[-–—]\s*nguồn:([^\]]+)\]",
 )
 _F_SECTION_END_RE = re.compile(r"=== |\[RÀNG BUỘC")
 
@@ -76,17 +76,23 @@ _F_SECTION_END_RE = re.compile(r"=== |\[RÀNG BUỘC")
 def _extract_f_block(prompt_text: str) -> str:
     """Pull out the verbatim F-block from ``prompt_text``.
 
-    Returns ``""`` if the F-block is missing (e.g. NO_DATA mode) so
-    callers can pass it straight to the validator without branching.
+    Matches BOTH em-dash (— U+2014) and en-dash (– U+2013) so the
+    extractor is robust regardless of which dash the render_facts module
+    uses (it changed from en-dash to em-dash at some point).
+
+    Returns ``""`` if the F-block is missing so callers can pass it
+    straight to the validator without branching.
     """
     if not prompt_text:
         return ""
-    m = _F_HEADER_RE.search(prompt_text)
+    # Match whitespace and any of the three common dashes.
+    m = re.search(r"\[SỰ KIỆN ĐÃ XÁC MINH\s*[-–—]\s*nguồn:([^\]]+)\]",
+                  prompt_text)
     if not m:
         return ""
     start = m.start()
-    end_match = _F_SECTION_END_RE.search(prompt_text, m.end())
-    end = end_match.start() if end_match else len(prompt_text)
+    end_match = re.search(r"=== |\[RÀNG BUỘC", prompt_text[m.end():])
+    end = (m.end() + end_match.start()) if end_match else len(prompt_text)
     return prompt_text[start:end].strip()
 
 
@@ -591,14 +597,24 @@ async def assistant_ask(
         corrected_fields = _corrections_to_contract_fields(validation.findings)
         # Persist audit log when any textual intervention happened.
         # Pure warnings (no replaced_with) do NOT write to audit_logs.
-        if corrected_fields:
+        if corrected_fields or validation.outcome == "FALLBACK":
             await _audit_validation(
                 context_build_id=str(build.id or "unknown"),
                 user=user,
                 findings=validation.findings,
             )
         response_warnings: list[str] = list(validation.warnings)
-        response_outcome: str = "CORRECTED" if corrected_fields else "OK"
+        # Map validator outcome to contract enum.
+        # validator returns: PASSTHROUGH | CORRECTED | FALLBACK
+        # contract accepts:    OK      | CORRECTED | FALLBACK
+        _validator_to_contract = {
+            "PASSTHROUGH": "OK",
+            "CORRECTED": "CORRECTED",
+            "FALLBACK": "FALLBACK",
+        }
+        response_outcome: str = _validator_to_contract.get(
+            validation.outcome, validation.outcome
+        )
         ok_resp = AssistantAskResponse(
             answer=validation.corrected_answer or "",
             citations=citations,

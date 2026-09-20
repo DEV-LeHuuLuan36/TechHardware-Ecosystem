@@ -259,7 +259,115 @@ async def test_no_data_skips_validator():
 
 
 # ---------------------------------------------------------------------------
-# 8) Safety: SKU-shaped numbers are NOT rewritten
+# 11) FALLBACK guard — validator corrupted the answer (prices replaced with 0)
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_fallback_guard_when_answer_shows_zero_price():
+    """When the LLM wrote real prices but the validator replaced them with
+    0 (e.g. because the F-block was empty / wrong), the validator must
+    escalate to FALLBACK and return the F-block facts, NOT the corrupted
+    answer."""
+    build = _build_with_products(["iPhone 18 Pro"])
+    # Simulate: LLM wrote "Giá 0 sp" — a corrupted answer showing 0.
+    corrupted = "Giá niêm yết: 0 sp."
+    f_block = (
+        "[SỰ KIỆN ĐÃ XÁC MINH — nguồn: snapshot v1]\n"
+        "--- GIÁ & CHIẾT KHẤU ---\n"
+        "Giá niêm yết: 29.990.000đ/sp\n"
+        "Thành tiền 30 sp: 818.727.000đ"
+    )
+    out = validate_answer(
+        answer=corrupted,
+        build=build,
+        f_block_text=f_block,
+        citations=[AssistantCitation(source_type="product",
+                                     source_id="p1", version_no=1)],
+        llm_outcome="OK",
+    )
+    assert out.outcome == "FALLBACK"
+    # The F-block facts (with real prices) must appear.
+    assert "29.990.000" in out.corrected_answer
+    # The corrupted answer text ("Giá niêm yết: 0 sp.") must NOT be present.
+    assert "Giá niêm yết: 0 sp." not in out.corrected_answer
+    assert any("validator replaced prices with 0" in w for w in out.warnings)
+
+
+# ---------------------------------------------------------------------------
+# 12) Guard does NOT fire when F-block has no pricing data
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_fallback_guard_not_fire_when_f_block_has_no_numbers():
+    """When the F-block is empty (e.g. NO_DATA / all Discontinued), the
+    FALLBACK guard should NOT fire — there is no F-block price to compare
+    against, so we cannot say the answer's 0 is wrong."""
+    build = _build_with_products(["iPhone 18 Pro"])
+    answer_with_zero = "Giá: 0 sp (không có dữ liệu)."
+    # F-block with no VND numbers
+    empty_f = "[SỰ KIỆN ĐÃ XÁC MINH — nguồn: snapshot v1]"
+    out = validate_answer(
+        answer=answer_with_zero,
+        build=build,
+        f_block_text=empty_f,
+        citations=[],
+        llm_outcome="OK",
+    )
+    # Guard must not fire (no F-block numbers to compare against)
+    assert out.outcome != "FALLBACK"
+
+
+# ---------------------------------------------------------------------------
+# 13) _vnd_close threshold is tight (30M-range numbers stay distinct)
+# ---------------------------------------------------------------------------
+
+def test_vnd_close_rejects_large_diff():
+    """818 727 000 and 819 000 000 differ by 273 000 — well above the
+    ±10 000 ₫ threshold, so neither should be "close" to the other."""
+    from services.answer_validator import _vnd_close
+    # 818 727 000 vs 819 000 000 → diff = 273 000 > 10 000 → not close
+    assert not _vnd_close(819_000_000, 818_727_000)
+    assert not _vnd_close(818_727_000, 819_000_000)
+    # 818 727 000 vs 818 727 010 → diff = 10 ≤ 10 000 → close
+    assert _vnd_close(818_727_010, 818_727_000)
+    # 800 000 vs 800 010 → diff = 10 ≤ 10 000 → close
+    assert _vnd_close(800_010, 800_000)
+
+
+# ---------------------------------------------------------------------------
+# 14) Zero-money guard: "0sp" without space must NOT trigger
+# ---------------------------------------------------------------------------
+
+def test_zero_money_guard_no_space_does_not_trigger():
+    """The guard must NOT fire on "0sp" (no whitespace between digit and
+    unit) — that pattern appears in normal prose ("đơn 30sp", "từ 0sp...")
+    and would be a false positive."""
+    from services.answer_validator import _reply_has_zero_money_when_f_has_numbers
+    assert not _reply_has_zero_money_when_f_has_numbers(
+        "Đơn hàng từ 0sp đến 30sp.", [818_727_000]
+    )
+
+
+def test_zero_money_guard_with_space_triggers():
+    """The guard MUST fire on "0 sp" (whitespace between digit and unit)."""
+    from services.answer_validator import _reply_has_zero_money_when_f_has_numbers
+    assert _reply_has_zero_money_when_f_has_numbers(
+        "Giá niêm yết: 0 sp.", [818_727_000]
+    )
+
+
+def test_zero_money_guard_empty_f_does_not_trigger():
+    """The guard must NOT fire when F-block has no VND numbers (nothing
+    to compare against, so a "0 sp" in the answer is not necessarily
+    wrong — it could be a legitimate zero-stock notice)."""
+    from services.answer_validator import _reply_has_zero_money_when_f_has_numbers
+    assert not _reply_has_zero_money_when_f_has_numbers(
+        "Giá niêm yết: 0 sp.", []  # empty F-block
+    )
+
+
+# ---------------------------------------------------------------------------
+# 14) SKU-shaped numbers are NOT rewritten
 # ---------------------------------------------------------------------------
 
 @pytest.mark.asyncio

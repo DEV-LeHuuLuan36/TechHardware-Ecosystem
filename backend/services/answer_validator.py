@@ -207,10 +207,18 @@ def _collect_f_numbers(f_text: str) -> tuple[list[int], list[float]]:
 
 
 def _vnd_close(a: int, b: int) -> bool:
-    return abs(a - b) <= max(1, abs(a) // 1000)
+    # ±10 000 ₫ tolerance — tight enough that a 10 000 ₫ diff triggers
+    # correction; large enough that 818 727 000 and 819 000 000 are
+    # kept as-is (they are different, the LLM made an arithmetic error
+    # and the sentence will be flagged separately).
+    return abs(a - b) <= 10_000
 
 
-def _closest_in_f(target: int, f_numbers: Sequence[int]) -> int:
+def _closest_in_f(target: int, f_numbers: Sequence[int]) -> int | None:
+    """Return the F-block number closest to ``target``, or None if the
+    F-block has no VND numbers at all (empty F-block / no pricing facts)."""
+    if not f_numbers:
+        return None
     return min(f_numbers, key=lambda n: abs(n - target))
 
 
@@ -256,9 +264,34 @@ def _normalize_answer_numeric_consistency(
                 continue
             if f_vnd and any(_vnd_close(ans_n, fv) for fv in f_vnd):
                 continue
-            if not f_vnd:
+            # ``f_vnd`` is empty when the F-block has no pricing section
+            # (e.g. NO_DATA / all items Discontinued / rule-engine skip).
+            # We must NOT substitute a random number — return the answer
+            # unchanged so the fallback path in ``validate_answer`` can
+            # promote this to FALLBACK and return the Rule Engine result.
+            closest = _closest_in_f(ans_n, f_vnd)
+            if closest is None:
+                # Signal "replace with FALLBACK" by recording a finding with
+                # ``replaced_with=None`` so the outer dispatcher upgrades
+                # the outcome.
+                edits.append((
+                    (s_start + m.start(), s_start + m.end()),
+                    s_text[m.start():m.end()],  # unchanged
+                    ValidationFinding(
+                        rule=RULE_NUMERIC_MISMATCH,
+                        field="unit_price_vnd",
+                        original_value=s_text[m.start():m.end()].strip(),
+                        replaced_with=None,
+                        reason=(
+                            "F-block has no pricing numbers; "
+                            "LLM cannot be corrected automatically — "
+                            "outcome escalated to FALLBACK"
+                        ),
+                        snippet=s_text,
+                    ),
+                ))
                 continue
-            replacement = _format_vnd(_closest_in_f(ans_n, f_vnd))
+            replacement = _format_vnd(closest)
             abs_start = s_start + m.start()
             abs_end = s_start + m.end()
             # Preserve the trailing "/sp" or " đ" etc. by rebuilding
@@ -469,6 +502,61 @@ def _extract_product_phrases(text: str) -> list[str]:
 
 
 # ---------------------------------------------------------------------------
+# FALLBACK guard helpers
+# ---------------------------------------------------------------------------
+
+def _reply_has_zero_money_when_f_has_numbers(
+    answer: str,
+    f_vnd: Sequence[int],
+) -> bool:
+    """True when the F-block has real (non-zero) VND numbers BUT the
+    CORRUPTED answer contains a standalone 0 monetary amount.
+
+    The corrupted answer (in ``answer``) is checked for zero-money patterns.
+    This catches the validator-over-correction case where the LLM wrote a
+    real number and the validator replaced it with 0 — we escalate to
+    FALLBACK and return the Rule Engine facts instead.
+
+    The F-block itself (already in ``f_vnd``) is NOT checked; if it has
+    only 0s the guard correctly does NOT fire because there is nothing
+    to compare against.
+    """
+    if not f_vnd or all(n == 0 for n in f_vnd):
+        return False
+    # Check the corrupted answer for a standalone 0 monetary amount.
+    # Negative lookbehind/lookahead so "30.000.000" does NOT trigger.
+    # Require AT LEAST ONE whitespace OR punctuation between the digit
+    # and the unit so that "0sp" (LLM typo, no space) does NOT pass.
+    return bool(
+        re.search(
+            r"(?<![0-9])0(?![0-9])[\s,.;:]+(sp|máy|chiếc|cái|đồng|đ)\b",
+            answer,
+            re.IGNORECASE,
+        )
+    )
+
+
+def _format_fblock_as_answer(f_block_text: str) -> str:
+    """Format the F-block facts as a clean Vietnamese answer.
+
+    Used when the LLM reply is unusable (FALLBACK guard fired) so the
+    user still gets an answer grounded in the Rule Engine.
+    """
+    if not f_block_text:
+        return (
+            "Hiện tại hệ thống AI chưa thể trả lời câu hỏi này "
+            "(Ollama offline hoặc quá timeout). "
+            "Sales vui lòng tra cứu trực tiếp trong kho tri thức."
+        )
+    lines = f_block_text.strip().splitlines()
+    body_lines = [ln.strip() for ln in lines[1:] if ln.strip()
+                  and not re.match(r"^---+$", ln)]
+    if not body_lines:
+        return f_block_text
+    return "\n".join(body_lines)
+
+
+# ---------------------------------------------------------------------------
 # Rule 3 - 'chua co can cu day du'
 # ---------------------------------------------------------------------------
 
@@ -503,7 +591,15 @@ def validate_answer(
     citations: Sequence[AssistantCitation],
     llm_outcome: str,
 ) -> ValidationOutcome:
-    """Run all three rule groups against ``answer``."""
+    """Run all three rule groups against ``answer``.
+
+    Returns a ``ValidationOutcome`` where:
+      - ``PASSTHROUGH``  = LLM answer is fine, returned as-is
+      - ``CORRECTED``    = minor numeric mismatches corrected, answer usable
+      - ``FALLBACK``     = LLM answer corrupted (e.g. validator replaced a
+                           real price with 0); Rule Engine facts returned
+                           verbatim instead.
+    """
     # BR-08 / FALLBACK / NO_DATA — skip silently.
     if not answer or llm_outcome in ("FALLBACK", "NO_DATA"):
         return ValidationOutcome(
@@ -513,10 +609,13 @@ def validate_answer(
         )
 
     findings: list[ValidationFinding] = []
+    f_vnd: list[int] = []
+    f_pct: list[float] = []
 
     # Rule 1 — numeric consistency
     corrected, f_numeric = _normalize_answer_numeric_consistency(answer, f_block_text)
     findings.extend(f_numeric)
+    f_vnd, f_pct = _collect_f_numbers(f_block_text)
 
     # Rule 2 — hallucinated products
     findings.extend(_detect_hallucinated_products(corrected, build))
@@ -536,6 +635,22 @@ def validate_answer(
     #   surface in ``warnings[]``; this matches the contract where
     #   CORRECTED requires ``corrected_fields[]`` to be non-empty.
     had_text_intervention = any(f.replaced_with is not None for f in findings)
+
+    # FALLBACK guard: if the validator replaced real numbers with 0
+    # (symptom: F-block had real money, but corrected answer shows 0),
+    # the correction made things WORSE. Return the Rule Engine facts
+    # verbatim so Sales always gets a usable number.
+    if _reply_has_zero_money_when_f_has_numbers(corrected, f_vnd):
+        return ValidationOutcome(
+            outcome="FALLBACK",
+            corrected_answer=_format_fblock_as_answer(f_block_text),
+            findings=findings,
+            warnings=[
+                "validator replaced prices with 0; "
+                "Rule Engine facts returned verbatim"
+            ],
+        )
+
     outcome = "CORRECTED" if had_text_intervention else "PASSTHROUGH"
 
     warnings: list[str] = []
