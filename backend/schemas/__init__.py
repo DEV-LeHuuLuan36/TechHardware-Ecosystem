@@ -660,6 +660,7 @@ class AssistantCitationDetail(AssistantCitation):
     title: str | None = None
     approved_at: str | None = None
     source_label: str | None = None  # human-friendly display name
+    excerpt: str | None = None        # preview / tier summary for policy citations
 
 
 class AssistantCitationsResponse(BaseModel):

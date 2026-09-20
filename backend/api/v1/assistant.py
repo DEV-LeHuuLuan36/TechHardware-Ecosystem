@@ -238,20 +238,23 @@ async def _enrich_citations(
         ]
 
     # Bucketize by source_type to minimize the number of round-trips.
+    # NOTE: ``source_id`` for "policy" is a plain STRING (e.g. "POL-SI-BAC")
+    # and can NOT be parsed as ObjectId — bucket separately.
     doc_ids: list[ObjectId] = []
     product_ids: list[ObjectId] = []
-    policy_ids: list[ObjectId] = []
+    policy_ids_str: list[str] = []          # <-- string, not ObjectId
     for c in citations:
-        try:
-            oid = ObjectId(c.source_id)
-        except Exception:
-            continue
-        if c.source_type == "document":
-            doc_ids.append(oid)
-        elif c.source_type == "product":
-            product_ids.append(oid)
-        elif c.source_type == "policy":
-            policy_ids.append(oid)
+        if c.source_type == "policy":
+            policy_ids_str.append(c.source_id)
+        else:
+            try:
+                oid = ObjectId(c.source_id)
+            except Exception:
+                continue
+            if c.source_type == "document":
+                doc_ids.append(oid)
+            elif c.source_type == "product":
+                product_ids.append(oid)
 
     # --- documents: ``source_id`` here is the document parent id
     # (``documents._id``), NOT a document_version id. The segment
@@ -260,6 +263,7 @@ async def _enrich_citations(
     # (matching version_no when available) to surface approved_at.
     title_by_doc: dict[str, str] = {}
     approved_at_by_doc_ver: dict[tuple[str, int], Any] = {}
+    excerpt_by_doc_ver: dict[tuple[str, int], str] = {}
     if doc_ids:
         try:
             cursor = db["documents"].find(
@@ -270,8 +274,8 @@ async def _enrich_citations(
                 title_by_doc[str(row["_id"])] = row.get("title") or "Tài liệu"
         except Exception:
             pass
-        # approved_at comes from the matching document_versions row
-        # (status=Approved at the cited version_no). The seed stores
+        # approved_at + excerpt come from the matching document_versions
+        # row (status=Approved at the cited version_no). The seed stores
         # ``document_id`` as a STRING (not ObjectId) so we match on the
         # string form here too.
         try:
@@ -281,41 +285,74 @@ async def _enrich_citations(
                     "document_id": {"$in": string_doc_ids},
                     "status": "Approved",
                 },
-                {"document_id": 1, "version_no": 1, "approved_at": 1},
+                {"document_id": 1, "version_no": 1, "approved_at": 1,
+                 "content_text": 1},
             )
             async for row in cursor:
                 key = (str(row.get("document_id")), int(row.get("version_no") or 0))
                 approved_at_by_doc_ver[key] = row.get("approved_at")
+                body = (row.get("content_text") or "").strip()
+                # Take first 200 chars, collapse whitespace for a clean excerpt.
+                if body:
+                    snippet = re.sub(r"\s+", " ", body)[:200]
+                    excerpt_by_doc_ver[key] = snippet
         except Exception:
             pass
 
     # --- products: title is the product ``name`` (or model_family).
     title_by_product: dict[str, str] = {}
+    excerpt_by_product: dict[str, str] = {}
     if product_ids:
         try:
             cursor = db["products"].find(
                 {"_id": {"$in": product_ids}},
-                {"name": 1, "model_family": 1, "sku": 1},
+                {"name": 1, "model_family": 1, "sku": 1,
+                 "short_desc": 1, "description": 1},
             )
             async for row in cursor:
-                title_by_product[str(row["_id"])] = (
+                pid = str(row["_id"])
+                title_by_product[pid] = (
                     row.get("name") or row.get("model_family") or row.get("sku") or "Sản phẩm"
                 )
+                desc = row.get("description") or row.get("short_desc") or ""
+                if desc:
+                    excerpt_by_product[pid] = re.sub(r"\s+", " ", desc)[:200]
         except Exception:
             pass
 
-    # --- policies: title field on discount_policies.
+    # --- policies: ``source_id`` is the policy string id (e.g. "POL-SI-BAC").
+    # Fields:
+    #   title      → "name" or "title" field
+    #   approved_at → "approved_at" field (datetime, one per policy, not per version)
+    #   excerpt    → serialise tiers as "bậc N: M% cho SL 1–9 / 10–19 / 20–49 / 50+"
     title_by_policy: dict[str, str] = {}
-    if policy_ids:
+    approved_at_by_policy: dict[str, Any] = {}
+    excerpt_by_policy: dict[str, str] = {}
+    if policy_ids_str:
         try:
             cursor = db["discount_policies"].find(
-                {"_id": {"$in": policy_ids}},
-                {"name": 1, "title": 1},
+                {"_id": {"$in": policy_ids_str}},
+                {"name": 1, "title": 1, "approved_at": 1, "tiers": 1},
             )
             async for row in cursor:
-                title_by_policy[str(row["_id"])] = (
-                    row.get("name") or row.get("title") or "Chính sách"
+                pid = str(row["_id"])
+                title_by_policy[pid] = (
+                    row.get("title") or row.get("name") or "Chính sách"
                 )
+                approved_at_by_policy[pid] = row.get("approved_at")
+                # Build excerpt from tiers
+                tiers = row.get("tiers") or []
+                tier_parts = []
+                for t in tiers:
+                    mn = t.get("min_qty") or 0
+                    mx = t.get("max_qty")
+                    pct = t.get("percent") or 0
+                    if mx is None:
+                        bounds = f"{mn}+"
+                    else:
+                        bounds = f"{mn}–{mx}"
+                    tier_parts.append(f"bậc {bounds}: {pct:.1f}%")
+                excerpt_by_policy[pid] = "; ".join(tier_parts) or "Chiết khấu sỉ theo số lượng"
         except Exception:
             pass
 
@@ -333,9 +370,24 @@ async def _enrich_citations(
             title = title_by_policy.get(c.source_id)
 
         enriched.title = title
-        enriched.approved_at = (
-            approved_at.isoformat(timespec="seconds") if approved_at else None
-        )
+        if c.source_type == "policy":
+            pol_at = approved_at_by_policy.get(c.source_id)
+            enriched.approved_at = (
+                pol_at.isoformat(timespec="seconds") if pol_at else None
+            )
+            enriched.excerpt = excerpt_by_policy.get(c.source_id)
+        elif c.source_type == "document":
+            enriched.approved_at = (
+                approved_at.isoformat(timespec="seconds") if approved_at else None
+            )
+            enriched.excerpt = excerpt_by_doc_ver.get(
+                (c.source_id, int(c.version_no))
+            )
+        elif c.source_type == "product":
+            # Products do NOT have an approved_at field — they are
+            # sourced directly from the catalog. Leave null.
+            enriched.approved_at = None
+            enriched.excerpt = excerpt_by_product.get(c.source_id)
         # Human-friendly display label = `<title> · v<n>`. Falls back to
         # the source id when the title cannot be resolved.
         display = title or c.source_id
