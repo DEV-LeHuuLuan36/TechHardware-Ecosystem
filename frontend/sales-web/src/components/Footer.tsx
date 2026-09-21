@@ -75,12 +75,12 @@ export const Footer: React.FC = () => {
         <div>
           <h5 className="font-semibold text-slate-200 mb-3 text-xs uppercase tracking-wider">Danh mục</h5>
           <ul className="space-y-2 text-xs">
-            <li><Link to="/catalog?category=phone" className="hover:text-cyan-400 transition-colors">Điện thoại</Link></li>
-            <li><Link to="/catalog?category=tablet" className="hover:text-cyan-400 transition-colors">Máy tính bảng</Link></li>
-            <li><Link to="/catalog?category=laptop" className="hover:text-cyan-400 transition-colors">Laptop</Link></li>
-            <li><Link to="/catalog?category=watch" className="hover:text-cyan-400 transition-colors">Đồng hồ thông minh</Link></li>
-            <li><Link to="/catalog?category=earphone" className="hover:text-cyan-400 transition-colors">Tai nghe</Link></li>
-            <li><Link to="/catalog?category=accessory" className="hover:text-cyan-400 transition-colors">Phụ kiện</Link></li>
+            <li><Link to="/lookup?category=phone" className="hover:text-cyan-400 transition-colors">Điện thoại</Link></li>
+            <li><Link to="/lookup?category=tablet" className="hover:text-cyan-400 transition-colors">Máy tính bảng</Link></li>
+            <li><Link to="/lookup?category=laptop" className="hover:text-cyan-400 transition-colors">Laptop</Link></li>
+            <li><Link to="/lookup?category=watch" className="hover:text-cyan-400 transition-colors">Đồng hồ thông minh</Link></li>
+            <li><Link to="/lookup?category=earphone" className="hover:text-cyan-400 transition-colors">Tai nghe</Link></li>
+            <li><Link to="/lookup?category=accessory" className="hover:text-cyan-400 transition-colors">Phụ kiện</Link></li>
           </ul>
         </div>
 

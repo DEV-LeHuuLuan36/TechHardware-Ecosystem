@@ -41,7 +41,7 @@ export const Header: React.FC<HeaderProps> = () => {
   const handleSearch = (e: React.FormEvent) => {
     e.preventDefault();
     if (searchTerm.trim()) {
-      navigate(`/catalog?q=${encodeURIComponent(searchTerm.trim())}`);
+      navigate(`/lookup?q=${encodeURIComponent(searchTerm.trim())}`);
       setMobileMenuOpen(false);
     }
   };
@@ -70,7 +70,7 @@ export const Header: React.FC<HeaderProps> = () => {
       {/* Main Navbar */}
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
         <div className="flex items-center justify-between h-16 gap-4">
-          <Link to="/" className="flex items-center gap-2.5 group">
+          <Link to="/assistant" className="flex items-center gap-2.5 group">
             <div className="w-10 h-10 rounded-lg bg-gradient-to-br from-blue-600 to-cyan-500 flex items-center justify-center shadow-lg shadow-blue-500/20 group-hover:scale-105 transition-transform">
               <Smartphone className="w-6 h-6 text-white" />
             </div>
@@ -98,12 +98,6 @@ export const Header: React.FC<HeaderProps> = () => {
           </form>
 
           <nav className="hidden lg:flex items-center gap-6 text-sm font-medium text-slate-300">
-            <Link
-              to="/catalog"
-              className={`hover:text-cyan-400 transition-colors ${isActive('/catalog') ? 'text-cyan-400 font-semibold' : ''}`}
-            >
-              Catalogue
-            </Link>
             <Link
               to="/lookup"
               className={`flex items-center gap-1.5 hover:text-cyan-400 transition-colors ${isActive('/lookup') ? 'text-cyan-400 font-semibold' : ''}`}
@@ -180,9 +174,6 @@ export const Header: React.FC<HeaderProps> = () => {
 
       {mobileMenuOpen && (
         <div className="lg:hidden bg-slate-900 border-b border-slate-800 px-4 py-3 space-y-2">
-          <Link to="/catalog" onClick={() => setMobileMenuOpen(false)} className="block py-2 text-slate-200 hover:text-cyan-400 font-medium text-sm">
-            Catalogue
-          </Link>
           <Link to="/lookup" onClick={() => setMobileMenuOpen(false)} className="block py-2 text-slate-200 hover:text-cyan-400 font-medium text-sm">
             Tra cứu sản phẩm
           </Link>

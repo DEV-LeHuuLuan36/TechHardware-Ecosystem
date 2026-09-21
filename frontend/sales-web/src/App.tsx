@@ -1,5 +1,5 @@
 import React from 'react';
-import { BrowserRouter as Router, Routes, Route } from 'react-router-dom';
+import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
 import { Header } from './components/Header';
 import { Footer } from './components/Footer';
 import { AIAssistantModal } from './components/AIAssistantModal';
@@ -7,18 +7,14 @@ import { AuthProvider } from './context/AuthContext';
 import { ProtectedRoute } from './components/ProtectedRoute';
 
 // Pages
-import { Home } from './pages/Home';
-import { Catalog } from './pages/Catalog';
-import { ProductDetail } from './pages/ProductDetail';
 import { Assistant } from './pages/Assistant';
 import { ProductLookup } from './pages/ProductLookup';
 import { QuoteBuilder } from './pages/QuoteBuilder';
 import { Login } from './pages/Login';
 
 /**
- * Shell — wraps protected pages with Header/Footer.
- * Public pages (home, catalog, product detail) get Header/Footer too.
- * Login page does not.
+ * Shell — wraps protected pages with Header/Footer + the (currently closed)
+ * AI assistant modal slot.
  */
 const Shell: React.FC<{ children: React.ReactNode }> = ({ children }) => (
   <>
@@ -29,19 +25,41 @@ const Shell: React.FC<{ children: React.ReactNode }> = ({ children }) => (
   </>
 );
 
+/**
+ * Sales Portal — internal portal only. There is NO public surface: every
+ * route except /login is gated by ProtectedRoute. Customers DO NOT see this
+ * portal at all; they talk to Sales instead.
+ *
+ * Roles allowed inside: SALES, PRODUCT_ADMIN, SALES_MANAGER, SYSTEM_ADMIN.
+ * (External visitors get bounced to /login.)
+ */
+const ALLOWED = ['SALES', 'PRODUCT_ADMIN', 'SALES_MANAGER', 'SYSTEM_ADMIN'] as const;
+
 export const App: React.FC = () => {
   return (
     <AuthProvider>
       <Router>
         <Routes>
-          {/* Public routes — no auth required, no Header on /login */}
+          {/* Public: only the login screen. */}
           <Route path="/login" element={<Login />} />
 
-          {/* Protected routes — require authentication + SALES role */}
+          {/* Authenticated root: land on the AI assistant dashboard. */}
+          <Route
+            path="/"
+            element={
+              <ProtectedRoute allowedRoles={[...ALLOWED]}>
+                <Shell>
+                  <Navigate to="/assistant" replace />
+                </Shell>
+              </ProtectedRoute>
+            }
+          />
+
+          {/* Protected: internal staff tools. */}
           <Route
             path="/assistant"
             element={
-              <ProtectedRoute allowedRoles={['SALES', 'PRODUCT_ADMIN', 'SALES_MANAGER', 'SYSTEM_ADMIN']}>
+              <ProtectedRoute allowedRoles={[...ALLOWED]}>
                 <Shell>
                   <Assistant />
                 </Shell>
@@ -51,7 +69,7 @@ export const App: React.FC = () => {
           <Route
             path="/lookup"
             element={
-              <ProtectedRoute allowedRoles={['SALES', 'PRODUCT_ADMIN', 'SALES_MANAGER', 'SYSTEM_ADMIN']}>
+              <ProtectedRoute allowedRoles={[...ALLOWED]}>
                 <Shell>
                   <ProductLookup />
                 </Shell>
@@ -61,7 +79,7 @@ export const App: React.FC = () => {
           <Route
             path="/quote"
             element={
-              <ProtectedRoute allowedRoles={['SALES', 'PRODUCT_ADMIN', 'SALES_MANAGER', 'SYSTEM_ADMIN']}>
+              <ProtectedRoute allowedRoles={[...ALLOWED]}>
                 <Shell>
                   <QuoteBuilder />
                 </Shell>
@@ -69,29 +87,17 @@ export const App: React.FC = () => {
             }
           />
 
-          {/* Public routes */}
+          {/* Catch-all: bounce unknown URLs to /login (unauthenticated) or
+              /assistant (authenticated). ProtectedRoute handles the auth
+              check; the Navigate inside handles the post-auth target. */}
           <Route
-            path="/"
+            path="*"
             element={
-              <Shell>
-                <Home />
-              </Shell>
-            }
-          />
-          <Route
-            path="/catalog"
-            element={
-              <Shell>
-                <Catalog />
-              </Shell>
-            }
-          />
-          <Route
-            path="/product/:id"
-            element={
-              <Shell>
-                <ProductDetail />
-              </Shell>
+              <ProtectedRoute allowedRoles={[...ALLOWED]}>
+                <Shell>
+                  <Navigate to="/assistant" replace />
+                </Shell>
+              </ProtectedRoute>
             }
           />
         </Routes>
