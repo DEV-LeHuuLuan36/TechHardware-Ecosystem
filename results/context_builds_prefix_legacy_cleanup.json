@@ -1,0 +1,21 @@
+{
+  "task": "T4.2 nghiem thu (data cleanup of legacy pre-tokenizer records)",
+  "ran_at_utc": "2026-09-21T18:27:02.336910+00:00",
+  "mongo_uri": "mongodb://localhost:27017",
+  "database": "tech_hardware_db",
+  "collection": "context_builds",
+  "filter": {
+    "tokens_used": {
+      "$gt": 13884
+    }
+  },
+  "documents_removed": 17,
+  "documents_dump_file": "d:\\Python_3.12.10\\TechHardware-Ecosystem\\results\\context_builds_prefix_legacy.json",
+  "reason": "Pre-tokenizer-fix records; see context_builds_prefix_legacy.json metadata.reason.",
+  "tokenizer_fix_commits": [
+    "76c9edc",
+    "de0e046"
+  ],
+  "remaining_after_cleanup": 0,
+  "verification_query": "db.context_builds.find({tokens_used: {$gt: 13884}}).count()"
+}
