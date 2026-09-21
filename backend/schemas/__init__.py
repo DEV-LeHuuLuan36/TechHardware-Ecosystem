@@ -750,11 +750,14 @@ class ContentConsultResponse(BaseModel):
 
     id: str = Field(..., min_length=1)
     content_type: _LiteralContentType
-    content: str = Field(..., description="Bản nội dung đã sinh (AI), chưa sửa.")
+    content: str = Field(
+        ...,
+        description="Bản nội dung hiện tại để Sales đọc/sửa. "
+        "Ban đầu = AI sinh; sau PATCH = bản Sales sửa.",
+    )
     content_generated: str = Field(
         ...,
-        alias="content",
-        description="Bản AI sinh ra.",
+        description="Bản AI sinh ra — KHÔNG BAO GIỜ thay đổi sau PATCH.",
     )
     source_query: str
     context_build_id: str | None

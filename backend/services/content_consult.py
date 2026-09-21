@@ -170,7 +170,7 @@ async def generate_content(
             "warnings": ["no_entities_extracted"],
             "outcome": "NO_DATA",
         }
-        created = generated_contents_repo.create(doc)
+        created = await generated_contents_repo.create(doc)
         return _to_response(created, content_type)
 
     # ---- 3. Compose prompt --------------------------------------------
@@ -242,7 +242,7 @@ async def generate_content(
         "warnings": validation_warnings,
         "outcome": outcome,
     }
-    created = generated_contents_repo.create(doc)
+    created = await generated_contents_repo.create(doc)
     return _to_response(created, content_type)
 
 
@@ -288,11 +288,16 @@ async def _build_fresh_context(
 
 def _to_response(doc: dict[str, Any], content_type: str) -> dict[str, Any]:
     """Map a stored document to the API response shape."""
+    generated = doc.get("content_generated") or ""
+    final = doc.get("content_final")
+    # ``content`` in the response is whatever the client should render
+    # right now: the Sales-edited version if present, else the AI draft.
+    content = final if final is not None else generated
     return {
         "id": doc.get("id") or "",
         "content_type": doc.get("content_type") or content_type,
-        "content": doc.get("content_final") or doc.get("content_generated") or "",
-        "content_generated": doc.get("content_generated") or "",
+        "content": content,
+        "content_generated": generated,
         "source_query": doc.get("source_query") or "",
         "context_build_id": doc.get("context_build_id"),
         "model_used": doc.get("model_used"),

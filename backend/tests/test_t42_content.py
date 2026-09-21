@@ -124,11 +124,17 @@ class TestPromptConstruction:
         assert "Kết thúc" in rendered
 
 
-def _fake_create(doc: dict) -> dict:
-    """Fake repo.create that returns a dict with id without touching MongoDB."""
-    doc = dict(doc)
-    doc["id"] = "test-fake-id-001"
-    return doc
+def _fake_create(doc: dict):
+    """Async stub: returns a coroutine that yields a dict with id.
+
+    The repository's `create` method is `async def`, so the mock must
+    return a coroutine (this one), not a plain dict.
+    """
+    async def _coro(d: dict) -> dict:
+        d = dict(d)
+        d["id"] = "test-fake-id-001"
+        return d
+    return _coro(doc)
 
 
 def _llm_ok(answer: str, **overrides) -> Any:
@@ -155,10 +161,6 @@ def _llm_fail(error_class: str) -> Any:
         total_latency_ms=0, truncated=False,
         model_used="llama3.1:8b", error_class=error_class,
     )
-    """Fake repo.create that returns a dict with id without touching MongoDB."""
-    doc = dict(doc)
-    doc["id"] = "test-fake-id-001"
-    return doc
 
 
 # ===========================================================================
@@ -287,30 +289,30 @@ class TestGeneratedContentsRepo:
             "context_build_id": "ctx-1",
             "snapshot_version": 1,
         }
-        created = generated_contents_repo.create(doc)
+        created = await generated_contents_repo.create(doc)
         doc_id = created["id"]
         assert doc_id
 
-        row = generated_contents_repo.get_by_id(doc_id)
+        row = await generated_contents_repo.get_by_id(doc_id)
         assert row is not None
         assert row["content_generated"] == "Bảo hành 12 tháng."
         assert row["content_final"] is None
         assert row["created_at"] is not None
 
         # PATCH must NOT touch content_generated
-        ok = generated_contents_repo.patch_content(
+        ok = await generated_contents_repo.patch_content(
             doc_id, content="Bảo hành 12 tháng (Sales sửa).", title="Kịch bản BH"
         )
         assert ok is True
-        row2 = generated_contents_repo.get_by_id(doc_id)
+        row2 = await generated_contents_repo.get_by_id(doc_id)
         assert row2["content_final"] == "Bảo hành 12 tháng (Sales sửa)."
         assert row2["content_generated"] == "Bảo hành 12 tháng."  # unchanged
         assert row2["edited_at"] is not None
         assert row2["title"] == "Kịch bản BH"
 
         # Cleanup
-        assert generated_contents_repo.delete(doc_id) is True
-        assert generated_contents_repo.get_by_id(doc_id) is None
+        assert await generated_contents_repo.delete(doc_id) is True
+        assert await generated_contents_repo.get_by_id(doc_id) is None
 
     @pytest.mark.asyncio
     async def test_list_filters_by_user(self) -> None:
@@ -323,23 +325,23 @@ class TestGeneratedContentsRepo:
 
         # Seed 3 docs for user A, 1 for user B
         for i in range(3):
-            generated_contents_repo.create({
+            await generated_contents_repo.create({
                 "user_id": "user-A",
                 "content_type": "customer_reply",
                 "source_query": f"Q{i}",
                 "content_generated": f"draft {i}",
             })
-        generated_contents_repo.create({
+        await generated_contents_repo.create({
             "user_id": "user-B",
             "content_type": "quote_email",
             "source_query": "Q",
             "content_generated": "draft",
         })
 
-        items, total = generated_contents_repo.list_by_user("user-A", limit=10)
+        items, total = await generated_contents_repo.list_by_user("user-A", limit=10)
         assert total >= 3
         assert all(it["user_id"] == "user-A" for it in items)
 
-        items_b, total_b = generated_contents_repo.list_by_user("user-B", limit=10)
+        items_b, total_b = await generated_contents_repo.list_by_user("user-B", limit=10)
         assert total_b >= 1
         assert all(it["user_id"] == "user-B" for it in items_b)

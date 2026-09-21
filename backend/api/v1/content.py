@@ -66,7 +66,7 @@ async def patch_consult(
     Only the owner (matching ``user_id``) can edit.  ``content_generated``
     is never modified.
     """
-    row = generated_contents_repo.get_by_id(doc_id)
+    row = await generated_contents_repo.get_by_id(doc_id)
     if not row:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -78,7 +78,7 @@ async def patch_consult(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="not_owner",
         )
-    ok = generated_contents_repo.patch_content(
+    ok = await generated_contents_repo.patch_content(
         doc_id,
         content=payload.content,
         title=payload.title,
@@ -102,7 +102,7 @@ async def list_my_consults(
 ) -> ContentListResponse:
     """UC-I04 — list drafts owned by the current user, newest first."""
     user_id = str(user.get("id") or user.get("_id") or "")
-    items, total = generated_contents_repo.list_by_user(
+    items, total = await generated_contents_repo.list_by_user(
         user_id, limit=limit, skip=skip,
     )
     mapped = []

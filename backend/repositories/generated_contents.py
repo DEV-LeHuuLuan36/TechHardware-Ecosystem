@@ -1,7 +1,7 @@
 """T4.2 — Repository for ``generated_contents`` collection.
 
-Provides CRUD operations for AI-generated content drafts saved by Sales
-(UC-I03 + UC-I04).  The collection stores both the raw LLM output
+Provides async CRUD operations for AI-generated content drafts saved by
+Sales (UC-I03 + UC-I04).  The collection stores both the raw LLM output
 (``content_generated``) and the Sales-edited version (``content_final``),
 which allows T5.2 to compute an objective "AI-edit rate" metric.
 """
@@ -11,8 +11,8 @@ from datetime import datetime
 from typing import Any
 
 from bson import ObjectId
-from pymongo.collection import Collection
-from pymongo.database import Database
+from core.database import get_database
+from motor.motor_asyncio import AsyncIOMotorCollection
 
 
 def _now() -> datetime:
@@ -20,27 +20,23 @@ def _now() -> datetime:
 
 
 class GeneratedContentsRepo:
-    def __init__(self, db: Database | None = None) -> None:
-        if db is not None:
-            self._coll: Collection = db["generated_contents"]
-        else:
-            # Lazy binding so the module can be imported before the DB is up.
-            self._coll: Collection | None = None
+    """Async repository for ``generated_contents``.
+
+    Uses Motor's async collection (the project standard; see
+    ``repositories/base.py``).
+    """
 
     @property
-    def coll(self) -> Collection:
-        if self._coll is None:
-            from core.database import get_database
-            db = get_database()
-            if db is None:
-                raise RuntimeError("database not available")
-            self._coll = db["generated_contents"]
-        return self._coll
+    def coll(self) -> AsyncIOMotorCollection:
+        db = get_database()
+        if db is None:
+            raise RuntimeError("database not available")
+        return db["generated_contents"]
 
     # ------------------------------------------------------------------
     # Create
     # ------------------------------------------------------------------
-    def create(self, doc: dict[str, Any]) -> dict[str, Any]:
+    async def create(self, doc: dict[str, Any]) -> dict[str, Any]:
         """Insert one generated-content record.
 
         Returns the inserted document with ``_id`` as a string in ``id``.
@@ -53,24 +49,24 @@ class GeneratedContentsRepo:
         doc.setdefault("completion_tokens", None)
         doc.setdefault("model_used", None)
         doc.setdefault("snapshot_version", 0)
-        result = self.coll.insert_one(doc)
+        result = await self.coll.insert_one(doc)
         doc["id"] = str(result.inserted_id)
         return doc
 
     # ------------------------------------------------------------------
     # Read
     # ------------------------------------------------------------------
-    def get_by_id(self, doc_id: str) -> dict[str, Any] | None:
+    async def get_by_id(self, doc_id: str) -> dict[str, Any] | None:
         try:
             oid = ObjectId(doc_id)
         except Exception:
             return None
-        row = self.coll.find_one({"_id": oid})
+        row = await self.coll.find_one({"_id": oid})
         if row:
             row["id"] = str(row.pop("_id"))
         return row
 
-    def list_by_user(
+    async def list_by_user(
         self,
         user_id: str,
         limit: int = 20,
@@ -78,7 +74,7 @@ class GeneratedContentsRepo:
     ) -> tuple[list[dict[str, Any]], int]:
         """Paginated list for a specific user, newest first."""
         query: dict[str, Any] = {"user_id": user_id}
-        total = self.coll.count_documents(query)
+        total = await self.coll.count_documents(query)
         cursor = (
             self.coll.find(query)
             .sort("created_at", -1)
@@ -86,7 +82,7 @@ class GeneratedContentsRepo:
             .limit(limit)
         )
         items = []
-        for row in cursor:
+        async for row in cursor:
             row["id"] = str(row.pop("_id"))
             items.append(row)
         return items, total
@@ -94,7 +90,7 @@ class GeneratedContentsRepo:
     # ------------------------------------------------------------------
     # Update
     # ------------------------------------------------------------------
-    def patch_content(
+    async def patch_content(
         self,
         doc_id: str,
         *,
@@ -115,7 +111,7 @@ class GeneratedContentsRepo:
         }
         if title is not None:
             update["title"] = title
-        result = self.coll.update_one(
+        result = await self.coll.update_one(
             {"_id": oid},
             {"$set": update},
         )
@@ -124,12 +120,12 @@ class GeneratedContentsRepo:
     # ------------------------------------------------------------------
     # Delete
     # ------------------------------------------------------------------
-    def delete(self, doc_id: str) -> bool:
+    async def delete(self, doc_id: str) -> bool:
         try:
             oid = ObjectId(doc_id)
         except Exception:
             return False
-        result = self.coll.delete_one({"_id": oid})
+        result = await self.coll.delete_one({"_id": oid})
         return result.deleted_count > 0
 
 
