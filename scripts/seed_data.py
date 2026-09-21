@@ -808,8 +808,31 @@ async def main():
     assert with_fits >= 10
 
     # 7) Discount policy (single canonical policy)
+    #
+    # Idempotency model:
+    #   - `_id` is the natural key; upsert anchors on it.
+    #   - `$setOnInsert` for `created_at` so we never overwrite the first-
+    #     seen creation timestamp.
+    #   - `$set` for every content field, so a stale row (e.g. one
+    #     previously written by a seed run under the wrong console
+    #     encoding that mangled Vietnamese diacritics) is corrected on
+    #     the next invocation. This was the root cause of the
+    #     "Chiet khau si theo bac" report: $set toàn bộ đã làm đúng,
+    #     nhưng tách riêng $setOnInsert cho created_at làm rõ ý đồ và
+    #     chặn lệch timestamp giữa các lần seed.
+    policy_now = _now()
+    policy_set = {k: v for k, v in DISCOUNT_POLICY.items() if k not in ("_id", "created_at")}
+    policy_set["updated_at"] = policy_now
     await db["discount_policies"].update_one(
-        {"_id": DISCOUNT_POLICY["_id"]}, {"$set": DISCOUNT_POLICY}, upsert=True
+        {"_id": DISCOUNT_POLICY["_id"]},
+        {
+            "$set": policy_set,
+            "$setOnInsert": {
+                "_id": DISCOUNT_POLICY["_id"],
+                "created_at": policy_now,
+            },
+        },
+        upsert=True,
     )
     print(f"[seed] discount_policies.upserted = 1")
 
