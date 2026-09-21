@@ -90,6 +90,7 @@ export const Footer: React.FC = () => {
             <li><Link to="/assistant" className="text-blue-400 hover:text-blue-300 font-semibold transition-colors">Trợ lý AI</Link></li>
             <li><Link to="/lookup" className="hover:text-cyan-400 transition-colors">Tra cứu sản phẩm</Link></li>
             <li><Link to="/quote" className="hover:text-cyan-400 transition-colors">Báo giá số lượng lớn</Link></li>
+            <li><Link to="/content" className="hover:text-cyan-400 transition-colors">Soạn nội dung</Link></li>
             <li><a href="http://127.0.0.1:8000/docs" target="_blank" rel="noreferrer" className="hover:text-cyan-400 transition-colors">Tài liệu Backend</a></li>
           </ul>
         </div>

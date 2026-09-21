@@ -1,0 +1,121 @@
+"""T4.2 — HTTP endpoints for content consultation (UC-I03 + UC-I04).
+
+POST   /api/v1/content/consult            generate one draft (UC-I03)
+PATCH  /api/v1/content/consult/{id}       save Sales edit (UC-I04)
+GET    /api/v1/content/consult            list my drafts (UC-I04)
+"""
+from __future__ import annotations
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from repositories.generated_contents import generated_contents_repo
+from schemas import (
+    ContentConsultRequest,
+    ContentConsultResponse,
+    ContentListResponse,
+    ContentPatchRequest,
+    ContentPatchResponse,
+)
+from services.content_consult import generate_content
+from core.security import get_current_user
+
+router = APIRouter(prefix="/content", tags=["content"])
+
+
+@router.post(
+    "/consult",
+    response_model=ContentConsultResponse,
+)
+async def create_consult(
+    payload: ContentConsultRequest,
+    user: dict = Depends(get_current_user),
+) -> ContentConsultResponse:
+    """UC-I03 — generate one AI draft for the requested content type.
+
+    Three ``content_type`` values:
+      * ``customer_reply`` — thư trả lời khách hàng
+      * ``quote_email``    — báo giá số lượng lớn
+      * ``cskh_script``    — kịch bản CSKH / Zalo
+
+    The draft is saved to ``generated_contents`` with both
+    ``content_generated`` (AI output, never touched) and
+    ``content_final`` (Sales-edited, set to ``content_generated``
+    on first create — Sales will PATCH if they want to edit).
+    """
+    result = await generate_content(
+        user=user,
+        content_type=payload.content_type,
+        source_query=payload.source_query,
+        tone=payload.tone or "friendly",
+        selected_product_ids=payload.selected_product_ids,
+        context_build_id=payload.context_build_id,
+    )
+    return ContentConsultResponse(**result)
+
+
+@router.patch(
+    "/consult/{doc_id}",
+    response_model=ContentPatchResponse,
+)
+async def patch_consult(
+    doc_id: str,
+    payload: ContentPatchRequest,
+    user: dict = Depends(get_current_user),
+) -> ContentPatchResponse:
+    """UC-I04 — Sales edits ``content_final`` directly.
+
+    Only the owner (matching ``user_id``) can edit.  ``content_generated``
+    is never modified.
+    """
+    row = generated_contents_repo.get_by_id(doc_id)
+    if not row:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="content_not_found",
+        )
+    user_id = str(user.get("id") or user.get("_id") or "")
+    if row.get("user_id") != user_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="not_owner",
+        )
+    ok = generated_contents_repo.patch_content(
+        doc_id,
+        content=payload.content,
+        title=payload.title,
+    )
+    if not ok:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="content_not_found",
+        )
+    return ContentPatchResponse(ok=True, id=doc_id)
+
+
+@router.get(
+    "/consult",
+    response_model=ContentListResponse,
+)
+async def list_my_consults(
+    user: dict = Depends(get_current_user),
+    limit: int = Query(default=20, ge=1, le=100),
+    skip: int = Query(default=0, ge=0),
+) -> ContentListResponse:
+    """UC-I04 — list drafts owned by the current user, newest first."""
+    user_id = str(user.get("id") or user.get("_id") or "")
+    items, total = generated_contents_repo.list_by_user(
+        user_id, limit=limit, skip=skip,
+    )
+    mapped = []
+    for row in items:
+        mapped.append({
+            "id": row.get("id") or "",
+            "content_type": row.get("content_type", "customer_reply"),
+            "title": row.get("title"),
+            "source_query": row.get("source_query") or "",
+            "content_generated": row.get("content_generated") or "",
+            "content_final": row.get("content_final"),
+            "created_at": row.get("created_at"),
+            "edited_at": row.get("edited_at"),
+            "snapshot_version": row.get("snapshot_version") or 0,
+        })
+    return ContentListResponse(items=mapped, total=total)

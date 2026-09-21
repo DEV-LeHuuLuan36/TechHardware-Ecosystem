@@ -98,3 +98,20 @@ export const assistantAPI = {
   sendFeedback: (messageId: string, data: { rating: 'up' | 'down'; comment?: string }) =>
     api.post(`/assistant/messages/${messageId}/feedback`, data),
 };
+
+// T4.2 — Content consultation (UC-I03 + UC-I04). Generates 3 content
+// types (customer_reply / quote_email / cskh_script) and lets Sales edit
+// the draft directly on the UI. Both the AI output and the Sales edit
+// are persisted to MongoDB.
+export const contentAPI = {
+  consult: (data: {
+    content_type: 'customer_reply' | 'quote_email' | 'cskh_script';
+    source_query: string;
+    tone?: 'friendly' | 'formal' | 'concise';
+    selected_product_ids?: string[];
+    context_build_id?: string;
+  }) => api.post('/content/consult', data),
+  patch: (id: string, data: { content: string; title?: string }) =>
+    api.patch(`/content/consult/${id}`, data),
+  list: (limit = 20) => api.get('/content/consult', { params: { limit } }),
+};

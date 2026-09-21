@@ -700,3 +700,105 @@ class HealthResponse(BaseModel):
     database: str
     ai_provider: str
     timestamp: datetime
+
+
+# ================= T4.2 — Content Consult (UC-I03 + UC-I04) =================
+_LiteralContentType = Literal["customer_reply", "quote_email", "cskh_script"]
+_LiteralTone = Literal["friendly", "formal", "concise"]
+
+
+class ContentConsultRequest(BaseModel):
+    """Body of ``POST /api/v1/content/consult`` (UC-I03).
+
+    Sales prompts the AI to draft one of three content types, optionally
+    reusing the context from a prior ``POST /assistant/ask`` call
+    (via ``context_build_id``).  All numeric facts in the output are
+    sourced from the F-block produced by ``build_context``; the LLM
+    only generates language, never computes.
+    """
+
+    content_type: _LiteralContentType = Field(
+        ...,
+        description="`customer_reply` = thư trả lời khách hàng; "
+        "`quote_email` = báo giá số lượng lớn gửi khách doanh nghiệp; "
+        "`cskh_script` = kịch bản CSKH / Zalo.",
+    )
+    source_query: str = Field(
+        ...,
+        min_length=5,
+        max_length=2000,
+        description="Câu hỏi hoặc mô tả yêu cầu của khách.",
+    )
+    selected_product_ids: list[str] | None = Field(
+        default=None,
+        max_length=20,
+        description="Danh sách product_id để focus khi xây ngữ cảnh.",
+    )
+    tone: _LiteralTone | None = Field(
+        default="friendly",
+        description="Giọng văn của nội dung sinh ra.",
+    )
+    context_build_id: str | None = Field(
+        default=None,
+        description="ID của ContextBuild từ lần gọi /assistant/ask trước. "
+        "Nếu bỏ trống, hệ thống tự xây ngữ cảnh mới.",
+    )
+
+
+class ContentConsultResponse(BaseModel):
+    """Response of ``POST /api/v1/content/consult`` (UC-I03)."""
+
+    id: str = Field(..., min_length=1)
+    content_type: _LiteralContentType
+    content: str = Field(..., description="Bản nội dung đã sinh (AI), chưa sửa.")
+    content_generated: str = Field(
+        ...,
+        alias="content",
+        description="Bản AI sinh ra.",
+    )
+    source_query: str
+    context_build_id: str | None
+    model_used: str | None
+    prompt_tokens: int | None
+    completion_tokens: int | None
+    latency_ms: int
+    warnings: list[str] = Field(default_factory=list)
+    snapshot_version: int = 0
+    outcome: str = Field(
+        default="OK",
+        description="`OK` | `NO_DATA` | `FALLBACK`",
+    )
+    model_config = ConfigDict(populate_by_name=True)
+
+
+class ContentPatchRequest(BaseModel):
+    """Body of ``PATCH /api/v1/content/consult/{id}`` (UC-I04).
+
+    Sales edits the ``content_final`` field directly on the UI.  The
+    ``content_generated`` (AI output) is never touched.
+    """
+
+    content: str = Field(..., min_length=1, max_length=10000)
+    title: str | None = Field(default=None, max_length=200)
+
+
+class ContentPatchResponse(BaseModel):
+    ok: bool = True
+    id: str
+
+
+class ContentListItem(BaseModel):
+    id: str
+    content_type: _LiteralContentType
+    title: str | None
+    source_query: str
+    content_final: str | None
+    content_generated: str
+    created_at: datetime
+    edited_at: datetime | None
+    snapshot_version: int
+
+
+class ContentListResponse(BaseModel):
+    items: list[ContentListItem]
+    total: int

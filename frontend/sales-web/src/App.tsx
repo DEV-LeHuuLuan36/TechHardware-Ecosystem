@@ -11,6 +11,7 @@ import { Assistant } from './pages/Assistant';
 import { ProductLookup } from './pages/ProductLookup';
 import { QuoteBuilder } from './pages/QuoteBuilder';
 import { Login } from './pages/Login';
+import { ContentStudio } from './pages/ContentStudio';
 
 /**
  * Shell — wraps protected pages with Header/Footer + the (currently closed)
@@ -82,6 +83,16 @@ export const App: React.FC = () => {
               <ProtectedRoute allowedRoles={[...ALLOWED]}>
                 <Shell>
                   <QuoteBuilder />
+                </Shell>
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/content"
+            element={
+              <ProtectedRoute allowedRoles={[...ALLOWED]}>
+                <Shell>
+                  <ContentStudio />
                 </Shell>
               </ProtectedRoute>
             }
