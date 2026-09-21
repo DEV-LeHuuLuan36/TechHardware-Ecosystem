@@ -9,11 +9,30 @@ import {
   Bot,
   FileText,
   Package,
+  LogOut,
+  User,
 } from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
 
 interface HeaderProps {}
 
+const RoleBadge: React.FC<{ role: string }> = ({ role }) => {
+  const colors: Record<string, string> = {
+    SALES: 'bg-blue-500/20 text-blue-300 border-blue-500/40',
+    PRODUCT_ADMIN: 'bg-purple-500/20 text-purple-300 border-purple-500/40',
+    SALES_MANAGER: 'bg-amber-500/20 text-amber-300 border-amber-500/40',
+    SYSTEM_ADMIN: 'bg-rose-500/20 text-rose-300 border-rose-500/40',
+  };
+  const cls = colors[role] ?? 'bg-slate-500/20 text-slate-300 border-slate-500/40';
+  return (
+    <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border uppercase ${cls}`}>
+      {role}
+    </span>
+  );
+};
+
 export const Header: React.FC<HeaderProps> = () => {
+  const { user, logout, isAuthenticated } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
   const [searchTerm, setSearchTerm] = useState('');
@@ -106,6 +125,26 @@ export const Header: React.FC<HeaderProps> = () => {
           </nav>
 
           <div className="flex items-center gap-3">
+            {/* User info + logout (shown when authenticated) */}
+            {isAuthenticated && user && (
+              <div className="hidden lg:flex items-center gap-3 px-3 py-1.5 rounded-lg bg-slate-800/80 border border-slate-700">
+                <div className="flex items-center gap-2">
+                  <User className="w-4 h-4 text-slate-400" />
+                  <span className="text-xs text-slate-200 font-medium max-w-[120px] truncate">
+                    {user.full_name || user.username}
+                  </span>
+                  <RoleBadge role={user.role} />
+                </div>
+                <button
+                  onClick={() => { logout(); navigate('/login'); }}
+                  title="Dang xuat"
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+
             <button
               onClick={() => navigate('/assistant')}
               type="button"
@@ -154,6 +193,14 @@ export const Header: React.FC<HeaderProps> = () => {
             Trợ lý AI
           </Link>
           <div className="pt-2 border-t border-slate-800">
+            {isAuthenticated && (
+              <button
+                onClick={() => { logout(); navigate('/login'); setMobileMenuOpen(false); }}
+                className="flex items-center gap-2 py-2 text-rose-400 text-sm font-medium w-full"
+              >
+                <LogOut className="w-4 h-4" /> Dang xuat ({user?.username})
+              </button>
+            )}
             <a href="http://127.0.0.1:5174" target="_blank" rel="noreferrer" className="block py-2 text-cyan-400 text-sm font-semibold">
               Open Admin Dashboard →
             </a>
