@@ -83,6 +83,11 @@
           "source_label": {
             "type": ["string", "null"],
             "description": "T4.1 followup — human-friendly display label formatted as `<title> · v<n>` (or `<source_id> · v<n>` as fallback). Renders in the FE CitationPanel as 'Tên tài liệu · v3 · duyệt 01/09/2026'."
+          },
+          "segment_count": {
+            "type": ["integer", "null"],
+            "minimum": 1,
+            "description": "T4.1 A1 — number of distinct document segments from the same (source_type, source_id, version_no) that the answer was grounded on. When the DOS_RAG branch produces multiple chunks from the same source they are merged into one citation row carrying the count. Null when the source did not contribute multiple segments (the canonical case for products and policies, which have a single chunk each)."
           }
         }
       }

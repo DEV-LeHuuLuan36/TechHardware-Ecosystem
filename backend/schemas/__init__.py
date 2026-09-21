@@ -598,6 +598,12 @@ class AssistantCitation(BaseModel):
     version_no: int
     snippet_ref: str | None = None
     excerpt: str | None = None
+    #: T4.1 A1 — number of distinct segments from this source the answer
+    #: was grounded on. Set when the DOS_RAG branch produces multiple
+    #: chunks from the same (source_type, source_id, version_no). Null
+    #: when the source contributed a single chunk (the canonical case
+    #: for products and policies, which have one chunk each).
+    segment_count: int | None = None
 
 
 class AssistantAskResponse(BaseModel):

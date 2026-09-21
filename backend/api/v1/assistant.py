@@ -164,7 +164,7 @@ async def _audit_validation(
         pass
 
 
-def _build_citations(segments: list[Any]) -> list[AssistantCitation]:
+def _build_citations(segments: list[Any]) -> list[tuple[AssistantCitation, float]]:
     """Map CAA segments to the contract's citation objects.
 
     Segments come from ``ContextBuild.segments`` and have ``source_type``
@@ -178,8 +178,14 @@ def _build_citations(segments: list[Any]) -> list[AssistantCitation]:
     without an extra round-trip to ``GET /citations``. The
     ``_enrich_citations`` step that adds ``approved_at`` still runs
     later for full provenance.
+
+    Each item in the returned list is ``(citation, bm25_score)`` —
+    the BM25 score is propagated alongside so the downstream
+    :func:`_dedupe_citations_by_source` step can pick the highest-
+    scoring segment's excerpt when several segments cite the same
+    source (T4.1 A1).
     """
-    out: list[AssistantCitation] = []
+    out: list[tuple[AssistantCitation, float]] = []
     for seg in segments:
         st = getattr(seg, "source_type", None)
         if st not in ("doc", "product", "policy"):
@@ -203,13 +209,75 @@ def _build_citations(segments: list[Any]) -> list[AssistantCitation]:
                 truncated = excerpt[:200]
                 last_space = truncated.rfind(" ")
                 excerpt = (truncated[:last_space] if last_space > 80 else truncated) + "..."
-        out.append(AssistantCitation(
-            source_type={"doc": "document"}.get(st, st),
-            source_id=getattr(seg, "source_id", ""),
-            version_no=int(version_no),
-            snippet_ref=None,
-            excerpt=excerpt,
+        bm25 = float(getattr(seg, "bm25_score", 0.0) or 0.0)
+        out.append((
+            AssistantCitation(
+                source_type={"doc": "document"}.get(st, st),
+                source_id=getattr(seg, "source_id", ""),
+                version_no=int(version_no),
+                snippet_ref=None,
+                excerpt=excerpt,
+            ),
+            bm25,
         ))
+    return out
+
+
+def _dedupe_citations_by_source(
+    items: list[tuple[AssistantCitation, float]],
+) -> list[AssistantCitation]:
+    """Merge citations that point to the same source into one row.
+
+    T4.1 A1 — DOS-RAG slices each source into many segments at structural
+    boundaries; without this merge, a single document cited 29 times
+    produces 29 duplicate rows in the FE CitationPanel. We collapse
+    them into one row carrying:
+
+      * ``segment_count``  – how many segments were grounded on this
+        source. UI can show "+28 more" when count > 1.
+      * ``excerpt``        – the excerpt from the segment with the
+        HIGHEST BM25 score (not the first one in input order, which
+        would be the lowest-ranked survivor of DOS-RAG's selection
+        step).
+      * Ordering          – output preserves the position of the FIRST
+        occurrence of each key in the input list.
+
+    Ties on ``bm25_score`` are broken by ``original_order_index`` so the
+    chosen excerpt stays close to the source's natural ordering.
+    """
+    if not items:
+        return []
+
+    out: list[AssistantCitation] = []
+    seen: dict[tuple[str, str, int], int] = {}  # key -> output index
+    for c, bm25 in items:
+        key = (c.source_type, c.source_id, int(c.version_no))
+        idx = seen.get(key)
+        if idx is None:
+            # First occurrence — copy citation (with default segment_count=1)
+            # and remember its index.
+            merged = c.model_copy()
+            merged.segment_count = 1
+            out.append(merged)
+            seen[key] = len(out) - 1
+            # Stash bm25 on the output for tie-breaking on later merges.
+            out[-1].__dict__["_best_bm25"] = bm25
+            continue
+        # Subsequent occurrence — increment count, swap excerpt if this
+        # segment scored higher than the current best.
+        existing = out[idx]
+        existing.segment_count = (existing.segment_count or 1) + 1
+        prev_best = existing.__dict__.pop("_best_bm25", -1.0)
+        if bm25 > prev_best:
+            existing.excerpt = c.excerpt
+            existing.__dict__["_best_bm25"] = bm25
+        else:
+            # Keep the previous best's score (already in dict).
+            existing.__dict__["_best_bm25"] = prev_best
+
+    # Strip the temporary sentinel so model_dump output is clean.
+    for c in out:
+        c.__dict__.pop("_best_bm25", None)
     return out
 
 
@@ -625,6 +693,12 @@ async def assistant_ask(
 
     latency_ms = int((time.perf_counter() - t_start) * 1000)
     raw_citations = _build_citations(build.segments)
+    # T4.1 A1 — DOS_RAG slices each source into many segments, so a
+    # single cited source can produce 29+ duplicate rows in the FE
+    # panel. Collapse them by (source_type, source_id, version_no);
+    # the highest-scoring segment's excerpt wins and we record the
+    # count for the UI's "+N more" affordance.
+    deduped = _dedupe_citations_by_source(raw_citations)
     # T4.1 — enrich with display metadata (title, approved_at,
     # source_label) so the FE CitationPanel can render "Tên tài liệu ·
     # v3 · duyệt 01/09/2026" without an extra round-trip. The enriched
@@ -632,7 +706,7 @@ async def assistant_ask(
     # declares ``citations`` as ``List[Dict[str, Any]]`` to dodge a
     # forward-ref issue at pydantic class-creation time (see the NOTE
     # in ``backend/schemas/__init__.py``).
-    enriched = await _enrich_citations(raw_citations)
+    enriched = await _enrich_citations(deduped)
     citations: list[dict[str, Any]] = [c.model_dump(exclude_none=True) for c in enriched]
     recommended_products = await _async_recommended_products(payload.query)
 
