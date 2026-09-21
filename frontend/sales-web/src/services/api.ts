@@ -99,16 +99,30 @@ export const assistantAPI = {
     api.post(`/assistant/messages/${messageId}/feedback`, data),
 };
 
-// T4.2 — Content consultation (UC-I03 + UC-I04). Generates 3 content
-// types (customer_reply / quote_email / cskh_script) and lets Sales edit
-// the draft directly on the UI. Both the AI output and the Sales edit
-// are persisted to MongoDB.
+// T4.2 + T4.3 — Content consultation (UC-I03 + UC-I04).
+// Generates FIVE content types. T4.3 added ``marketing_post`` and
+// ``marketing_description``; both go through the same HTTP shape but
+// with stricter input gating at the backend (422 if required fields
+// are missing) and an extra ``spec_warnings`` field in the response.
 export const contentAPI = {
   consult: (data: {
-    content_type: 'customer_reply' | 'quote_email' | 'cskh_script';
+    content_type:
+      | 'customer_reply'
+      | 'quote_email'
+      | 'cskh_script'
+      | 'marketing_post'
+      | 'marketing_description';
     source_query: string;
-    tone?: 'friendly' | 'formal' | 'concise';
+    tone?:
+      | 'friendly'
+      | 'formal'
+      | 'concise'
+      | 'persuasive'
+      | 'informative'
+      | 'playful';
+    channel?: 'facebook' | 'website' | 'zalo';
     selected_product_ids?: string[];
+    target_product_id?: string;
     context_build_id?: string;
   }) => api.post('/content/consult', data),
   patch: (id: string, data: { content: string; title?: string }) =>

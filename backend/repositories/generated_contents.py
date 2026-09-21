@@ -45,10 +45,13 @@ class GeneratedContentsRepo:
         doc.setdefault("edited_at", None)
         doc.setdefault("content_final", None)
         doc.setdefault("warnings", [])
+        doc.setdefault("spec_warnings", [])
         doc.setdefault("prompt_tokens", None)
         doc.setdefault("completion_tokens", None)
         doc.setdefault("model_used", None)
         doc.setdefault("snapshot_version", 0)
+        doc.setdefault("target_product_id", None)
+        doc.setdefault("channel", None)
         result = await self.coll.insert_one(doc)
         doc["id"] = str(result.inserted_id)
         return doc

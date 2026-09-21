@@ -703,8 +703,31 @@ class HealthResponse(BaseModel):
 
 
 # ================= T4.2 — Content Consult (UC-I03 + UC-I04) =================
-_LiteralContentType = Literal["customer_reply", "quote_email", "cskh_script"]
-_LiteralTone = Literal["friendly", "formal", "concise"]
+# T4.2 had three content types (customer_reply / quote_email / cskh_script).
+# T4.3 adds two more (marketing_post / marketing_description) on top of the
+# SAME storage collection (``generated_contents``) and the SAME PATCH
+# workflow — so T4.2's tests and FE flows stay unchanged.
+_LiteralContentType = Literal[
+    "customer_reply",
+    "quote_email",
+    "cskh_script",
+    "marketing_post",
+    "marketing_description",
+]
+_LiteralTone = Literal[
+    "friendly",
+    "formal",
+    "concise",
+    # T4.3 — marketing-only tones. Reusing the existing literal keeps
+    # the ContentConsultRequest payload backward compatible (older
+    # clients keep sending "friendly"/"formal"/"concise").
+    "persuasive",
+    "informative",
+    "playful",
+]
+#: Channel hints for marketing posts. T4.3 only — other content types
+#: ignore this field.
+_LiteralChannel = Literal["facebook", "website", "zalo"]
 
 
 class ContentConsultRequest(BaseModel):
@@ -721,7 +744,9 @@ class ContentConsultRequest(BaseModel):
         ...,
         description="`customer_reply` = thư trả lời khách hàng; "
         "`quote_email` = báo giá số lượng lớn gửi khách doanh nghiệp; "
-        "`cskh_script` = kịch bản CSKH / Zalo.",
+        "`cskh_script` = kịch bản CSKH / Zalo; "
+        "`marketing_post` = bài Facebook (T4.3); "
+        "`marketing_description` = mô tả sản phẩm (T4.3).",
     )
     source_query: str = Field(
         ...,
@@ -732,11 +757,26 @@ class ContentConsultRequest(BaseModel):
     selected_product_ids: list[str] | None = Field(
         default=None,
         max_length=20,
-        description="Danh sách product_id để focus khi xây ngữ cảnh.",
+        description="Danh sách product_id để focus khi xây ngữ cảnh. "
+        "BẮT BUỘC cho marketing_post/marketing_description (T4.3).",
+    )
+    #: T4.3 — bắt buộc cho marketing_description (1 SP); optional cho
+    #: marketing_post (nhiều SP). Validator đối chiếu spec theo đúng
+    #: product_id này, không gộp cả R-set.
+    target_product_id: str | None = Field(
+        default=None,
+        description="T4.3 — sản phẩm đích để validator so sánh spec. "
+        "Bắt buộc cho marketing_description; cho marketing_post nên "
+        "trùng với selected_product_ids[0].",
     )
     tone: _LiteralTone | None = Field(
         default="friendly",
         description="Giọng văn của nội dung sinh ra.",
+    )
+    channel: _LiteralChannel | None = Field(
+        default=None,
+        description="T4.3 — kênh đăng cho marketing_post. Bỏ qua với "
+        "các content_type khác.",
     )
     context_build_id: str | None = Field(
         default=None,
@@ -766,10 +806,17 @@ class ContentConsultResponse(BaseModel):
     completion_tokens: int | None
     latency_ms: int
     warnings: list[str] = Field(default_factory=list)
+    #: T4.3 — danh sách cảnh báo BR-09 về thông số bịa. Rỗng cho các
+    #: content_type không phải marketing.
+    spec_warnings: list[str] = Field(
+        default_factory=list,
+        description="T4.3 — cảnh báo thông số bịa (BR-09). Rỗng với "
+        "content_type khác marketing_post/marketing_description.",
+    )
     snapshot_version: int = 0
     outcome: str = Field(
         default="OK",
-        description="`OK` | `NO_DATA` | `FALLBACK`",
+        description="`OK` | `NO_DATA` | `FALLBACK` | `CORRECTED`",
     )
     model_config = ConfigDict(populate_by_name=True)
 
@@ -800,6 +847,8 @@ class ContentListItem(BaseModel):
     created_at: datetime
     edited_at: datetime | None
     snapshot_version: int
+    #: T4.3 — các cảnh báo thông số bịa đính kèm bản nháp marketing.
+    spec_warnings: list[str] = Field(default_factory=list)
 
 
 class ContentListResponse(BaseModel):

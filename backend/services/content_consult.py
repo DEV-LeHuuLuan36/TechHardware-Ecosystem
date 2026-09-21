@@ -1,14 +1,29 @@
 """T4.2 — Service layer for content consultation (UC-I03 + UC-I04).
 
-Generates three types of AI content using the full CAA context (F + R + P + D)
-and stores both the raw LLM output and the Sales-edited version.
+T4.3 extended this service with two new ``content_type`` values:
+``marketing_post`` and ``marketing_description``. Both go through the
+same CAA + LLM Gateway + Post-Validator pipeline, but T4.3 adds:
+
+* a tighter R-set filter (per-product, not the whole R-block) for
+  ``marketing_description`` and for ``marketing_post`` with explicit
+  ``target_product_id``;
+* an extra validator pass against the Post-Validator's new
+  ``RULE_HALLUCINATED_SPEC`` rule (BR-09). The Post-Validator already
+  supports per-segment spec matching; we just route the result into
+  ``spec_warnings`` on the response and the persisted document.
+
+The existing three T4.2 content types behave exactly as before.
+
+Generates content using the full CAA context (F + R + P + D) and
+stores both the raw LLM output and the Sales-edited version.
 
 BR-07: Every numeric fact (price, discount, warranty) in the output is
 sourced from the F-block produced by ``build_context``; the LLM only
 generates language.
 
 BR-09: The Post-Validator (T3.3) scans the LLM answer for unsupported
-specs before returning.
+specs before returning — T4.3 surfaces the warnings under
+``spec_warnings`` so the FE can flag them.
 """
 from __future__ import annotations
 
@@ -27,6 +42,18 @@ _TONE_LABEL = {
     "friendly": "thân thiện, gần gũi",
     "formal": "trang trọng, lịch sự",
     "concise": "ngắn gọn, đi thẳng vào vấn đề",
+    # T4.3 — marketing tones. Defaults fall back to "thuyết phục" so a
+    # typo still produces something sensible.
+    "persuasive": "thuyết phục",
+    "informative": "thông tin, rõ ràng",
+    "playful": "vui nhộn, gần gũi",
+}
+
+#: T4.3 — channel hints surfaced into the prompt template.
+_CHANNEL_LABEL = {
+    "facebook": "Facebook / Fanpage",
+    "website": "Website bán hàng",
+    "zalo": "Zalo OA",
 }
 
 
@@ -102,10 +129,90 @@ CHỉ dùng thông tin từ [NGỮ CẢNH ĐÃ DUYỆT]. Không bịa thêm thô
 """
 
 
+# ---------------------------------------------------------------------------
+# T4.3 — Marketing instructions.
+#
+# Critical: both templates EXPLICITLY bind the LLM to the
+# ``[NGỮ CẢNH ĐÃ DUYỆT]`` block. They repeat the BR-09 anti-fabrication
+# rule and ask the model to leave a sentinel "[chưa có trong hệ thống]"
+# marker instead of inventing a value. This is the prompt half of the
+# BR-09 contract — the validator half lives in
+# ``services.answer_validator`` (``RULE_HALLUCINATED_SPEC``).
+# ---------------------------------------------------------------------------
+
+MARKETING_POST_INSTRUCTION = """\
+Viết một BÀI ĐĂNG MARKETING bằng tiếng Việt cho kênh: {channel}.
+
+Sản phẩm đích: "{query}"
+
+Hướng dẫn cấu trúc:
+- Tiêu đề 1 dòng (không emoji), tối đa 80 ký tự
+- Mở đầu 1–2 câu gợi vấn đề hoặc nhu cầu khách hàng
+- Thân bài 2–4 đoạn, mỗi đoạn 2–3 câu
+- Call-to-action 1 câu cuối
+
+YÊU CẦU BẮT BUỘC VỀ THÔNG SỐ (BR-09):
+1. MỌI thông số kỹ thuật xuất hiện trong bài (chip, dung lượng RAM, sạc W,
+   kích thước màn hình, cổng kết nối, ...) PHẢI có trong khối
+   [BẢNG SẢN PHẨM (R)] hoặc khối [SỰ KIỆN ĐÃ XÁC MINH (F)].
+2. Nếu muốn nói một thông số mà KHÔNG có trong ngữ cảnh, hãy viết
+   "[chưa có trong hệ thống]" tại vị trí đó. TUYỆT ĐỐI KHÔNG bịa.
+3. KHÔNG dùng tính từ kỹ thuật không có trong DB (ví dụ "Wi-Fi 7" khi DB
+   chỉ có Wi-Fi 6, "sạc 120W" khi DB chỉ có 45W, "RAM 32GB" khi DB chỉ có 16GB).
+4. Được phép dùng văn phong mô tả ("sang trọng", "mượt mà", "đẳng cấp")
+   — đó không phải thông số, không bị validator bắt.
+
+Giọng văn: {tone}.
+Độ dài: 150–300 từ (khoảng 1–2 đoạn Facebook).
+
+CHỈ dùng thông tin từ [NGỮ CẢNH ĐÃ DUYỆT]. Không bịa thêm.
+"""
+
+
+MARKETING_DESCRIPTION_INSTRUCTION = """\
+Viết một MÔ TẢ SẢN PHẨM bằng tiếng Việt dùng cho website / fanpage.
+
+Sản phẩm đích: "{query}"
+
+Hướng dẫn cấu trúc:
+- Mở đầu 1 câu giới thiệu sản phẩm (tên + 1 điểm nổi bật)
+- Đoạn thân 3–5 câu mô tả công năng, lợi ích
+- Đoạn cuối 1–2 câu về bảo hành / phù hợp với ai
+
+YÊU CẦU BẮT BUỘC VỀ THÔNG SỐ (BR-09):
+1. MỌI thông số kỹ thuật xuất hiện trong bài PHẢI có trong khối
+   [BẢNG SẢN PHẨM (R)] hoặc khối [SỰ KIỆN ĐÃ XÁC MINH (F)].
+2. Nếu thiếu thông số, viết "[chưa có trong hệ thống]" tại vị trí đó.
+3. KHÔNG bịa thông số kỹ thuật dù chỉ một con số.
+
+Giọng văn: {tone}.
+Độ dài: 250–500 từ.
+
+CHỈ dùng thông tin từ [NGỮ CẢNH ĐÃ DUYỆT]. Không bịa thêm.
+"""
+
+
 _INSTRUCTIONS = {
     "customer_reply": CUSTOMER_REPLY_INSTRUCTION,
     "quote_email": QUOTE_EMAIL_INSTRUCTION,
     "cskh_script": CSKH_SCRIPT_INSTRUCTION,
+    "marketing_post": MARKETING_POST_INSTRUCTION,
+    "marketing_description": MARKETING_DESCRIPTION_INSTRUCTION,
+}
+
+#: T4.3 — content types where BR-09 spec validation MUST run.
+_MARKETING_TYPES = {"marketing_post", "marketing_description"}
+
+#: Per-type num_predict overrides. T4.3 review note: 1500 was too
+#: generous — a 150–300 word Facebook post only needs 400–600 tokens,
+#: doubling the cap doubles the wait on a 4GB card. 700 covers both
+#: ``marketing_post`` and ``marketing_description`` comfortably.
+_NUM_PREDICT_BY_TYPE = {
+    "customer_reply": 1200,
+    "quote_email": 1200,
+    "cskh_script": 1200,
+    "marketing_post": 700,
+    "marketing_description": 700,
 }
 
 
@@ -120,6 +227,8 @@ async def generate_content(
     *,
     tone: str = "friendly",
     selected_product_ids: list[str] | None = None,
+    target_product_id: str | None = None,
+    channel: str | None = None,
     context_build_id: str | None = None,
 ) -> dict[str, Any]:
     """Generate one content draft (UC-I03).
@@ -129,16 +238,20 @@ async def generate_content(
     1. If ``context_build_id`` is provided, load that ContextBuild from
        MongoDB.  Otherwise build a fresh context from ``source_query``.
     2. If build mode is ``NO_DATA`` (BR-08), return early without calling LLM.
-    3. Compose the prompt: system prompt + full C (F+R+P+D) + instruction.
-    4. Call ``llm_gateway.ask``.
-    5. Run T3.3 Post-Validator (BR-07 + BR-09 anti-hallucination).
-    6. Persist to ``generated_contents`` with both
+    3. T4.3 — when ``content_type`` is ``marketing_*``, narrow the
+       effective R-set to the target product(s) so the spec validator
+       does not allow cross-product contamination (see plan T4.3 §3).
+    4. Compose the prompt: system prompt + full C (F+R+P+D) + instruction.
+    5. Call ``llm_gateway.ask``.
+    6. Run T3.3 Post-Validator (BR-07 + BR-09 anti-hallucination).
+    7. Persist to ``generated_contents`` with both
        ``content_generated`` (LLM output) and ``content_final=None``.
-    7. Return the stored document.
+    8. Return the stored document.
 
     Returns
     -------
-    dict matching ``ContentConsultResponse`` fields.
+    dict matching ``ContentConsultResponse`` fields, plus the
+    ``spec_warnings`` list (T4.3).
     """
     t_start = time.perf_counter()
 
@@ -159,6 +272,8 @@ async def generate_content(
             "title": None,
             "source_query": source_query,
             "source_product_ids": selected_product_ids or [],
+            "target_product_id": target_product_id,
+            "channel": channel,
             "content_generated": "",
             "content_final": None,
             "context_build_id": context_build_id or str(getattr(build, "id", None) or ""),
@@ -168,6 +283,7 @@ async def generate_content(
             "snapshot_version": int(getattr(build, "snapshot_version", 0) or 0) or 1,
             "latency_ms": latency_ms,
             "warnings": ["no_entities_extracted"],
+            "spec_warnings": [],
             "outcome": "NO_DATA",
         }
         created = await generated_contents_repo.create(doc)
@@ -176,22 +292,36 @@ async def generate_content(
     # ---- 3. Compose prompt --------------------------------------------
     system_prompt = _build_system_prompt(tone)
     full_context = build.C or ""
-    instruction = _INSTRUCTIONS.get(content_type, "").format(query=source_query)
+
+    # T4.3 — instruction template can take channel/tone placeholders
+    # for marketing types. The other three content types are kept
+    # identical to T4.2 (they only use {query}).
+    if content_type in _MARKETING_TYPES:
+        instruction = _INSTRUCTIONS[content_type].format(
+            query=source_query,
+            tone=_TONE_LABEL.get(tone, "thuyết phục"),
+            channel=_CHANNEL_LABEL.get(
+                channel or "", "Facebook / Fanpage / Website",
+            ),
+        )
+    else:
+        instruction = _INSTRUCTIONS.get(content_type, "").format(query=source_query)
     prompt = f"{system_prompt}\n\n[NGỮ CẢNH ĐÃ DUYỆT]\n{full_context}\n\n{instruction}"
 
     # ---- 4. Call LLM --------------------------------------------------
+    num_predict = _NUM_PREDICT_BY_TYPE.get(content_type, 1200)
     llm_result = await llm_gateway.ask(LLMRequest(
         prompt=prompt,
         model=None,
-        num_predict=1200,
+        num_predict=num_predict,
         stream=False,
     ))
 
     latency_ms = int((time.perf_counter() - t_start) * 1000)
 
     # ---- 5. Post-Validator (BR-07 + BR-09) ----------------------------
-    from services.answer_validator import ValidationFinding
     validation_warnings: list[str] = []
+    spec_warnings: list[str] = []
     corrected_answer = llm_result.answer or ""
     outcome = "OK"
 
@@ -223,6 +353,17 @@ async def generate_content(
         if val.outcome == "FALLBACK":
             outcome = "FALLBACK"
 
+        # T4.3 — BR-09 spec hallucination check. Only run for marketing
+        # types; for the other three the regular hallucinated_product
+        # rule is enough.
+        if content_type in _MARKETING_TYPES:
+            spec_warnings = _run_br09_spec_check(
+                answer=corrected_answer,
+                build=build,
+                target_product_id=target_product_id,
+                selected_product_ids=selected_product_ids,
+            )
+
     # ---- 6. Persist ---------------------------------------------------
     doc = {
         "user_id": str(user.get("id") or user.get("_id") or ""),
@@ -231,6 +372,8 @@ async def generate_content(
         "title": None,
         "source_query": source_query,
         "source_product_ids": selected_product_ids or [],
+        "target_product_id": target_product_id,
+        "channel": channel,
         "content_generated": llm_result.answer or "",
         "content_final": corrected_answer if llm_result.ok else "",
         "context_build_id": str(build.id or ""),
@@ -240,6 +383,7 @@ async def generate_content(
         "snapshot_version": int(build.snapshot_version or 0) or 1,
         "latency_ms": latency_ms,
         "warnings": validation_warnings,
+        "spec_warnings": spec_warnings,
         "outcome": outcome,
     }
     created = await generated_contents_repo.create(doc)
@@ -305,6 +449,60 @@ def _to_response(doc: dict[str, Any], content_type: str) -> dict[str, Any]:
         "completion_tokens": doc.get("completion_tokens"),
         "latency_ms": doc.get("latency_ms") or 0,
         "warnings": doc.get("warnings") or [],
+        # T4.3 — surfacing BR-09 spec warnings to the FE so the
+        # MarketingStudio can highlight individual hallucinations.
+        "spec_warnings": doc.get("spec_warnings") or [],
         "snapshot_version": doc.get("snapshot_version") or 0,
         "outcome": doc.get("outcome") or "OK",
     }
+
+
+# ---------------------------------------------------------------------------
+# T4.3 — BR-09 spec-hallucination dispatcher.
+# ---------------------------------------------------------------------------
+
+def _run_br09_spec_check(
+    *,
+    answer: str,
+    build: Any,
+    target_product_id: str | None,
+    selected_product_ids: list[str] | None,
+) -> list[str]:
+    """Run ``RULE_HALLUCINATED_SPEC`` against the LLM output.
+
+    Returns a list of human-readable warning strings — empty when the
+    answer is clean. The validator's per-finding details are flattened
+    into a single ``"[BR-09] <message>"`` line each so the FE can
+    display them as a stack of inline warnings.
+
+    The R-set is narrowed to the **target product** (single product
+    for ``marketing_description``, or ``selected_product_ids`` for
+    ``marketing_post``).  Falling back to the full R-set is explicitly
+    NOT done — that would re-introduce the cross-product contamination
+    bug caught in plan T4.3 §3.
+    """
+    # Lazy import to keep this module importable without the full
+    # validator stack (some T4.2 tests load only the prompt layer).
+    from services.answer_validator import _detect_hallucinated_specs
+
+    target_ids: list[str] = []
+    if target_product_id:
+        target_ids.append(str(target_product_id))
+    if selected_product_ids:
+        for pid in selected_product_ids:
+            sp = str(pid)
+            if sp not in target_ids:
+                target_ids.append(sp)
+
+    findings = _detect_hallucinated_specs(
+        answer=answer,
+        build=build,
+        target_product_ids=target_ids or None,
+    )
+    out: list[str] = []
+    for f in findings:
+        snippet = ""
+        if getattr(f, "snippet", None):
+            snippet = f" (trong: «{f.snippet[:80]}…»)" if len(f.snippet) > 80 else f" (trong: «{f.snippet}»)"
+        out.append(f"[BR-09] {f.reason}{snippet}")
+    return out

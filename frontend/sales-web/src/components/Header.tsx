@@ -12,6 +12,7 @@ import {
   LogOut,
   User,
   Sparkles,
+  Megaphone,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 
@@ -118,6 +119,12 @@ export const Header: React.FC<HeaderProps> = () => {
               <Sparkles className="w-4 h-4" /> Soạn nội dung
             </Link>
             <Link
+              to="/marketing"
+              className={`flex items-center gap-1.5 hover:text-violet-400 transition-colors ${isActive('/marketing') ? 'text-violet-400 font-semibold' : ''}`}
+            >
+              <Megaphone className="w-4 h-4" /> Marketing
+            </Link>
+            <Link
               to="/assistant"
               className={`flex items-center gap-2 px-3 py-1.5 rounded-lg bg-gradient-to-r from-blue-600 to-cyan-600 hover:from-blue-500 hover:to-cyan-500 text-white font-semibold ${isActive('/assistant') ? 'ring-2 ring-cyan-400' : ''}`}
             >
@@ -189,6 +196,9 @@ export const Header: React.FC<HeaderProps> = () => {
           </Link>
           <Link to="/content" onClick={() => setMobileMenuOpen(false)} className="block py-2 text-slate-200 hover:text-cyan-400 font-medium text-sm">
             Soạn nội dung
+          </Link>
+          <Link to="/marketing" onClick={() => setMobileMenuOpen(false)} className="block py-2 text-slate-200 hover:text-violet-400 font-medium text-sm">
+            Soạn marketing (BR-09)
           </Link>
           <Link to="/assistant" onClick={() => setMobileMenuOpen(false)} className="block py-2 text-cyan-400 font-semibold text-sm">
             Trợ lý AI

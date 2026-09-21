@@ -12,6 +12,7 @@ import { ProductLookup } from './pages/ProductLookup';
 import { QuoteBuilder } from './pages/QuoteBuilder';
 import { Login } from './pages/Login';
 import { ContentStudio } from './pages/ContentStudio';
+import { MarketingStudio } from './pages/MarketingStudio';
 
 /**
  * Shell — wraps protected pages with Header/Footer + the (currently closed)
@@ -93,6 +94,18 @@ export const App: React.FC = () => {
               <ProtectedRoute allowedRoles={[...ALLOWED]}>
                 <Shell>
                   <ContentStudio />
+                </Shell>
+              </ProtectedRoute>
+            }
+          />
+
+          {/* T4.3 — marketing studio with BR-09 spec validation. */}
+          <Route
+            path="/marketing"
+            element={
+              <ProtectedRoute allowedRoles={[...ALLOWED]}>
+                <Shell>
+                  <MarketingStudio />
                 </Shell>
               </ProtectedRoute>
             }

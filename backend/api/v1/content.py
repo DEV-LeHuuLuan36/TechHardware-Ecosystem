@@ -31,22 +31,49 @@ async def create_consult(
 ) -> ContentConsultResponse:
     """UC-I03 — generate one AI draft for the requested content type.
 
-    Three ``content_type`` values:
-      * ``customer_reply`` — thư trả lời khách hàng
-      * ``quote_email``    — báo giá số lượng lớn
-      * ``cskh_script``    — kịch bản CSKH / Zalo
+    Five ``content_type`` values:
+      * ``customer_reply``        — thư trả lời khách hàng
+      * ``quote_email``           — báo giá số lượng lớn
+      * ``cskh_script``           — kịch bản CSKH / Zalo
+      * ``marketing_post``        — bài Facebook (T4.3)
+      * ``marketing_description`` — mô tả sản phẩm (T4.3)
+
+    T4.3 validation:
+      * ``marketing_post``        → ``selected_product_ids`` required.
+      * ``marketing_description`` → ``target_product_id`` required.
+
+    Both are enforced here (422) BEFORE the service layer is hit so we
+    fail fast on bad input.
 
     The draft is saved to ``generated_contents`` with both
     ``content_generated`` (AI output, never touched) and
     ``content_final`` (Sales-edited, set to ``content_generated``
     on first create — Sales will PATCH if they want to edit).
     """
+    # T4.3 — input gating for marketing types. Done at the HTTP edge
+    # so unit tests around the service layer stay focused on prompts
+    # and validators.
+    if payload.content_type == "marketing_post":
+        if not payload.selected_product_ids:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="marketing_post_requires_selected_product_ids",
+            )
+    if payload.content_type == "marketing_description":
+        if not payload.target_product_id:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="marketing_description_requires_target_product_id",
+            )
+
     result = await generate_content(
         user=user,
         content_type=payload.content_type,
         source_query=payload.source_query,
         tone=payload.tone or "friendly",
         selected_product_ids=payload.selected_product_ids,
+        target_product_id=payload.target_product_id,
+        channel=payload.channel,
         context_build_id=payload.context_build_id,
     )
     return ContentConsultResponse(**result)
@@ -117,5 +144,6 @@ async def list_my_consults(
             "created_at": row.get("created_at"),
             "edited_at": row.get("edited_at"),
             "snapshot_version": row.get("snapshot_version") or 0,
+            "spec_warnings": row.get("spec_warnings") or [],
         })
     return ContentListResponse(items=mapped, total=total)

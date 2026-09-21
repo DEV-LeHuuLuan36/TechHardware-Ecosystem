@@ -35,6 +35,12 @@ Rules implemented
 3. ``RULE_NO_CITATIONS``: trigger when the answer has substance but
    cites nothing, with the canonical warning
    'chua co can cu day du'.
+4. ``RULE_HALLUCINATED_SPEC`` (T4.3 / BR-09): scans the answer for
+   technical specifications that are NOT in the target product's
+   ``products.specs[]`` array. Operates on a per-product basis — the
+   previous T4.2 design was a global R-set union, which would have
+   allowed a Galaxy S26 spec to leak into an iPhone article (the
+   exact bug plan T4.3 §3 called out).
 """
 from __future__ import annotations
 
@@ -59,6 +65,8 @@ except Exception:  # pragma: no cover
 RULE_NUMERIC_MISMATCH = "numeric_mismatch"
 RULE_HALLUCINATED_PRODUCT = "hallucinated_product"
 RULE_NO_CITATIONS = "no_citations"
+#: T4.3 / BR-09 — fabricated technical spec (chip, wattage, ...).
+RULE_HALLUCINATED_SPEC = "hallucinated_spec"
 
 
 @dataclass
@@ -502,6 +510,415 @@ def _extract_product_phrases(text: str) -> list[str]:
 
 
 # ---------------------------------------------------------------------------
+# T4.3 — BR-09 SPEC HALLUCINATION DETECTION
+# ---------------------------------------------------------------------------
+#
+# The unit-based regex below is the contract the unit tests in
+# ``test_t43_validator_spec.py`` exercise. Each spec-token is a
+# (raw_text, normalized_value, unit_kind) triple; we compare the
+# normalized value against the target product's ``specs[]`` so that
+# "5.000 mAh" and "5000" both resolve to the same canonical form.
+#
+# Spec-token kinds we recognise (case-insensitive, diacritics-stripped):
+#   weight          : g, kg
+#   charging wattage: W
+#   screen size     : inch, "
+#   case size       : mm
+#   RAM             : GB, MB (used in normalised value)
+#   storage         : GB, TB
+#   refresh rate    : Hz
+#   display brightness : nits
+#   camera          : MP
+#   temperature     : °C
+# Plus the "named-tech with a number" group: Wi-Fi N, Bluetooth N.N,
+# USB N, 5G, 4G, 3G — these are product-line tech specs that would
+# not be caught by a key allowlist.
+
+_SPEC_UNIT_KINDS = (
+    "mAh", "Wh", "W", "kW",        # power / battery
+    "GB", "TB", "MB",               # storage / RAM
+    "GHz", "MHz",                   # frequency
+    "Hz",                           # refresh rate
+    "inch", "\"",                   # screen
+    "mm", "cm",                     # dimensions
+    "g", "kg",                      # weight
+    "MP",                           # camera
+    "nits",                         # brightness
+)
+
+# Order matters: longer alternatives (kW, mAh, GHz, ...) MUST come
+# before the shorter ones they contain (W, Hz) so the regex engine
+# matches the longest token first. We re-sort the alternatives by
+# length-descending at regex compile time below.
+_SPEC_UNIT_ALTS = "|".join(
+    sorted(_SPEC_UNIT_KINDS, key=lambda s: -len(s))
+)
+
+# A regex that grabs "<number> <unit>" where unit is one of the kinds
+# above. We allow a thousands separator (".", ",") inside the number
+# so "5.000 mAh" matches.
+_SPEC_NUMERIC_RE = re.compile(
+    r"(?<![\w/])"
+    r"(?P<num>\d{1,3}(?:[.,]\d{3})*(?:[.,]\d+)?|\d+(?:[.,]\d+)?)"
+    r"\s*"
+    r"(?P<unit>" + _SPEC_UNIT_ALTS + r")"
+    r"\b",
+    re.IGNORECASE,
+)
+
+#: Tech-name pattern that ships with a numeric spec (Wi-Fi 7, USB-C 3.2,
+#: Bluetooth 5.3). We deliberately keep the regex tight so it does NOT
+#: match "iPhone 18" (iPhone is a brand, not a spec).
+_SPEC_NAMED_TECH_RE = re.compile(
+    r"\b(?:Wi-?Fi|Bluetooth|USB(?:-C)?|Thunderbolt|HDR(?:10\+)?|5G|4G|3G|NFC|"
+    r"MagSafe|PCIe(?:-Gen)?|HDMI)\s*"
+    r"(?:[A-Z0-9]+(?:[.\-][A-Z0-9]+)*)?",
+    re.IGNORECASE,
+)
+
+#: Chip-name pattern: a capitalised word followed by a number (and
+#: optionally a suffix like "Pro", "Max", "Ultra"). Matches:
+#:   "A19 Pro", "A99 Ultra", "Snapdragon 8 Gen 4", "M4 Pro"
+#: but NOT "iPhone 18" because iPhone is a brand and the surrounding
+#: product-name validator (RULE_HALLUCINATED_PRODUCT) already handles
+#: that. We require at least one capital letter to reduce noise from
+#: common phrases.
+_SPEC_CHIP_NAME_RE = re.compile(
+    r"\b(?:chip|vi xử lý|VXL|CPU|GPU|SOC|SoC)\s+"
+    r"(?P<chip>[A-Z][A-Za-z0-9]*(?:\s+[A-Z0-9][A-Za-z0-9]*){0,4})",
+)
+
+#: Vietnamese punctuation noise around units — "mAh" can appear with
+#: dot/dash and the LLM may render "mAh" as "mAh" or "mAh.". Trivial
+#: post-filter.
+
+
+def _normalize_spec_value(num: str, unit: str) -> str:
+    """Canonicalise a spec value for comparison.
+
+    Vietnamese thousands separators ("5.000", "5,000") strip down to
+    "5000"; decimal forms ("6.3", "5.5") keep one fractional digit
+    so that screen sizes survive the round trip ("6.3 inch" must
+    match "6.3 inch" exactly).
+    """
+    # Detect a thousands-separator pattern ("5.000" / "5,000") vs a
+    # decimal pattern ("6.3" / "5,5").
+    has_dot = "." in num
+    has_comma = "," in num
+    n = num
+    if has_dot and not has_comma and num.count(".") == 1 and len(num.split(".")[1]) == 3:
+        # Thousands separator.
+        n = num.replace(".", "")
+    elif has_comma and not has_dot and num.count(",") == 1 and len(num.split(",")[1]) == 3:
+        # Thousands separator with comma.
+        n = num.replace(",", "")
+    elif has_comma and not has_dot:
+        # Decimal comma (e.g. "5,5").
+        n = num.replace(",", ".")
+    try:
+        f = float(n)
+        if f == int(f):
+            return f"{int(f)}{unit.lower()}"
+        # Keep one decimal place; strip trailing zero if any.
+        return f"{f:g}{unit.lower()}"
+    except ValueError:
+        return f"{n}{unit.lower()}"
+
+
+def _extract_spec_tokens(text: str) -> list[dict[str, str]]:
+    """Return ``[{raw, value, unit, kind}]`` for every spec-like token in text."""
+    out: list[dict[str, str]] = []
+    seen: set = set()
+    for m in _SPEC_NUMERIC_RE.finditer(text):
+        num = m.group("num")
+        unit = m.group("unit")
+        norm = _normalize_spec_value(num, unit)
+        if not norm or norm in seen:
+            continue
+        seen.add(norm)
+        out.append({
+            "raw": m.group(0).strip(),
+            "value": num,
+            "unit": unit,
+            "norm": norm,
+        })
+    for m in _SPEC_NAMED_TECH_RE.finditer(text):
+        raw = m.group(0).strip()
+        # Normalise: strip diacritics, lower-case, drop spaces/dashes.
+        norm = _norm_loose(raw)
+        if not norm or norm in seen:
+            continue
+        seen.add(norm)
+        out.append({
+            "raw": raw,
+            "value": raw,
+            "unit": "named_tech",
+            "norm": norm,
+        })
+    for m in _SPEC_CHIP_NAME_RE.finditer(text):
+        raw = m.group("chip").strip()
+        norm = _norm_loose(raw)
+        if not norm or norm in seen:
+            continue
+        seen.add(norm)
+        out.append({
+            "raw": f"chip {raw}",
+            "value": raw,
+            "unit": "chip_name",
+            "norm": norm,
+        })
+    return out
+
+
+def _candidate_specs_for_products(
+    build: Any,
+    target_product_ids: list[str] | None,
+) -> dict[str, set[str]]:
+    """Return ``{product_id: {canonicalised_spec_value, ...}}``.
+
+    Two sources are consulted, in order:
+      1. The structured ``specs`` attribute on each product segment
+         (populated when the segment has access to the full product
+         document — e.g. ``get_by_id`` callers). Empty for the R-set
+         rendered by the T3.1 collector today.
+      2. The R-block text embedded in ``build.C`` between the
+         ``=== BẢNG SẢN PHẨM (R) ===`` and ``===`` markers. The
+         collector emits one ``- name (sku=..., specs{...})`` line per
+         product which we split on the ``specs {…}`` segment.
+
+    When ``target_product_ids`` is provided (T4.3 marketing path) we
+    NARROW to those products only — the union-of-R-set approach was
+    rejected during plan review (see T4.3 §3). When ``None`` the
+    union is still allowed (legacy T4.4 / assistant path); callers
+    that want strict per-product checking MUST pass an explicit list.
+
+    IMPORTANT: even with ``target_product_ids`` set, we still INDEX
+    ALL product segments from the R-block — not just the targets —
+    so that the cross-product contamination check has a complete
+    picture. The narrow-down happens later in
+    :func:`_detect_hallucinated_specs`.
+    """
+    per_product: dict[str, set[str]] = {}
+    segs = getattr(build, "segments", None) or []
+
+    # Index the R-block product body per product so we can locate
+    # specs even when the structured ``specs`` attribute is empty.
+    r_text_by_product: dict[str, str] = {}
+    for seg in segs:
+        if getattr(seg, "source_type", None) != "product":
+            continue
+        sid = str(getattr(seg, "source_id", "") or "")
+        text = (getattr(seg, "text", "") or "").strip()
+        if not text:
+            text = (getattr(seg, "title", "") or "").strip()
+        r_text_by_product[sid] = text
+        specs = getattr(seg, "specs", None) or []
+        bag: set[str] = set()
+        for sp in specs:
+            if isinstance(sp, dict):
+                key = sp.get("key") or ""
+                value = sp.get("value") or ""
+                unit = sp.get("unit") or ""
+                norm = (
+                    _normalize_spec_value(value, unit)
+                    if unit
+                    else _norm_loose(value)
+                )
+                if norm:
+                    bag.add(norm)
+                if key:
+                    bag.add(_norm_loose(key))
+        per_product[sid] = bag
+
+    # Always parse the R-block to recover specs from the textual
+    # ``specs{...}`` dump the T3.1 collector emits. This is essential
+    # for the cross-product contamination check: even if the caller
+    # asked us to narrow down to ONE target product, we still need
+    # the OTHER products' specs loaded so we can reject values that
+    # belong to a different model.
+    full_c = getattr(build, "C", "") or ""
+    r_section = _extract_r_section(full_c)
+    chunks = re.split(r"\n(?=- )", r_section)
+    title_to_id: dict[str, str] = {}
+    for seg in segs:
+        if getattr(seg, "source_type", None) != "product":
+            continue
+        sid = str(getattr(seg, "source_id", "") or "")
+        title = (getattr(seg, "title", "") or "").strip()
+        if title and sid:
+            title_to_id[title.lower()] = sid
+            title_to_id[_strip_diacritics(title).lower()] = sid
+    for chunk in chunks:
+        m_name = re.match(r"^\s*-\s*(?P<name>[^()]+?)\s*\(", chunk)
+        if not m_name:
+            continue
+        name_norm = _strip_diacritics(m_name.group("name")).lower().strip()
+        sid = title_to_id.get(name_norm)
+        if not sid:
+            continue
+        bag = per_product.setdefault(sid, set())
+        for sp in _parse_specs_from_r_text(chunk):
+            unit = sp.get("unit", "") or ""
+            value = sp.get("value", "")
+            norm = (
+                _normalize_spec_value(value, unit)
+                if unit
+                else _norm_loose(value)
+            )
+            if norm:
+                bag.add(norm)
+            if sp.get("key"):
+                bag.add(_norm_loose(sp["key"]))
+    return per_product
+
+
+def _extract_r_section(full_c: str) -> str:
+    """Pull out the body of the R block from the full prompt."""
+    m = re.search(
+        r"===\s*BẢNG SẢN PHẨM \(R\)\s*===\s*(?P<body>.*?)(?:===\s|$)",
+        full_c,
+        re.DOTALL,
+    )
+    return m.group("body") if m else ""
+
+
+_R_BLOCK_RE = re.compile(
+    r"specs\s*\{([^}]*)\}",
+    re.IGNORECASE,
+)
+_R_PAIR_RE = re.compile(
+    r"(?P<key>[A-Za-z_][A-Za-z0-9_]*)\s*=\s*"
+    r"(?:'([^']*)'|\"([^\"]*)\"|([A-Za-z0-9_./\-]+))",
+)
+
+
+def _parse_specs_from_r_text(text: str) -> list[dict[str, str]]:
+    """Best-effort parser for ``specs {key=value, ...}`` snippets in R-block."""
+    out: list[dict[str, str]] = []
+    for m in _R_BLOCK_RE.finditer(text):
+        body = m.group(1)
+        for p in _R_PAIR_RE.finditer(body):
+            value = next((g for g in p.groups()[1:] if g is not None), "")
+            out.append({
+                "key": p.group("key"),
+                "value": value,
+                "unit": "",
+            })
+    return out
+
+
+def _norm_loose(s: str) -> str:
+    """Loose key for cross-source matching (named tech, ports, ...).
+
+    Lower-cases, strips diacritics, removes spaces and dashes. Used
+    so that "USB-C" in R-block matches "USB-C" / "USBC" / "USB C"
+    pulled from the article via :data:`_SPEC_NAMED_TECH_RE`.
+    """
+    return _strip_diacritics(s).lower().replace(" ", "").replace("-", "")
+
+
+def _detect_hallucinated_specs(
+    answer: str,
+    build: Any,
+    *,
+    target_product_ids: list[str] | None = None,
+) -> list[ValidationFinding]:
+    """T4.3 / BR-09 — flag every spec in ``answer`` not in the target
+    product's R-set.
+
+    Design rules (plan T4.3 §3 + §5):
+      1. R-set is narrowed per-target-product. Union-of-R-set is
+         explicitly avoided.
+      2. Spec tokens are normalised before comparison:
+         "5.000 mAh" and "5000 mAh" both resolve to "5000mah".
+         "Wifi 7" / "Wi-Fi 7" / "WiFi 7" all resolve to "wifi7".
+      3. Pure stylistic adjectives ("sang trọng", "mượt mà",
+         "đẳng cấp") are NOT spec tokens — the regex above does not
+         match them, so they are never flagged. This is the
+         style-vs-spec distinction TRANG_THAI.md §4 calls out.
+    """
+    if not answer or not answer.strip():
+        return []
+    tokens = _extract_spec_tokens(answer)
+    if not tokens:
+        return []
+
+    per_product = _candidate_specs_for_products(build, target_product_ids)
+    if not per_product:
+        # No product segments at all → no grounding, can't tell what
+        # is fabricated. Skip silently — caller (assistant path) will
+        # have already triggered NO_DATA.
+        return []
+
+    # Pre-compute allowed norms per target product AND for the
+    # complementary set (other products in the same R-set). The
+    # cross-product contamination check (plan T4.3 §3) compares the
+    # two: a value is only "leniently allowed" when no OTHER product
+    # in the R-set has the same number.
+    target_norms: set[str] = set()
+    other_norms: set[str] = set()
+    target_ids_set = {str(x) for x in target_product_ids} if target_product_ids else None
+    for sid, norms in per_product.items():
+        if target_ids_set is not None and str(sid) not in target_ids_set:
+            other_norms.update(norms)
+            continue
+        target_norms.update(norms)
+    allowed_norms = target_norms
+
+    # Numeric values that appear ONLY in the target's R-set can be
+    # matched leniently (e.g. "199g" against DB "199"). If the same
+    # number appears for a different product, we can't accept the
+    # article quoting that number for the target without identifying
+    # WHICH product the value came from — so we reject it.
+    def _numerics(norms: set[str]) -> set[int]:
+        out: set[int] = set()
+        for n in norms:
+            tail = re.sub(r"[^\d]", "", n)
+            if tail:
+                try:
+                    out.add(int(tail))
+                except ValueError:
+                    pass
+        return out
+    target_numerics = _numerics(target_norms)
+    other_numerics = _numerics(other_norms)
+    safe_lenient_numerics = target_numerics - other_numerics
+
+    findings: list[ValidationFinding] = []
+    flagged: set[str] = set()
+    for tok in tokens:
+        norm = tok["norm"]
+        if norm in allowed_norms:
+            continue
+        # Lenient numeric match: only when the unit-bearing token's
+        # numeric tail does NOT collide with another product's R-set.
+        if tok["unit"] not in ("named_tech", ""):
+            tail = re.sub(r"[^\d]", "", norm)
+            if tail:
+                try:
+                    n = int(tail)
+                    if n in safe_lenient_numerics:
+                        continue
+                except ValueError:
+                    pass
+        if norm in flagged:
+            continue
+        flagged.add(norm)
+        findings.append(ValidationFinding(
+            rule=RULE_HALLUCINATED_SPEC,
+            field=tok["unit"] if tok["unit"] != "named_tech" else "named_tech",
+            original_value=tok["raw"],
+            replaced_with=None,
+            reason=(
+                f"thông số «{tok['raw']}» không có trong thông số kỹ thuật "
+                f"của sản phẩm đích (BR-09)"
+            ),
+            snippet=None,
+        ))
+    return findings
+
+
+# ---------------------------------------------------------------------------
 # FALLBACK guard helpers
 # ---------------------------------------------------------------------------
 
@@ -672,9 +1089,11 @@ def validate_answer(
 
 __all__ = [
     "RULE_HALLUCINATED_PRODUCT",
+    "RULE_HALLUCINATED_SPEC",
     "RULE_NO_CITATIONS",
     "RULE_NUMERIC_MISMATCH",
     "ValidationFinding",
     "ValidationOutcome",
     "validate_answer",
+    "_detect_hallucinated_specs",
 ]
