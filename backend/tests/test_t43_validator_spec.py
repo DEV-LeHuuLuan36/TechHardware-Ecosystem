@@ -95,7 +95,7 @@ def test_wifi_7_against_wifi_6_product_is_flagged():
         "Hỗ trợ Wi-Fi 7 tốc độ cao.\n"
         "Chip A19 Pro, pin 199g.\n"
     )
-    findings = _detect_hallucinated_specs(
+    findings, _ = _detect_hallucinated_specs(
         article, build, target_product_ids=["ip18p"],
     )
     flagged = {f.original_value for f in findings}
@@ -127,7 +127,7 @@ def test_real_spec_on_wrong_product_is_flagged():
         "Hỗ trợ sạc nhanh 45W, chip mạnh mẽ.\n"
     )
     # Target ONLY Galaxy S26 → its max_charging_wattage is 25, NOT 45.
-    findings = _detect_hallucinated_specs(
+    findings, _ = _detect_hallucinated_specs(
         article, build, target_product_ids=["gs26"],
     )
     flagged = {f.original_value for f in findings}
@@ -146,7 +146,7 @@ def test_same_spec_on_correct_product_is_not_flagged():
         "Samsung Galaxy S26 Ultra — flagship mới.\n"
         "Sạc nhanh 45W, chip Snapdragon 8 Gen 4, màn hình 6.8 inch.\n"
     )
-    findings = _detect_hallucinated_specs(
+    findings, _ = _detect_hallucinated_specs(
         article, build, target_product_ids=["gs26u"],
     )
     # Nothing fabricated: every spec quoted is in Galaxy S26 Ultra's
@@ -166,7 +166,7 @@ def test_thousands_separator_does_not_flag():
         products=[("ap20k", "Anker PowerCore")],
     )
     article = "Anker PowerCore 5.000 mAh — đủ năng lượng cho cả ngày."
-    findings = _detect_hallucinated_specs(
+    findings, _ = _detect_hallucinated_specs(
         article, build, target_product_ids=["ap20k"],
     )
     # 5000 mAh IS in the DB. "5.000" normalises to "5000mah".
@@ -187,7 +187,7 @@ def test_wifi_spelling_variants_yield_single_flag():
         "Trang bị Wi-Fi 7 và Wifi 7 và WiFi 7 — "
         "đều là thông số không có trong DB."
     )
-    findings = _detect_hallucinated_specs(
+    findings, _ = _detect_hallucinated_specs(
         article, build, target_product_ids=["ip18p"],
     )
     # The dedupe happens on normalised form → expect ONE finding.
@@ -210,7 +210,7 @@ def test_only_stylistic_adjectives_yields_zero_flags():
         "Trải nghiệm mượt mà, tinh tế đến từng đường nét.\n"
         "Một tuyệt tác của thời đại mới.\n"
     )
-    findings = _detect_hallucinated_specs(
+    findings, _ = _detect_hallucinated_specs(
         article, build, target_product_ids=["ip18p"],
     )
     assert findings == [], (
@@ -231,7 +231,7 @@ def test_only_real_specs_yields_zero_flags():
         "Sạc nhanh 45W qua cổng USB-C.\n"
         "Trọng lượng 199g, thiết kế đẳng cấp.\n"
     )
-    findings = _detect_hallucinated_specs(
+    findings, _ = _detect_hallucinated_specs(
         article, build, target_product_ids=["ip18p"],
     )
     assert findings == [], (
@@ -250,7 +250,7 @@ def test_no_target_ids_returns_no_findings_silently():
     segments, the validator bails (defensive)."""
     build = SimpleNamespace(segments=[], C="(empty)")
     article = "Wi-Fi 7 trên iPhone 99 Ultra."
-    findings = _detect_hallucinated_specs(article, build, target_product_ids=None)
+    findings, _ = _detect_hallucinated_specs(article, build, target_product_ids=None)
     assert findings == []
 
 
@@ -262,7 +262,7 @@ def test_chip_name_fabrication_is_flagged():
     """Article invents a chip name that doesn't appear in R."""
     build = _build_with_r(IPHONE_R, products=[("ip18p", "iPhone 18 Pro 256GB")])
     article = "Trang bị chip A99 Ultra mới nhất."
-    findings = _detect_hallucinated_specs(
+    findings, _ = _detect_hallucinated_specs(
         article, build, target_product_ids=["ip18p"],
     )
     flagged = {f.original_value for f in findings}
@@ -270,4 +270,102 @@ def test_chip_name_fabrication_is_flagged():
     # in the R-block is "A19 Pro" so A99 must be flagged.
     assert any("A99" in v for v in flagged), (
         f"Fabricated chip name not flagged: {flagged}"
+    )
+
+
+# ---------------------------------------------------------------------------
+# Test 9 — T4.3-fix / BR-09 BLOCKING behaviour
+# ---------------------------------------------------------------------------
+#
+# Bug caught on 2026-09-22: an iPhone 18 Pro article that contained
+# ``chip A14 Bionic`` (the iPhone 12's chip — fabricated by the LLM)
+# was being returned to Sales with ``outcome="OK"``. The validator
+# detected the fabrication and listed it under ``spec_warnings`` but
+# did NOT scrub the answer and did NOT escalate ``outcome``.
+#
+# These two tests lock the new contract in:
+#   - ``scrub=True`` rewrites the offending raw token.
+#   - ``validate_answer`` returns outcome=CORRECTED and the rewritten
+#     answer does NOT contain the fabricated spec.
+
+def test_scrub_rewrites_fabricated_chip_token():
+    """Direct ``scrub=True`` test: A14 Bionic must be replaced."""
+    build = _build_with_r(IPHONE_R, products=[("ip18p", "iPhone 18 Pro 256GB")])
+    article = (
+        "iPhone 18 Pro 256GB — sức mạnh đẳng cấp.\n"
+        "Trang bị chip A14 Bionic tiến trình 5nm.\n"
+        "Bộ nhớ 128GB thoải mái lưu trữ.\n"
+    )
+    findings, scrubbed = _detect_hallucinated_specs(
+        article, build, target_product_ids=["ip18p"], scrub=True,
+    )
+    # iPhone 18 Pro's chip in DB is A19 Pro (not A14) and its smallest
+    # variant is 256GB (not 128GB). Both must be flagged.
+    raw_values = {f.original_value for f in findings}
+    assert any("A14" in v for v in raw_values), (
+        f"A14 Bionic must be flagged; got {raw_values}"
+    )
+    # The answer must no longer contain "A14" or "128GB".
+    assert "A14" not in scrubbed, (
+        f"Scrub failed — A14 still present: {scrubbed!r}"
+    )
+    assert "128GB" not in scrubbed, (
+        f"Scrub failed — 128GB still present: {scrubbed!r}"
+    )
+    # The replacement marker must be present (at least once).
+    assert "[chưa có trong hệ thống]" in scrubbed, (
+        f"Replacement marker missing: {scrubbed!r}"
+    )
+    # All findings are marked as text interventions so the dispatcher
+    # in ``validate_answer`` escalates ``outcome`` to CORRECTED.
+    assert all(f.replaced_with == "[chưa có trong hệ thống]" for f in findings), (
+        "Every BR-09 finding must carry replaced_with so validate_answer "
+        "escalates outcome=CORRECTED"
+    )
+
+
+def test_validate_answer_escalates_to_corrected_when_spec_is_fabricated():
+    """End-to-end: validate_answer returns CORRECTED + scrubbed answer.
+
+    The fixture IPHONE_R does NOT include a chip value as a quoted
+    spec — only screen, chip (key), max_charging_wattage, port,
+    weight. So an article claiming ``A14 Bionic`` (a chip name that
+    is NOT in the R-block) must be flagged and physically rewritten.
+    """
+    from services.answer_validator import validate_answer
+
+    build = _build_with_r(IPHONE_R, products=[("ip18p", "iPhone 18 Pro 256GB")])
+    article = (
+        "iPhone 18 Pro 256GB — flagship 2026.\n"
+        "Trang bị chip A14 Bionic, bộ nhớ 128GB.\n"
+        "Màn hình 6.3 inch, sạc 45W.\n"
+    )
+    out = validate_answer(
+        answer=article,
+        build=build,
+        f_block_text="",   # No finance content → numeric rule stays silent
+        citations=[],
+        llm_outcome="OK",
+    )
+    # Outcome must escalate — this is the bug we are fixing.
+    assert out.outcome == "CORRECTED", (
+        f"Fabricated spec must escalate outcome to CORRECTED; got {out.outcome!r}"
+    )
+    # The fabricated spec must be gone from the returned answer.
+    assert "A14" not in out.corrected_answer, (
+        f"Fabricated chip leaked to Sales: {out.corrected_answer!r}"
+    )
+    assert "128GB" not in out.corrected_answer, (
+        f"Fabricated storage leaked to Sales: {out.corrected_answer!r}"
+    )
+    # The genuine specs quoted in the article (45W, 6.3 inch) must
+    # survive — they ARE in the R-block.
+    assert "45W" in out.corrected_answer
+    assert "6.3 inch" in out.corrected_answer
+    # Sales must be told WHICH spec was rewritten.
+    assert any("A14" in w for w in out.warnings), (
+        f"Warnings missing A14 explanation: {out.warnings}"
+    )
+    assert any("128GB" in w for w in out.warnings), (
+        f"Warnings missing 128GB explanation: {out.warnings}"
     )

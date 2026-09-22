@@ -350,18 +350,26 @@ async def generate_content(
         if val.corrected_answer:
             corrected_answer = val.corrected_answer
         validation_warnings = list(val.warnings)
+        # T4.3-fix — propagate validator escalation. Previously only
+        # FALLBACK was honoured and CORRECTED was silently dropped,
+        # which is exactly how a bài viết with fabricated specs could
+        # reach Sales with outcome="OK".
         if val.outcome == "FALLBACK":
             outcome = "FALLBACK"
+        elif val.outcome == "CORRECTED":
+            outcome = "CORRECTED"
 
-        # T4.3 — BR-09 spec hallucination check. Only run for marketing
-        # types; for the other three the regular hallucinated_product
-        # rule is enough.
+        # T4.3 — BR-09 spec hallucination check. The validator's
+        # scrub=True pass already rewrote the offending tokens in
+        # ``corrected_answer``; this function only builds the human-
+        # readable warning strings for the FE list.
         if content_type in _MARKETING_TYPES:
             spec_warnings = _run_br09_spec_check(
                 answer=corrected_answer,
                 build=build,
                 target_product_id=target_product_id,
                 selected_product_ids=selected_product_ids,
+                original_answer=llm_result.answer or "",
             )
 
     # ---- 6. Persist ---------------------------------------------------
@@ -467,13 +475,19 @@ def _run_br09_spec_check(
     build: Any,
     target_product_id: str | None,
     selected_product_ids: list[str] | None,
+    original_answer: str | None = None,
 ) -> list[str]:
-    """Run ``RULE_HALLUCINATED_SPEC`` against the LLM output.
+    """Run ``RULE_HALLUCINATED_SPEC`` against the LLM output (read-only).
 
-    Returns a list of human-readable warning strings — empty when the
-    answer is clean. The validator's per-finding details are flattened
-    into a single ``"[BR-09] <message>"`` line each so the FE can
-    display them as a stack of inline warnings.
+    The scrubbing (physical replacement of offending tokens) is the
+    Post-Validator's job — see ``validate_answer`` and
+    ``_detect_hallucinated_specs(scrub=True)``. This helper only
+    formats the per-finding text the FE shows under
+    ``spec_warnings``. We deliberately re-run detection against the
+    ORIGINAL answer (not the scrubbed one) so the warnings list is
+    still populated when the validator has already removed the
+    offending tokens — otherwise the FE would show "no warnings" on
+    a CORRECTED article, which is misleading.
 
     The R-set is narrowed to the **target product** (single product
     for ``marketing_description``, or ``selected_product_ids`` for
@@ -494,10 +508,13 @@ def _run_br09_spec_check(
             if sp not in target_ids:
                 target_ids.append(sp)
 
-    findings = _detect_hallucinated_specs(
-        answer=answer,
+    # Re-detect against the ORIGINAL answer (not the scrubbed one) so
+    # the warning list survives the validator's rewrite.
+    findings, _ = _detect_hallucinated_specs(
+        answer=original_answer if original_answer is not None else answer,
         build=build,
         target_product_ids=target_ids or None,
+        scrub=False,
     )
     out: list[str] = []
     for f in findings:

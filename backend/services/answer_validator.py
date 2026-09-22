@@ -822,8 +822,9 @@ def _detect_hallucinated_specs(
     build: Any,
     *,
     target_product_ids: list[str] | None = None,
-) -> list[ValidationFinding]:
-    """T4.3 / BR-09 — flag every spec in ``answer`` not in the target
+    scrub: bool = False,
+) -> tuple[list[ValidationFinding], str]:
+    """T4.3-fix / BR-09 — flag every spec in ``answer`` not in the target
     product's R-set.
 
     Design rules (plan T4.3 §3 + §5):
@@ -836,19 +837,35 @@ def _detect_hallucinated_specs(
          "đẳng cấp") are NOT spec tokens — the regex above does not
          match them, so they are never flagged. This is the
          style-vs-spec distinction TRANG_THAI.md §4 calls out.
+
+    T4.3-fix behaviour
+    ------------------
+    When ``scrub=True`` every detected hallucination is treated as a
+    TEXT intervention (``replaced_with="[chưa có trong hệ thống]"``
+    on the finding) and the offending raw token is physically
+    rewritten in the returned ``scrubbed_answer``. This is what makes
+    BR-09 blocking instead of warning-only — the article must NOT be
+    delivered to Sales with fabricated numbers (A14 Bionic on iPhone
+    18 Pro, 128GB on a 256GB variant, ...). The caller escalates
+    outcome to ``CORRECTED`` based on the populated ``replaced_with``.
+
+    Returns
+    -------
+    ``(findings, scrubbed_answer)``. ``scrubbed_answer`` equals
+    ``answer`` when ``scrub=False`` or when no findings were emitted.
     """
     if not answer or not answer.strip():
-        return []
+        return [], answer or ""
     tokens = _extract_spec_tokens(answer)
     if not tokens:
-        return []
+        return [], answer
 
     per_product = _candidate_specs_for_products(build, target_product_ids)
     if not per_product:
         # No product segments at all → no grounding, can't tell what
         # is fabricated. Skip silently — caller (assistant path) will
         # have already triggered NO_DATA.
-        return []
+        return [], answer
 
     # Pre-compute allowed norms per target product AND for the
     # complementary set (other products in the same R-set). The
@@ -886,6 +903,7 @@ def _detect_hallucinated_specs(
 
     findings: list[ValidationFinding] = []
     flagged: set[str] = set()
+    flagged_raws: list[str] = []  # raw tokens (case-preserved) for scrubbing
     for tok in tokens:
         norm = tok["norm"]
         if norm in allowed_norms:
@@ -904,18 +922,71 @@ def _detect_hallucinated_specs(
         if norm in flagged:
             continue
         flagged.add(norm)
+        flagged_raws.append(tok["raw"])
         findings.append(ValidationFinding(
             rule=RULE_HALLUCINATED_SPEC,
             field=tok["unit"] if tok["unit"] != "named_tech" else "named_tech",
             original_value=tok["raw"],
-            replaced_with=None,
+            # T4.3-fix: text intervention. ``replaced_with`` non-null
+            # tells ``validate_answer`` to escalate ``outcome`` to
+            # CORRECTED and to bubble the intervention into the
+            # response ``warnings[]`` so Sales sees what was rewritten.
+            replaced_with=(
+                "[chưa có trong hệ thống]" if scrub else None
+            ),
             reason=(
                 f"thông số «{tok['raw']}» không có trong thông số kỹ thuật "
                 f"của sản phẩm đích (BR-09)"
             ),
             snippet=None,
         ))
-    return findings
+
+    # ---- Scrub: physically rewrite offending tokens in the answer ----
+    #
+    # We deliberately only scrub RAW tokens that appear in a SPEC
+    # CONTEXT (chip/RAM/storage/screen/...) — never when they are
+    # part of a product name the LLM mentioned verbatim. Example:
+    #   "iPhone 18 Pro 256GB — flagship. Chip A14 Bionic, 128GB."
+    #                                       ^^^^^^^^ scrubbed
+    #                  ^^^ NOT scrubbed — it's a product SKU
+    # We detect a "spec context" by looking for a small set of
+    # Vietnamese/English spec lead-words within 30 chars BEFORE the
+    # raw token. ``chip_name`` tokens are ALWAYS scrubbed (the regex
+    # only matches ``chip <NAME>`` already).
+    scrubbed = answer
+    if scrub and flagged_raws:
+        _SPEC_LEAD_RE = re.compile(
+            r"(?i)(chip|vi\s*xử\s*lý|vxl|cpu|gpu|soc|bộ\s*nhớ|ram|"
+            r"sạc|dung\s*lượng|màn\s*hình|man\s*hinh|pin|trọng\s*lượng|"
+            r"kích\s*thước|cổng|công\s*suất|tần\s*số|wifi|wi-fi|"
+            r"bluetooth|usb|5g|4g|nfc|"
+            r"storage|memory|weight|charging|screen|port|display)\b"
+        )
+        unique_raws = sorted(set(flagged_raws), key=lambda s: -len(s))
+        for raw in unique_raws:
+            if not raw:
+                continue
+            pattern = re.compile(re.escape(raw), re.IGNORECASE)
+            # Walk all matches and only replace when the preceding
+            # window contains a spec lead-word OR the raw itself is a
+            # chip_name token (regex already constrains its position).
+            new_parts: list[str] = []
+            last = 0
+            replaced_any = False
+            for m in pattern.finditer(scrubbed):
+                window_start = max(0, m.start() - 30)
+                window = scrubbed[window_start:m.start()]
+                is_chip_name = raw.lower().startswith("chip ")
+                if is_chip_name or _SPEC_LEAD_RE.search(window):
+                    new_parts.append(scrubbed[last:m.start()])
+                    new_parts.append("[chưa có trong hệ thống]")
+                    last = m.end()
+                    replaced_any = True
+            if replaced_any:
+                new_parts.append(scrubbed[last:])
+                scrubbed = "".join(new_parts)
+
+    return findings, scrubbed
 
 
 # ---------------------------------------------------------------------------
@@ -1029,13 +1100,25 @@ def validate_answer(
     f_vnd: list[int] = []
     f_pct: list[float] = []
 
-    # Rule 1 — numeric consistency
+    # Rule 1 — numeric consistency (BR-07)
     corrected, f_numeric = _normalize_answer_numeric_consistency(answer, f_block_text)
     findings.extend(f_numeric)
     f_vnd, f_pct = _collect_f_numbers(f_block_text)
 
-    # Rule 2 — hallucinated products
+    # Rule 2 — hallucinated products (warning-only — never re-writes
+    # the answer text per the T3.3 contract)
     findings.extend(_detect_hallucinated_products(corrected, build))
+
+    # T4.3-fix: Rule 4 — hallucinated specs (BR-09). This is a TEXT
+    # intervention: every fabricated spec is physically replaced
+    # with ``[chưa có trong hệ thống]`` so the article can never
+    # reach Sales with fabricated numbers. The marketing path
+    # passes the target product; the assistant path passes None
+    # (no per-product narrowing, see ``_candidate_specs_for_products``).
+    spec_findings, corrected = _detect_hallucinated_specs(
+        corrected, build, scrub=True,
+    )
+    findings.extend(spec_findings)
 
     # Rule 3 — empty citations
     no_cite = _detect_no_citation_warning(
@@ -1073,7 +1156,12 @@ def validate_answer(
     warnings: list[str] = []
     for f in findings:
         if f.replaced_with is not None:
-            warnings.append(f.reason)
+            # T4.3-fix — BR-09 finding bubbles up as an intervention
+            # warning so Sales sees the SPECIFIC spec that was
+            # rewritten, not just a generic "BR-09" badge.
+            warnings.append(
+                f"{f.reason} -> {f.replaced_with}"
+            )
         elif f.rule == RULE_HALLUCINATED_PRODUCT:
             warnings.append("hallucinated product name detected")
         elif f.rule == RULE_NO_CITATIONS:
