@@ -27,12 +27,15 @@ specs before returning — T4.3 surfaces the warnings under
 """
 from __future__ import annotations
 
+import logging
 import time
 from typing import Any
 
 from services.llm_gateway import LLMRequest, llm_gateway
 from services.answer_validator import validate_answer
 from repositories.generated_contents import generated_contents_repo
+
+logger = logging.getLogger("uvicorn.error")
 
 # ---------------------------------------------------------------------------
 # Prompt templates — one per content_type
@@ -310,6 +313,13 @@ async def generate_content(
 
     # ---- 4. Call LLM --------------------------------------------------
     num_predict = _NUM_PREDICT_BY_TYPE.get(content_type, 1200)
+    # Bug-fix: outcome must reflect LLM availability, not just validator
+    # outcome. Previously a failed LLM call (ok=False) fell through with
+    # outcome="OK" and content="" — exactly the silent-OK-with-empty-content
+    # bug surfaced by the T4.3 close-out. Default is FALLBACK; only the
+    # successful path can promote to OK/CORRECTED.
+    outcome = "FALLBACK"
+    validation_warnings: list[str] = []
     llm_result = await llm_gateway.ask(LLMRequest(
         prompt=prompt,
         model=None,
@@ -319,11 +329,23 @@ async def generate_content(
 
     latency_ms = int((time.perf_counter() - t_start) * 1000)
 
+    # Trace breadcrumb: what came back from the LLM gateway?
+    logger.warning(
+        "[T4.3 TRACE] llm_result.ok=%s answer_len=%s "
+        "prompt_tokens=%s completion_tokens=%s "
+        "error_class=%s model=%s latency_ms=%d",
+        llm_result.ok,
+        len(llm_result.answer or ""),
+        llm_result.prompt_tokens,
+        llm_result.completion_tokens,
+        llm_result.error_class,
+        llm_result.model_used,
+        latency_ms,
+    )
+
     # ---- 5. Post-Validator (BR-07 + BR-09) ----------------------------
-    validation_warnings: list[str] = []
     spec_warnings: list[str] = []
     corrected_answer = llm_result.answer or ""
-    outcome = "OK"
 
     if llm_result.ok:
         from services.context_assembly.orchestrator import ContextBuild
@@ -350,14 +372,25 @@ async def generate_content(
         if val.corrected_answer:
             corrected_answer = val.corrected_answer
         validation_warnings = list(val.warnings)
-        # T4.3-fix — propagate validator escalation. Previously only
-        # FALLBACK was honoured and CORRECTED was silently dropped,
-        # which is exactly how a bài viết with fabricated specs could
-        # reach Sales with outcome="OK".
+        # Bug-fix: outcome must reflect validator state, not silently
+        # default to OK. Validator's three states:
+        #   PASSTHROUGH -> OK    (no intervention needed)
+        #   CORRECTED   -> CORRECTED  (numeric/spec scrub applied)
+        #   FALLBACK    -> FALLBACK   (rule engine replaces LLM output)
+        # The default ("FALLBACK") set above is the safe ratchet: only
+        # an explicit PASSTHROUGH can promote to OK.
         if val.outcome == "FALLBACK":
             outcome = "FALLBACK"
         elif val.outcome == "CORRECTED":
             outcome = "CORRECTED"
+        elif val.outcome == "PASSTHROUGH":
+            outcome = "OK"
+        else:
+            # Unknown validator outcome — stay at FALLBACK.
+            logger.warning(
+                "[T4.3 TRACE] Unknown validator outcome=%r; staying FALLBACK.",
+                val.outcome,
+            )
 
         # T4.3 — BR-09 spec hallucination check. The validator's
         # scrub=True pass already rewrote the offending tokens in
@@ -371,6 +404,31 @@ async def generate_content(
                 selected_product_ids=selected_product_ids,
                 original_answer=llm_result.answer or "",
             )
+    else:
+        # LLM call did NOT succeed (timeout/connect/http/empty). Surface
+        # the gateway's error_class in ``warnings`` so the FE and the
+        # operator can see WHY the content is empty.
+        validation_warnings = [f"llm_unavailable:{llm_result.error_class or 'unknown'}"]
+        logger.warning(
+            "[T4.3 TRACE] LLM unavailable — forcing outcome=FALLBACK. "
+            "error_class=%s",
+            llm_result.error_class,
+        )
+
+    # Bug-fix invariant: content_generated rỗng không bao giờ được đi
+    # kèm outcome=OK. Nếu validator không can thiệp được (LLM đã trả
+    # rỗng mà vẫn ok=True — Ollama bug, hoặc response bị scrub hết),
+    # ép outcome=FALLBACK tại đây, đây là lưới an toàn cuối cùng.
+    final_generated = llm_result.answer or ""
+    if not final_generated.strip() and outcome == "OK":
+        outcome = "FALLBACK"
+        validation_warnings = list(validation_warnings) + [
+            "invariant_violation:outcome_ok_with_empty_content",
+        ]
+        logger.warning(
+            "[T4.3 INVARIANT] outcome was OK with empty content_generated; "
+            "forced FALLBACK.",
+        )
 
     # ---- 6. Persist ---------------------------------------------------
     doc = {
@@ -382,8 +440,8 @@ async def generate_content(
         "source_product_ids": selected_product_ids or [],
         "target_product_id": target_product_id,
         "channel": channel,
-        "content_generated": llm_result.answer or "",
-        "content_final": corrected_answer if llm_result.ok else "",
+        "content_generated": final_generated,
+        "content_final": corrected_answer if (llm_result.ok and final_generated) else "",
         "context_build_id": str(build.id or ""),
         "model_used": llm_result.model_used,
         "prompt_tokens": llm_result.prompt_tokens,

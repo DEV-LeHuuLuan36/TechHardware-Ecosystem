@@ -198,7 +198,13 @@ class TestGenerateContentOrchestrator:
 
     @pytest.mark.asyncio
     async def test_llm_unavailable_returns_fallback(self) -> None:
-        """When LLM is down, capture the failure mode."""
+        """When LLM is down, outcome MUST be FALLBACK, not OK.
+
+        Bug-fix invariant (T4.3 close-out): previously this test
+        asserted outcome=="OK" because the service silently defaulted
+        to OK when the LLM gateway returned ok=False. That made
+        silent-OK-with-empty-content possible in production.
+        """
         from services import content_consult
 
         mock_build = type("B", (), {
@@ -223,21 +229,127 @@ class TestGenerateContentOrchestrator:
                         content_type="customer_reply",
                         source_query="Khách hỏi iPhone 18 giá bao nhiêu.",
                     )
-        assert result["outcome"] == "OK"
+        # INVARIANT: content rỗng → outcome MUST NOT be OK
+        assert result["outcome"] == "FALLBACK", (
+            f"BUG: empty content with outcome={result['outcome']!r}; "
+            f"warnings={result['warnings']}"
+        )
         assert result["content_generated"] == ""
+        # error_class MUST be surfaced so the operator can see WHY
+        assert any("llm_unavailable" in w for w in result["warnings"]), (
+            f"error_class not surfaced in warnings: {result['warnings']}"
+        )
+
+    @pytest.mark.asyncio
+    async def test_llm_unavailable_connect_error(self) -> None:
+        """Connect errors must also surface, not be silently OK."""
+        from services import content_consult
+
+        mock_build = type("B", (), {
+            "mode": "FULL_CONTEXT",
+            "id": "b1",
+            "snapshot_version": 2,
+            "C": "[SỰ KIỆN ĐÃ XÁC MINH] iPhone 18 giá 30 triệu.",
+        })()
+        with patch.object(content_consult, "_load_or_build_context", AsyncMock(return_value=mock_build)):
+            with patch.object(
+                content_consult.llm_gateway,
+                "ask",
+                AsyncMock(return_value=_llm_fail("connect")),
+            ):
+                with patch.object(
+                    content_consult.generated_contents_repo,
+                    "create",
+                    _fake_create,
+                ):
+                    result = await content_consult.generate_content(
+                        user=self._user(),
+                        content_type="customer_reply",
+                        source_query="Khách hỏi iPhone 18 giá bao nhiêu.",
+                    )
+        assert result["outcome"] == "FALLBACK"
+        assert any("llm_unavailable:connect" in w for w in result["warnings"])
+
+    @pytest.mark.asyncio
+    async def test_llm_returns_empty_with_ok_true_is_forced_fallback(self) -> None:
+        """Defensive: if the gateway ever sets ok=True but answer='',
+        the invariant guard at the persist layer MUST downgrade to
+        FALLBACK. Simulates an Ollama-side anomaly.
+
+        We use a build whose C has no F-block, so the validator has
+        no numbers to scrub — meaning the validator's PASSTHROUGH /
+        CORRECTED / FALLBACK branches all leave outcome at the
+        default ("OK"), and only the invariant guard at the persist
+        step can catch the empty-content case.
+        """
+        from services import content_consult
+        from services.llm_gateway import LLMResult
+
+        mock_build = type("B", (), {
+            "mode": "FULL_CONTEXT",
+            "id": "b1",
+            "snapshot_version": 2,
+            # No F-block pattern → validator's f_block_text is "" →
+            # FALLBACK guard never fires.
+            "C": "RANG BUOC KHONG CO F-BLOCK DE SCRUB.",
+        })()
+        anomalous = LLMResult(
+            ok=True, answer="",
+            prompt_tokens=100, completion_tokens=0,
+            total_tokens=100, ttft_ms=10,
+            total_latency_ms=100, truncated=False,
+            model_used="llama3.1:8b", error_class=None,
+        )
+        with patch.object(content_consult, "_load_or_build_context", AsyncMock(return_value=mock_build)):
+            with patch.object(
+                content_consult.llm_gateway,
+                "ask",
+                AsyncMock(return_value=anomalous),
+            ):
+                with patch.object(
+                    content_consult.generated_contents_repo,
+                    "create",
+                    _fake_create,
+                ):
+                    result = await content_consult.generate_content(
+                        user=self._user(),
+                        content_type="customer_reply",
+                        source_query="Khách hỏi iPhone 18 giá bao nhiêu.",
+                    )
+        assert result["outcome"] == "FALLBACK", (
+            f"BUG: empty content but outcome={result['outcome']!r}"
+        )
+        assert any("invariant_violation" in w for w in result["warnings"]), (
+            f"invariant guard did not fire; warnings={result['warnings']}"
+        )
 
     @pytest.mark.asyncio
     async def test_full_path_saves_both_versions(self) -> None:
-        """When LLM succeeds, content_generated == llm output, content_final == generated."""
+        """When LLM succeeds and validator does NOT intervene,
+        content_generated == llm output, content_final == generated,
+        outcome == OK.
+
+        The mock_build.C carries an F-block that does NOT contain
+        any number that the LLM can hallucinate a 0 for, so the
+        validator's FALLBACK guard does not fire.
+        """
         from services import content_consult
 
         mock_build = type("B", (), {
             "mode": "FULL_CONTEXT",
             "id": "b2",
             "snapshot_version": 3,
-            "C": "[SỰ KIỆN ĐÃ XÁC MINH]\nF1. iPhone 18 giá 30,000,000 VND.",
+            # F-block format matches ``re.search(r"\[SỰ KIỆN ĐÃ XÁC MINH\s*[-–—]\s*nguồn:([^\]]+)\]"``
+            # plus a follow-up section that the regex parser strips cleanly.
+            "C": (
+                "[SỰ KIỆN ĐÃ XÁC MINH — nguồn:test]\n"
+                "F1. iPhone 18 giá 30 triệu VND.\n"
+                "---\n"
+                "[RÀNG BUỘC]\n"
+                "khong co rang buoc dac biet."
+            ),
         })()
-        llm_output = "Kính gửi Quý khách, iPhone 18 giá 30 triệu."
+        llm_output = "Kính gửi Quý khách, iPhone 18 giá 30 triệu VND."
         with patch.object(content_consult, "_load_or_build_context", AsyncMock(return_value=mock_build)):
             with patch.object(
                 content_consult.llm_gateway,
@@ -257,7 +369,9 @@ class TestGenerateContentOrchestrator:
         assert result["content_generated"] == llm_output
         # In the full path, content_final is set to corrected_answer (== generated when no validator intervention)
         assert result["content"] == llm_output
-        assert result["outcome"] == "OK"
+        assert result["outcome"] == "OK", (
+            f"Expected OK; got {result['outcome']!r} with warnings={result['warnings']}"
+        )
         assert result["model_used"] == "llama3.1:8b"
 
 
