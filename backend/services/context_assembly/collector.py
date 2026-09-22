@@ -73,6 +73,13 @@ class ProductRecord:
     # blob (see ``_render_product_record``) so the validator's
     # textual-R fallback (``_parse_specs_from_r_text``) finds them too.
     specs: List[Dict[str, Any]] = field(default_factory=list)
+    # T4.3-regression — variants[] holds storage / color / region
+    # because the T2.1b data model keeps them there rather than on
+    # ``specs[]``. The collector surfaces them in the R-block
+    # ``specs{...}`` blob AND on this attribute so the validator's
+    # both the textual fallback and the structured-attribute path
+    # can ground them.
+    variants: List[Dict[str, Any]] = field(default_factory=list)
     body: str = ""
     token_count: int = 0
 
@@ -129,11 +136,44 @@ def _render_product_record(product: Dict[str, Any]) -> ProductRecord:
     size, charging wattage, port, weight, etc. Without this, the
     LLM can invent specs without the validator being able to spot
     the fabrication.
+
+    T4.3-regression — ``variants[].storage`` lives on ``variants[]``,
+    not ``specs[]``. We surface every distinct storage value into the
+    ``specs{...}`` blob so the validator can ground them. The full
+    ``variants`` list is also attached to the record so the structured
+    path in the validator can reach it.
     """
     warranty = product.get("warranty") or {}
-    specs = _render_specs_blob(product.get("specs") or [])
-    # The textual blob is the contract ``services.answer_validator``
-    # parses — keep the ``specs{...}`` format AND a stable ordering.
+    specs_list: List[Dict[str, Any]] = product.get("specs") or []
+    variants_list: List[Dict[str, Any]] = product.get("variants") or []
+
+    # Render the specs blob: base specs + variant storages.
+    # Variant storages are emitted as ``storage='256GB'`` entries so
+    # the R-text parser can resolve them to (value=256, unit=GB).
+    blob_parts: list[str] = []
+    for sp in specs_list:
+        if not isinstance(sp, dict):
+            continue
+        key = sp.get("key")
+        value = sp.get("value")
+        if key is None or value is None or value == "":
+            continue
+        unit = sp.get("unit")
+        if unit:
+            blob_parts.append(f"{key}='{value} {unit}'")
+        else:
+            blob_parts.append(f"{key}='{value}'")
+    # Surface each distinct variant storage into the blob.
+    seen_storage: set[str] = set()
+    for var in variants_list:
+        if not isinstance(var, dict):
+            continue
+        stor = str(var.get("storage") or "").strip()
+        if stor and stor not in seen_storage:
+            seen_storage.add(stor)
+            blob_parts.append(f"storage='{stor}'")
+    specs_blob = "specs{" + ", ".join(blob_parts) + "}" if blob_parts else ""
+
     body = (
         f"- {product.get('name','?')} (sku={product.get('sku','?')}, "
         f"brand={product.get('brand','?')}, "
@@ -142,7 +182,7 @@ def _render_product_record(product: Dict[str, Any]) -> ProductRecord:
         f"price={_first_variant_price(product)}, "
         f"warranty_chinh_hang={_warranty_months(warranty,'chinh_hang_months')}m, "
         f"warranty_nhap_khau={_warranty_months(warranty,'nhap_khau_months')}m"
-        f"{', ' + specs if specs else ''})"
+        f"{', ' + specs_blob if specs_blob else ''})"
     )
     return ProductRecord(
         product_id=str(product.get("id") or product.get("_id") or ""),
@@ -154,7 +194,8 @@ def _render_product_record(product: Dict[str, Any]) -> ProductRecord:
         warranty_official_months=_warranty_months(warranty, "chinh_hang_months"),
         warranty_import_months=_warranty_months(warranty, "nhap_khau_months"),
         model_family=product.get("model_family"),
-        specs=list(product.get("specs") or []),
+        specs=list(specs_list),
+        variants=list(variants_list),
         body=body,
         token_count=0,  # filled later by budgeter
     )

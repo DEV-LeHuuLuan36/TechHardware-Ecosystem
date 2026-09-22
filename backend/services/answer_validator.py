@@ -740,6 +740,44 @@ def _candidate_specs_for_products(
                 # Tolerate string-encoded entries; treat as a loose key
                 bag.add(_norm_loose(sp))
                 raw.append({"key": sp, "value": "", "unit": "", "norm": _norm_loose(sp)})
+        # T4.3-regression — variants[] is where the T2.1b data model
+        # keeps storage / color / region. The structured ``specs``
+        # attribute does NOT carry them, so the validator would flag
+        # legitimate variant storages as fabricated. Surface each
+        # variant attribute into the allowed-norms / raw-list so both
+        # detection and replacement see them.
+        variants = getattr(seg, "variants", None) or []
+        for var in variants:
+            if not isinstance(var, dict):
+                continue
+            for vk in ("storage", "color", "region"):
+                vv = var.get(vk)
+                if vv is None or vv == "":
+                    continue
+                key = vk
+                # Storage carries an implicit unit suffix ("256GB") so
+                # we split number + unit before normalising.
+                unit = ""
+                value = str(vv)
+                unit_match = _R_VALUE_UNIT_RE.match(value.strip())
+                if unit_match:
+                    value = unit_match.group("num")
+                    unit = unit_match.group("unit")
+                norm = (
+                    _normalize_spec_value(value, unit)
+                    if unit
+                    else _norm_loose(value)
+                )
+                if norm:
+                    bag.add(norm)
+                if key:
+                    bag.add(_norm_loose(key))
+                raw.append({
+                    "key": key,
+                    "value": value,
+                    "unit": unit,
+                    "norm": norm,
+                })
         per_product[sid] = bag
         per_product_raw[sid] = raw
 
@@ -899,26 +937,37 @@ def _pick_replacement_for_finding(
 
     # Numeric + unit: pick all distinct values for the matching key.
     # The raw token is e.g. ``"128GB"``; the unit is ``"GB"``; the key
-    # is likely ``"storage"`` or ``"dung_luong"`` etc.
+    # is likely ``"storage"`` or ``"dung_luong"`` etc. We preserve the
+    # unit on every joined value so ``256GB`` and ``512GB`` appear as
+    # ``256GB / 512GB`` in the rewrite, not the bare ``256 / 512``.
     unit_lower = unit.lower()
     matches: list[str] = []
     seen: set[str] = set()
     for c in candidates:
-        c_unit = (c.get("unit", "") or "").lower()
-        if c_unit == unit_lower:
+        c_unit = (c.get("unit", "") or "")
+        c_unit_lower = c_unit.lower()
+        if c_unit_lower == unit_lower:
             v = (c.get("value", "") or "").strip()
-            if v and v not in seen:
-                matches.append(v)
-                seen.add(v)
+            if not v:
+                continue
+            rendered = f"{v}{c_unit}" if c_unit else v
+            if rendered not in seen:
+                matches.append(rendered)
+                seen.add(rendered)
     if not matches:
         # Looser fallback — match on key containing the unit.
         for c in candidates:
             k = _norm_loose(c.get("key", ""))
             if unit_lower in k or k.endswith(unit_lower):
                 v = (c.get("value", "") or "").strip()
-                if v and v not in seen:
-                    matches.append(v)
-                    seen.add(v)
+                if not v:
+                    continue
+                # When the key matches by name we don't have an explicit
+                # unit on this candidate — fall back to the LLM's unit.
+                rendered = f"{v}{unit}"
+                if rendered not in seen:
+                    matches.append(rendered)
+                    seen.add(rendered)
     if matches:
         return " / ".join(matches)
     return "[chưa có trong hệ thống]"
@@ -943,18 +992,39 @@ _R_PAIR_RE = re.compile(
     r"(?:'([^']*)'|\"([^\"]*)\"|([A-Za-z0-9_./\-]+))",
 )
 
+#: Recognised storage / RAM unit suffixes embedded in a bare value
+#: like ``"256GB"`` or ``"12GB"``. We split the value into number +
+#: unit so the validator can match it against spec tokens emitted by
+#: :data:`_SPEC_NUMERIC_RE` (which already carries the unit).
+_R_VALUE_UNIT_RE = re.compile(
+    r"^(?P<num>\d+(?:[.,]\d+)?)\s*(?P<unit>"
+    + _SPEC_UNIT_ALTS +  # type: ignore[name-defined]
+    r")\s*$",
+    re.IGNORECASE,
+)
+
 
 def _parse_specs_from_r_text(text: str) -> list[dict[str, str]]:
-    """Best-effort parser for ``specs {key=value, ...}`` snippets in R-block."""
+    """Best-effort parser for ``specs {key=value, ...}`` snippets in R-block.
+
+    A value like ``256GB`` is split into ``value="256"``, ``unit="GB"``
+    so it can be matched against :data:`_SPEC_NUMERIC_RE` tokens whose
+    value carries the unit separately.
+    """
     out: list[dict[str, str]] = []
     for m in _R_BLOCK_RE.finditer(text):
         body = m.group(1)
         for p in _R_PAIR_RE.finditer(body):
             value = next((g for g in p.groups()[1:] if g is not None), "")
+            unit = ""
+            unit_match = _R_VALUE_UNIT_RE.match(value.strip())
+            if unit_match:
+                value = unit_match.group("num")
+                unit = unit_match.group("unit")
             out.append({
                 "key": p.group("key"),
                 "value": value,
-                "unit": "",
+                "unit": unit,
             })
     return out
 

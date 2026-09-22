@@ -56,6 +56,11 @@ class SegmentMeta:
     #: only R-block fallback (``_parse_specs_from_r_text``) is kept
     #: as a safety net.
     specs: List[dict] | None = None
+    #: T4.3-regression — variants[] lives here so the validator can
+    #: ground storage / color / region attributes that the data model
+    #: stores on ``variants[]`` rather than ``specs[]``. ``None`` for
+    #: non-product segments.
+    variants: List[dict] | None = None
 
 
 #: Hard guard string repeated at the END of the prompt — closest to
@@ -124,6 +129,7 @@ def _render_R(records: List[ProductRecord]) -> tuple[str, List[SegmentMeta]]:
             title=rec.name,
             text=rec.body,
             specs=list(rec.specs or []),
+            variants=list(rec.variants or []),
         ))
     return "\n".join(parts), metas
 

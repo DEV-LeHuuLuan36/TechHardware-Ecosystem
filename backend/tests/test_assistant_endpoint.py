@@ -261,17 +261,12 @@ async def test_assistant_ask_ok_when_llm_responds(monkeypatch, snapshot_ready):
 
     assert res.status_code == 200, res.text
     body = res.json()
-    # T4.3-fix — when the BR-09 validator kicks in (which is exactly
-    # what T4.3 introduced), the response legitimately escalates to
-    # CORRECTED. The contract enum now includes that value. The test
-    # just asserts the answer survived and the contract enum was honoured.
-    assert body["outcome"] in ("OK", "CORRECTED"), body
-    if body["outcome"] == "CORRECTED":
-        # Every CORRECTED response must carry corrected_fields[]
-        # explaining what was rewritten. Sales sees this in the FE.
-        assert body.get("corrected_fields"), (
-            f"CORRECTED outcome must list corrected_fields: {body}"
-        )
+    # The Post-Validator (T3.3 / T4.3) MUST keep the response at
+    # ``outcome == "OK"`` for an answer whose only technical specs
+    # (256GB, iPhone 18 Pro) are present in the R-block. Anything else
+    # is a regression — the validator must NOT mark DB-grounded specs
+    # as fabricated. ``CORRECTED`` here is a bug, not a feature.
+    assert body["outcome"] == "OK", body
     assert body["answer"].startswith("Bên em muốn lấy 30 chiếc iPhone")
     assert body["mode"] in ("FULL_CONTEXT", "DOS_RAG")
     assert body["prompt_tokens"] == 2048

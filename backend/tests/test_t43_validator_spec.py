@@ -38,6 +38,30 @@ def _seg(source_id: str, title: str, body: str = "") -> SimpleNamespace:
     )
 
 
+def _seg_with_variants(
+    source_id: str,
+    title: str,
+    *,
+    body: str = "",
+    variants: list[dict] | None = None,
+) -> SimpleNamespace:
+    """Build a product segment that also carries the product's ``variants[]``.
+
+    The T2.1b collector stores storage / color / region on
+    ``variants[]`` rather than on ``specs[]``. After the T4.3 fix
+    these values are surfaced into the R-block; tests must reflect
+    that real shape or the regression cannot be locked in.
+    """
+    return SimpleNamespace(
+        source_type="product",
+        source_id=source_id,
+        title=title,
+        text=body,
+        specs=None,
+        variants=variants or [],
+    )
+
+
 def _build_with_r(r_text: str, products: list[tuple[str, str]] | None = None) -> SimpleNamespace:
     """Wrap a pre-rendered R-block into a fake ContextBuild."""
     if products is None:
@@ -453,3 +477,157 @@ def test_validate_answer_escalates_to_corrected_when_spec_is_fabricated():
     assert any("128GB" in w for w in out.warnings), (
         f"Warnings missing 128GB explanation: {out.warnings}"
     )
+
+
+# ---------------------------------------------------------------------------
+# T4.3-regression — storage on variants[] (the real DB shape)
+# ---------------------------------------------------------------------------
+#
+# Bug caught on 2026-09-22: iPhone 18 Pro's storage (256GB / 512GB)
+# lives on ``variants[].storage``, not on ``specs[]``. The T3.1
+# collector emitted ``specs{...}`` from ``specs[]`` only, so the
+# validator flagged "256GB" as fabricated even though the LLM was
+# right. These tests lock the fix:
+#
+#   * Collector must surface ``variants[].storage`` into R-block
+#     ``specs{...}`` blob AND carry them as a structured attribute.
+#   * Validator's allowed norms include ``variants[].storage`` /
+#     ``color`` / ``region`` for the target product.
+#   * When ``256GB`` / ``512GB`` appears in the article it must NOT
+#     be flagged.
+#   * When ``128GB`` appears it IS flagged and rewritten as
+#     ``256GB / 512GB``.
+
+IPHONE_PRO_REAL_R = (
+    "- iPhone 18 Pro 256GB (sku=IP18P-256, brand=Apple, "
+    "category=phone, family=iPhone 18 Pro, "
+    "specs{screen='6.3 inch', chip='A19 Pro', "
+    "max_charging_wattage=45, port='USB-C', weight=199, "
+    "storage='256GB', storage='512GB'}, "
+    "warranty_chinh_hang=12m, warranty_nhap_khau=12m)"
+)
+
+
+def _real_iphone_build() -> SimpleNamespace:
+    """Build a segment list that mirrors the real DB document shape.
+
+    ``specs[]`` holds screen / chip / wattage / port / weight (the
+    fixed attributes). ``variants[]`` holds storage / color / region
+    (the variable attributes). The R-text mirrors what the T4.3-fix
+    collector will emit once ``_render_product_record`` learns to
+    pull variants into the ``specs{...}`` blob.
+    """
+    seg = _seg_with_variants(
+        "ip18p",
+        "iPhone 18 Pro 256GB",
+        body=IPHONE_PRO_REAL_R,
+        variants=[
+            {"storage": "256GB", "color": "Xám",   "region": "VN",
+             "price": 30000000, "stock_qty": 45},
+            {"storage": "256GB", "color": "Đen",   "region": "VN",
+             "price": 30000000, "stock_qty": 32},
+            {"storage": "512GB", "color": "Bạc",   "region": "VN",
+             "price": 35000000, "stock_qty": 18},
+        ],
+    )
+    return SimpleNamespace(
+        segments=[seg],
+        C=(
+            "[CONTEXT BUILD]\n"
+            "=== BẢNG SẢN PHẨM (R) ===\n"
+            f"{IPHONE_PRO_REAL_R}\n"
+            "=== CÂU HỎI ===\n"
+            "test"
+        ),
+    )
+
+
+def test_real_iphone_storage_256gb_is_not_flagged():
+    """Article that mentions a real variant storage must NOT be flagged.
+
+    The product's ``variants[].storage`` includes 256GB; the article
+    quotes 256GB. Validator must allow it.
+    """
+    build = _real_iphone_build()
+    article = "iPhone 18 Pro 256GB — flagship 2026, bộ nhớ 256GB."
+    findings, _ = _detect_hallucinated_specs(
+        article, build, target_product_ids=["ip18p"],
+    )
+    flagged = {f.original_value for f in findings}
+    assert "256GB" not in flagged, (
+        f"Real variant storage flagged as fabricated: {flagged}"
+    )
+
+
+def test_real_iphone_storage_512gb_is_not_flagged():
+    """Symmetric case: 512GB is the second real variant."""
+    build = _real_iphone_build()
+    article = "iPhone 18 Pro 512GB — bản cao cấp nhất, bộ nhớ 512GB."
+    findings, _ = _detect_hallucinated_specs(
+        article, build, target_product_ids=["ip18p"],
+    )
+    flagged = {f.original_value for f in findings}
+    assert "512GB" not in flagged, (
+        f"Real variant storage flagged as fabricated: {flagged}"
+    )
+
+
+def test_real_iphone_chip_is_not_flagged():
+    """Article that quotes the real chip must NOT be flagged.
+
+    Sanity check that ``specs[]``-stored attributes still resolve —
+    this is the regression that motivated the lead-word strip
+    discussion (which ended up unnecessary once the chip was
+    actually present in the R-block).
+    """
+    build = _real_iphone_build()
+    article = "iPhone 18 Pro 256GB — chip A19 Pro, sạc 45W."
+    findings, _ = _detect_hallucinated_specs(
+        article, build, target_product_ids=["ip18p"],
+    )
+    flagged = {f.original_value for f in findings}
+    assert not any("A19" in v for v in flagged), (
+        f"Real chip flagged as fabricated: {flagged}"
+    )
+
+
+def test_fabricated_iphone_storage_128gb_is_flagged_and_rewritten():
+    """Article that invents a non-existent storage IS flagged and scrubbed.
+
+    Validator must substitute the real values from
+    ``variants[].storage`` — not the generic sentinel.
+    """
+    build = _real_iphone_build()
+    article = (
+        "iPhone 18 Pro 256GB — flagship 2026.\n"
+        "Bộ nhớ 128GB thoải mái lưu trữ.\n"
+    )
+    findings, scrubbed = _detect_hallucinated_specs(
+        article, build, target_product_ids=["ip18p"], scrub=True,
+    )
+    flagged = {f.original_value for f in findings}
+    assert "128GB" in flagged, (
+        f"Fabricated storage not flagged: {flagged}"
+    )
+    # Both real variant storages must appear in the rewrite.
+    assert "256GB" in scrubbed and "512GB" in scrubbed, (
+        f"Real variant storages missing from rewrite: {scrubbed!r}"
+    )
+    assert "128GB" not in scrubbed, (
+        f"Fabricated value leaked to Sales: {scrubbed!r}"
+    )
+
+
+def test_fabricated_iphone_chip_is_flagged_and_rewritten():
+    """Article that invents a chip name IS flagged and rewritten."""
+    build = _real_iphone_build()
+    article = "iPhone 18 Pro 256GB — chip A14 Bionic."
+    findings, scrubbed = _detect_hallucinated_specs(
+        article, build, target_product_ids=["ip18p"], scrub=True,
+    )
+    flagged = {f.original_value for f in findings}
+    assert any("A14" in v for v in flagged), (
+        f"Fabricated chip not flagged: {flagged}"
+    )
+    assert "A14" not in scrubbed
+    assert "A19 Pro" in scrubbed
