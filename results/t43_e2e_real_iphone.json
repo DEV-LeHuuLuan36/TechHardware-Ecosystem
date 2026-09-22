@@ -1,0 +1,22 @@
+{
+  "status_code": 200,
+  "elapsed_s": 133.74,
+  "body": {
+    "id": "6ab2b974e03466cc0cdb95f6",
+    "content_type": "marketing_description",
+    "content": "**Mô tả sản phẩm iPhone 18 Pro 256GB**\n\niPhone 18 Pro 256GB là một trong những mẫu điện thoại cao cấp của Apple, được thiết kế với nhiều tính năng hiện đại và sang trọng. Sản phẩm này có màn hình 6,3 inch, được trang bị chip A19 Pro, giúp tăng tốc độ xử lý và tiết kiệm pin. Ngoài ra, iPhone 18 Pro 256GB còn hỗ trợ sạc nhanh 45W, giúp bạn có thể sạc đầy pin chỉ trong vòng 30 phút.\n\nVới dung lượng lưu trữ 256GB, bạn có thể lưu trữ nhiều tệp tin và ứng dụng mà không lo lắng về không gian lưu trữ. Sản phẩm này cũng được trang bị camera cao cấp, giúp bạn chụp ảnh và quay video với chất lượng cao.\n\niPhone 18 Pro 256GB được bảo hành 12 tháng chính hãng, giúp bạn yên tâm sử dụng sản phẩm mà không lo lắng về vấn đề bảo hành. Sản phẩm này phù hợp với những người yêu thích công nghệ và muốn có một chiếc điện thoại cao cấp với nhiều tính năng hiện đại.\n\n**Thông số kỹ thuật:**\n\n* Màn hình: 6,3 inch\n* Chip: A19 Pro\n* Sạc nhanh: 45W\n* Dung lượng lưu trữ: 256GB\n* Camera: Cao cấp\n* Bảo hành: 12 tháng chính hãng\n\n**Lưu ý:** Hiện chưa có thông tin về giá bán và tồn kho của sản phẩm này.",
+    "content_generated": "**Mô tả sản phẩm iPhone 18 Pro 256GB**\n\niPhone 18 Pro 256GB là một trong những mẫu điện thoại cao cấp của Apple, được thiết kế với nhiều tính năng hiện đại và sang trọng. Sản phẩm này có màn hình 6,3 inch, được trang bị chip A19 Pro, giúp tăng tốc độ xử lý và tiết kiệm pin. Ngoài ra, iPhone 18 Pro 256GB còn hỗ trợ sạc nhanh 45W, giúp bạn có thể sạc đầy pin chỉ trong vòng 30 phút.\n\nVới dung lượng lưu trữ 256GB, bạn có thể lưu trữ nhiều tệp tin và ứng dụng mà không lo lắng về không gian lưu trữ. Sản phẩm này cũng được trang bị camera cao cấp, giúp bạn chụp ảnh và quay video với chất lượng cao.\n\niPhone 18 Pro 256GB được bảo hành 12 tháng chính hãng, giúp bạn yên tâm sử dụng sản phẩm mà không lo lắng về vấn đề bảo hành. Sản phẩm này phù hợp với những người yêu thích công nghệ và muốn có một chiếc điện thoại cao cấp với nhiều tính năng hiện đại.\n\n**Thông số kỹ thuật:**\n\n* Màn hình: 6,3 inch\n* Chip: A19 Pro\n* Sạc nhanh: 45W\n* Dung lượng lưu trữ: 256GB\n* Camera: Cao cấp\n* Bảo hành: 12 tháng chính hãng\n\n**Lưu ý:** Hiện chưa có thông tin về giá bán và tồn kho của sản phẩm này.",
+    "source_query": "Viet mo ta san pham iPhone 18 Pro 256GB cho trang san pham.",
+    "context_build_id": "6ab2b8f0e03466cc0cdb95f5",
+    "model_used": "Ollama (llama3.1:8b)",
+    "prompt_tokens": 12548,
+    "completion_tokens": 311,
+    "latency_ms": 133731,
+    "warnings": [
+      "chua co can cu day du"
+    ],
+    "spec_warnings": [],
+    "snapshot_version": 2,
+    "outcome": "OK"
+  }
+}

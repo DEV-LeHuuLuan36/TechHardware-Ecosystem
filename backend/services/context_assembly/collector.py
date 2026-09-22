@@ -160,7 +160,20 @@ def _render_product_record(product: Dict[str, Any]) -> ProductRecord:
             continue
         unit = sp.get("unit")
         if unit:
-            blob_parts.append(f"{key}='{value} {unit}'")
+            # T4.3 — bug fix. If ``value`` already ends with the unit
+            # (e.g. value="6.3 inch", unit="inch"), naïve concatenation
+            # would render ``screen='6.3 inch inch'`` and the
+            # validator's normaliser would emit the malformed
+            # ``6.3inchinch`` token. Detect that case and skip the
+            # duplicate unit. Comparison is case-insensitive and
+            # whitespace-tolerant.
+            value_str = str(value)
+            unit_lower = str(unit).strip().lower()
+            value_lower = value_str.strip().lower()
+            if value_lower.endswith(unit_lower):
+                blob_parts.append(f"{key}='{value_str}'")
+            else:
+                blob_parts.append(f"{key}='{value_str} {unit}'")
         else:
             blob_parts.append(f"{key}='{value}'")
     # Surface each distinct variant storage into the blob.

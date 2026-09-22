@@ -721,6 +721,19 @@ def _candidate_specs_for_products(
                 key = str(sp.get("key") or "")
                 value = str(sp.get("value") or "")
                 unit = str(sp.get("unit") or "")
+                # T4.3 unit-double protection: if ``value`` already
+                # ends with the unit text (e.g. value="6.3 inch",
+                # unit="inch"), the collector strips the duplicate
+                # unit in the R-block but the structured attribute
+                # still carries the raw form. Pull the bare number
+                # out of ``value`` so the normaliser doesn't append
+                # the unit a second time.
+                if unit and value.strip():
+                    stripped = value.strip()
+                    unit_lc = unit.strip().lower()
+                    if stripped.lower().endswith(unit_lc):
+                        # value = "6.3 inch", unit = "inch" → value = "6.3"
+                        value = stripped[: -len(unit_lc)].strip()
                 norm = (
                     _normalize_spec_value(value, unit)
                     if unit
@@ -1097,12 +1110,35 @@ def _detect_hallucinated_specs(
     target_norms: set[str] = set()
     other_norms: set[str] = set()
     target_ids_set = {str(x) for x in target_product_ids} if target_product_ids else None
+    matched_segments = False  # at least one per_product key was a target
     for sid, norms in per_product.items():
         if target_ids_set is not None and str(sid) not in target_ids_set:
             other_norms.update(norms)
             continue
+        matched_segments = True
         target_norms.update(norms)
     allowed_norms = target_norms
+
+    # T4.3 defensive layer (bug 2026-09-22): if the caller passed a
+    # target_product_ids list but NO segment in the R-set matched
+    # ANY of those ids, every spec in the article would be flagged
+    # as fabricated — even the real ones — because ``target_norms``
+    # would be empty. We bail instead: the article is unverifiable,
+    # not fabricated.
+    #
+    # We deliberately do NOT bail when a target segment matched but
+    # happens to have an empty norm bag (the "Mystery Phone" case in
+    # ``test_scrub_falls_back_to_sentinel_when_no_match``): the
+    # caller did identify a real product, and any quoted spec
+    # remains a fabrication that should still be flagged.
+    if target_ids_set is not None and not matched_segments:
+        import logging
+        logging.getLogger(__name__).warning(
+            "BR-09 target_ids %s did not match any R-block segment; "
+            "skipping spec check rather than emitting false positives.",
+            sorted(target_ids_set),
+        )
+        return [], answer
 
     # Numeric values that appear ONLY in the target's R-set can be
     # matched leniently (e.g. "199g" against DB "199"). If the same

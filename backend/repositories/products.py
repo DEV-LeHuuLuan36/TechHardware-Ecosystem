@@ -109,5 +109,41 @@ class ProductRepository(BaseRepository):
         result = await self.collection.insert_one(product)
         return await self.collection.find_one({"_id": result.inserted_id})
 
+    async def resolve_id(self, key: str) -> Optional[str]:
+        """Return ``str(_id)`` for a product keyed by EITHER Mongo ``_id``
+        OR ``sku``.
+
+        The T4.3 BR-09 post-validator narrows by ``source_id`` (Mongo
+        ``_id``) of the product segment, but callers historically
+        passed the SKU (e.g. ``APPLE-IP18P``). To stop forcing every
+        caller to know which one segments carry, this resolver accepts
+        either shape and returns the canonical ``str(_id)``.
+
+        Returns ``None`` when no product matches — the HTTP layer
+        should map that to a 422 so the request never reaches the
+        LLM with a dangling target.
+
+        Order of lookup:
+            1. Try ``ObjectId(key)`` — covers the segment ``source_id``.
+            2. Fall back to ``{"sku": key}`` — covers the human key.
+        """
+        if not key:
+            return None
+        key = str(key)
+        # 1) Try as Mongo _id (most common for segments).
+        try:
+            from bson import ObjectId
+
+            doc = await self.collection.find_one({"_id": ObjectId(key)})
+        except Exception:
+            doc = None
+        if doc:
+            return str(doc.get("_id"))
+        # 2) Fall back to sku.
+        doc = await self.collection.find_one({"sku": key})
+        if doc:
+            return str(doc.get("_id"))
+        return None
+
 
 product_repo = ProductRepository()

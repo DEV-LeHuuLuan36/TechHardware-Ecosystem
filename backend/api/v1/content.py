@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from repositories.generated_contents import generated_contents_repo
+from repositories.products import product_repo
 from schemas import (
     ContentConsultRequest,
     ContentConsultResponse,
@@ -19,6 +20,27 @@ from services.content_consult import generate_content
 from core.security import get_current_user
 
 router = APIRouter(prefix="/content", tags=["content"])
+
+
+async def _resolve_product_id(key: str | None) -> str:
+    """Resolve a caller-supplied product key to Mongo ``str(_id)``.
+
+    Accepts either the Mongo ``_id`` (24-hex ObjectId) or the SKU
+    (e.g. ``APPLE-IP18P``). Returns the canonical ``str(_id)`` that
+    every segment carries — the format the BR-09 validator narrows on.
+
+    Raises 422 ``product_not_found`` if the key matches nothing. We do
+    NOT fall back to the rest of the R-set: the validator would treat
+    the empty ``target_norms`` as "every spec is fabricated" and emit
+    false-positive warnings on real specs (T4.3 bug, 2026-09-22).
+    """
+    resolved = await product_repo.resolve_id(key)
+    if not resolved:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="product_not_found",
+        )
+    return resolved
 
 
 @router.post(
@@ -66,13 +88,27 @@ async def create_consult(
                 detail="marketing_description_requires_target_product_id",
             )
 
+    # T4.3 SKU→_id normalisation at the HTTP edge. Accept either
+    # shape (Mongo _id OR sku) from the FE, normalise to ``str(_id)``
+    # so the service layer and validator see a single key space. A
+    # missing product is a 422 — never falls through to the validator
+    # with a dangling target.
+    resolved_target: str | None = None
+    if payload.target_product_id:
+        resolved_target = await _resolve_product_id(payload.target_product_id)
+    resolved_selected: list[str] | None = None
+    if payload.selected_product_ids:
+        resolved_selected = [
+            await _resolve_product_id(pid) for pid in payload.selected_product_ids
+        ]
+
     result = await generate_content(
         user=user,
         content_type=payload.content_type,
         source_query=payload.source_query,
         tone=payload.tone or "friendly",
-        selected_product_ids=payload.selected_product_ids,
-        target_product_id=payload.target_product_id,
+        selected_product_ids=resolved_selected,
+        target_product_id=resolved_target,
         channel=payload.channel,
         context_build_id=payload.context_build_id,
     )
