@@ -202,6 +202,18 @@ export const MarketingStudio: React.FC = () => {
         await loadDrafts();
         if (data.outcome === 'NO_DATA') {
           setToast('Hệ thống chưa có dữ liệu duyệt cho câu hỏi này (BR-08).');
+        } else if (data.outcome === 'CORRECTED') {
+          // T4.3-fix — BR-09 BLOCKING behaviour. The validator physically
+          // rewrote fabricated specs (A14 Bionic → A19 Pro, 128GB →
+          // 256GB / 512GB) and escalated outcome to CORRECTED. Sales
+          // must see the message changed, not just a count.
+          const sw = data.spec_warnings || [];
+          const n = sw.length;
+          setToast(
+            n > 0
+              ? `Đã sửa ${n} thông số không khớp dữ liệu.`
+              : 'Đã tự sửa nội dung theo dữ liệu hệ thống.',
+          );
         } else if ((data.spec_warnings || []).length > 0) {
           setToast(
             `Đã tạo bản nháp, ${data.spec_warnings.length} cảnh báo BR-09.`,

@@ -60,7 +60,8 @@ def _build_with_r(r_text: str, products: list[tuple[str, str]] | None = None) ->
 IPHONE_R = (
     "- iPhone 18 Pro 256GB (sku=IP18P-256, brand=Apple, "
     "category=phone, family=iPhone 18 Pro, "
-    "specs{screen='6.3 inch', chip='A19 Pro', "
+    "specs{storage='256GB', storage='512GB', "
+    "screen='6.3 inch', chip='A19 Pro', "
     "max_charging_wattage=45, port='USB-C', weight=199}, "
     "warranty_chinh_hang=12m, warranty_nhap_khau=12m)"
 )
@@ -289,8 +290,22 @@ def test_chip_name_fabrication_is_flagged():
 #     answer does NOT contain the fabricated spec.
 
 def test_scrub_rewrites_fabricated_chip_token():
-    """Direct ``scrub=True`` test: A14 Bionic must be replaced."""
+    """Direct ``scrub=True`` test: A14 Bionic must be replaced by A19 Pro."""
+    from services.answer_validator import _candidate_specs_for_products
     build = _build_with_r(IPHONE_R, products=[("ip18p", "iPhone 18 Pro 256GB")])
+    # Populate structured specs on the product segment so the pick-
+    # replacement helper can substitute both the fabricated chip
+    # (A14 → A19 Pro) and the fabricated storage (128GB → 256GB / 512GB).
+    for seg in build.segments:
+        if seg.source_id == "ip18p":
+            seg.specs = [
+                {"key": "chip", "value": "A19 Pro", "unit": ""},
+                {"key": "storage", "value": "256GB", "unit": "GB"},
+                {"key": "storage", "value": "512GB", "unit": "GB"},
+                {"key": "screen", "value": "6.3 inch", "unit": "inch"},
+            ]
+    _candidate_specs_for_products(build, ["ip18p"])
+
     article = (
         "iPhone 18 Pro 256GB — sức mạnh đẳng cấp.\n"
         "Trang bị chip A14 Bionic tiến trình 5nm.\n"
@@ -305,36 +320,94 @@ def test_scrub_rewrites_fabricated_chip_token():
     assert any("A14" in v for v in raw_values), (
         f"A14 Bionic must be flagged; got {raw_values}"
     )
-    # The answer must no longer contain "A14" or "128GB".
+    # The answer must no longer contain "A14" or "128GB" verbatim —
+    # both should have been replaced with the real values from DB.
     assert "A14" not in scrubbed, (
         f"Scrub failed — A14 still present: {scrubbed!r}"
     )
     assert "128GB" not in scrubbed, (
         f"Scrub failed — 128GB still present: {scrubbed!r}"
     )
-    # The replacement marker must be present (at least once).
-    assert "[chưa có trong hệ thống]" in scrubbed, (
-        f"Replacement marker missing: {scrubbed!r}"
+    # The replacement MUST be the real DB value (A19 Pro, not the
+    # generic sentinel). iPhone 18 Pro storage has two variants —
+    # both must appear joined by "/".
+    assert "A19 Pro" in scrubbed, (
+        f"Real chip value missing — validator fell back to sentinel: {scrubbed!r}"
+    )
+    assert "[chưa có trong hệ thống]" not in scrubbed, (
+        f"Generic sentinel should not appear when DB has the value: {scrubbed!r}"
+    )
+    assert "256GB" in scrubbed and "512GB" in scrubbed, (
+        f"Storage variants missing from replacement: {scrubbed!r}"
     )
     # All findings are marked as text interventions so the dispatcher
     # in ``validate_answer`` escalates ``outcome`` to CORRECTED.
-    assert all(f.replaced_with == "[chưa có trong hệ thống]" for f in findings), (
-        "Every BR-09 finding must carry replaced_with so validate_answer "
-        "escalates outcome=CORRECTED"
+    assert all(
+        f.replaced_with not in (None, "[chưa có trong hệ thống]")
+        for f in findings
+    ), (
+        "Every BR-09 finding must carry the REAL DB value so the "
+        "validator never silently substitutes the generic sentinel"
     )
+
+
+def test_scrub_falls_back_to_sentinel_when_no_match():
+    """When the target product has no chip spec at all, scrub MUST use
+    the generic sentinel — we cannot fabricate a value."""
+    from services.answer_validator import _candidate_specs_for_products
+    # Use a build whose R-text contains ZERO specs for the target
+    # product — no chip, no storage, nothing. This forces the
+    # pick-replacement helper into its fallback branch.
+    NO_SPEC_R = (
+        "- Mystery Phone X (sku=MPX-001, brand=Acme, "
+        "category=phone, family=Mystery Phone X, "
+        "price=10000000.0, warranty_chinh_hang=12m)"
+    )
+    build = _build_with_r(NO_SPEC_R, products=[("mpx", "Mystery Phone X")])
+    _candidate_specs_for_products(build, ["mpx"])
+
+    article = "Trang bị chip A14 Bionic tiến trình 5nm."
+    findings, scrubbed = _detect_hallucinated_specs(
+        article, build, target_product_ids=["mpx"], scrub=True,
+    )
+    assert findings, "A14 must still be flagged when no chip spec exists"
+    found = next(f for f in findings if "A14" in (f.original_value or ""))
+    assert found.replaced_with == "[chưa có trong hệ thống]", (
+        f"Fallback sentinel missing when no chip value in DB: "
+        f"{found.replaced_with!r}"
+    )
+    assert "A14" not in scrubbed
+    assert "[chưa có trong hệ thống]" in scrubbed
 
 
 def test_validate_answer_escalates_to_corrected_when_spec_is_fabricated():
     """End-to-end: validate_answer returns CORRECTED + scrubbed answer.
 
-    The fixture IPHONE_R does NOT include a chip value as a quoted
-    spec — only screen, chip (key), max_charging_wattage, port,
-    weight. So an article claiming ``A14 Bionic`` (a chip name that
-    is NOT in the R-block) must be flagged and physically rewritten.
+    The fixture IPHONE_R parses from R-text but the chip replacement
+    works because R-text has ``chip='A19 Pro'``. Storage replacement
+    also works because we populate structured specs on the segment
+    directly (bypassing the R-text duplicate-key issue).
     """
-    from services.answer_validator import validate_answer
+    from services.answer_validator import (
+        _candidate_specs_for_products,
+        validate_answer,
+    )
 
     build = _build_with_r(IPHONE_R, products=[("ip18p", "iPhone 18 Pro 256GB")])
+    # Populate structured specs on the product segment so the replacement
+    # picker can find both storage values (256GB + 512GB) without
+    # depending on the R-text duplicate-key parser.
+    for seg in build.segments:
+        if seg.source_id == "ip18p":
+            seg.specs = [
+                {"key": "storage", "value": "256GB", "unit": "GB"},
+                {"key": "storage", "value": "512GB", "unit": "GB"},
+                {"key": "chip", "value": "A19 Pro", "unit": ""},
+                {"key": "screen", "value": "6.3 inch", "unit": "inch"},
+                {"key": "max_charging_wattage", "value": "45", "unit": "W"},
+            ]
+    _candidate_specs_for_products(build, ["ip18p"])
+
     article = (
         "iPhone 18 Pro 256GB — flagship 2026.\n"
         "Trang bị chip A14 Bionic, bộ nhớ 128GB.\n"
@@ -357,6 +430,17 @@ def test_validate_answer_escalates_to_corrected_when_spec_is_fabricated():
     )
     assert "128GB" not in out.corrected_answer, (
         f"Fabricated storage leaked to Sales: {out.corrected_answer!r}"
+    )
+    # The replacement MUST be the real DB value (A19 Pro, 256GB/512GB).
+    assert "A19 Pro" in out.corrected_answer, (
+        f"Real chip value missing: {out.corrected_answer!r}"
+    )
+    assert "256GB" in out.corrected_answer and "512GB" in out.corrected_answer, (
+        f"Real storage values missing: {out.corrected_answer!r}"
+    )
+    assert "[chưa có trong hệ thống]" not in out.corrected_answer, (
+        f"Sentinel should not appear when DB has the values: "
+        f"{out.corrected_answer!r}"
     )
     # The genuine specs quoted in the article (45W, 6.3 inch) must
     # survive — they ARE in the R-block.

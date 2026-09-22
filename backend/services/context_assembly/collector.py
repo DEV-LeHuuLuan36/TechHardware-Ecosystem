@@ -67,8 +67,14 @@ class ProductRecord:
     warranty_official_months: Optional[int]
     warranty_import_months: Optional[int]
     model_family: Optional[str]
-    body: str
-    token_count: int
+    # T4.3-fix — carry the parsed specs so the BR-09 post-validator can
+    # substitute fabricated specs with the real values from this row.
+    # The R-block body also embeds the same ``specs{key=value, ...}``
+    # blob (see ``_render_product_record``) so the validator's
+    # textual-R fallback (``_parse_specs_from_r_text``) finds them too.
+    specs: List[Dict[str, Any]] = field(default_factory=list)
+    body: str = ""
+    token_count: int = 0
 
 
 @dataclass
@@ -115,8 +121,19 @@ def _first_variant_price(product: Dict[str, Any]) -> Optional[float]:
 
 
 def _render_product_record(product: Dict[str, Any]) -> ProductRecord:
-    """Render one product into a ProductRecord (R-block entry)."""
+    """Render one product into a ProductRecord (R-block entry).
+
+    T4.3-fix — the body now embeds ``specs{key=value, ...}`` so the
+    BR-09 post-validator (which parses the R-block textually when the
+    structured ``specs`` attribute is empty) sees the real chip, screen
+    size, charging wattage, port, weight, etc. Without this, the
+    LLM can invent specs without the validator being able to spot
+    the fabrication.
+    """
     warranty = product.get("warranty") or {}
+    specs = _render_specs_blob(product.get("specs") or [])
+    # The textual blob is the contract ``services.answer_validator``
+    # parses — keep the ``specs{...}`` format AND a stable ordering.
     body = (
         f"- {product.get('name','?')} (sku={product.get('sku','?')}, "
         f"brand={product.get('brand','?')}, "
@@ -124,7 +141,8 @@ def _render_product_record(product: Dict[str, Any]) -> ProductRecord:
         f"family={product.get('model_family','?')}, "
         f"price={_first_variant_price(product)}, "
         f"warranty_chinh_hang={_warranty_months(warranty,'chinh_hang_months')}m, "
-        f"warranty_nhap_khau={_warranty_months(warranty,'nhap_khau_months')}m)"
+        f"warranty_nhap_khau={_warranty_months(warranty,'nhap_khau_months')}m"
+        f"{', ' + specs if specs else ''})"
     )
     return ProductRecord(
         product_id=str(product.get("id") or product.get("_id") or ""),
@@ -136,9 +154,37 @@ def _render_product_record(product: Dict[str, Any]) -> ProductRecord:
         warranty_official_months=_warranty_months(warranty, "chinh_hang_months"),
         warranty_import_months=_warranty_months(warranty, "nhap_khau_months"),
         model_family=product.get("model_family"),
+        specs=list(product.get("specs") or []),
         body=body,
         token_count=0,  # filled later by budgeter
     )
+
+
+def _render_specs_blob(specs: list) -> str:
+    """Render a list of ``{key, value, unit}`` specs into a ``specs{...}`` string.
+
+    Empty list → empty string. Values are stringified; ``None``/empty
+    values are skipped so the rendered blob is always parseable by
+    ``services.answer_validator._parse_specs_from_r_text``.
+    """
+    if not specs:
+        return ""
+    parts: list[str] = []
+    for sp in specs:
+        if not isinstance(sp, dict):
+            continue
+        key = sp.get("key")
+        value = sp.get("value")
+        if key is None or value is None or value == "":
+            continue
+        unit = sp.get("unit")
+        if unit:
+            parts.append(f"{key}='{value} {unit}'")
+        else:
+            parts.append(f"{key}='{value}'")
+    if not parts:
+        return ""
+    return "specs{" + ", ".join(parts) + "}"
 
 
 def _render_policy_record(policy: Dict[str, Any], idx: int) -> PolicyVersion:

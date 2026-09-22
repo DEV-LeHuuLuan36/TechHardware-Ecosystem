@@ -699,6 +699,7 @@ def _candidate_specs_for_products(
     :func:`_detect_hallucinated_specs`.
     """
     per_product: dict[str, set[str]] = {}
+    per_product_raw: dict[str, list[dict[str, str]]] = {}
     segs = getattr(build, "segments", None) or []
 
     # Index the R-block product body per product so we can locate
@@ -714,11 +715,12 @@ def _candidate_specs_for_products(
         r_text_by_product[sid] = text
         specs = getattr(seg, "specs", None) or []
         bag: set[str] = set()
+        raw: list[dict[str, str]] = []
         for sp in specs:
             if isinstance(sp, dict):
-                key = sp.get("key") or ""
-                value = sp.get("value") or ""
-                unit = sp.get("unit") or ""
+                key = str(sp.get("key") or "")
+                value = str(sp.get("value") or "")
+                unit = str(sp.get("unit") or "")
                 norm = (
                     _normalize_spec_value(value, unit)
                     if unit
@@ -728,7 +730,18 @@ def _candidate_specs_for_products(
                     bag.add(norm)
                 if key:
                     bag.add(_norm_loose(key))
+                raw.append({
+                    "key": key,
+                    "value": value,
+                    "unit": unit,
+                    "norm": norm,
+                })
+            elif isinstance(sp, str):
+                # Tolerate string-encoded entries; treat as a loose key
+                bag.add(_norm_loose(sp))
+                raw.append({"key": sp, "value": "", "unit": "", "norm": _norm_loose(sp)})
         per_product[sid] = bag
+        per_product_raw[sid] = raw
 
     # Always parse the R-block to recover specs from the textual
     # ``specs{...}`` dump the T3.1 collector emits. This is essential
@@ -757,6 +770,7 @@ def _candidate_specs_for_products(
         if not sid:
             continue
         bag = per_product.setdefault(sid, set())
+        raw_list = per_product_raw.setdefault(sid, [])
         for sp in _parse_specs_from_r_text(chunk):
             unit = sp.get("unit", "") or ""
             value = sp.get("value", "")
@@ -769,7 +783,145 @@ def _candidate_specs_for_products(
                 bag.add(norm)
             if sp.get("key"):
                 bag.add(_norm_loose(sp["key"]))
+            raw_list.append({
+                "key": sp.get("key", ""),
+                "value": value,
+                "unit": unit,
+                "norm": norm,
+            })
+    # Stash the raw view alongside the norm view for scrub replacement.
+    _RAW_SPECS_CACHE.setdefault(id(build), {})["data"] = per_product_raw
     return per_product
+
+
+# Cache for ``_candidate_specs_for_products`` to avoid a second R-block
+# parse in the replacement pass. We key on ``id(build)`` because the
+# build argument is sometimes a SimpleNamespace (tests) which is not
+# hashable. The cache is invalidated implicitly when the build object
+# is garbage collected.
+_RAW_SPECS_CACHE: dict[int, dict[str, Any]] = {}
+
+
+def _pick_replacement_for_finding(
+    finding: ValidationFinding,
+    build: Any,
+    target_product_ids: list[str] | None,
+) -> str:
+    """Pick the real value to substitute for a fabricated spec.
+
+    Returns a STRING the article will see in place of the raw token:
+      * ``"A19 Pro"``              — chip replacement
+      * ``"256GB / 512GB"``        — multi-value replacement (variants)
+      * ``"[chưa có trong hệ thống]"`` — no matching key in the R-set
+
+    Strategy
+    --------
+    0. Pre-check: if the LLM's raw value EXACTLY matches an R-set value
+       (case-insensitive, diacritics-stripped), the model is correct —
+       return the LLM value as-is. The detector flags it because the
+       normalised forms differ (e.g. ``chip A19 Pro`` normalises to
+       ``a19probionic`` but the R-set value ``A19 Pro`` normalises to
+       ``a19pro``), but the chip name itself is not fabricated.
+    1. Find the target product's raw specs (same lookup the detector
+       uses — see ``_candidate_specs_for_products``).
+    2. Classify the finding by ``unit`` (``chip_name``, ``GB``, ``W``,
+       ``named_tech``, ...).
+    3. Pick a value from the raw specs:
+         * ``chip_name`` → keys "chip" / "vi xử lý" → first value
+         * ``named_tech`` → keys containing the loose norm
+         * numeric with unit → keys whose units match → all distinct values
+    4. If no key matches at all → fall back to the sentinel.
+    """
+    raw_cache_entry = _RAW_SPECS_CACHE.get(id(build))
+    raw_cache = (raw_cache_entry or {}).get("data") if raw_cache_entry else None
+    if raw_cache is None:
+        # Defensive — call detector first to populate cache.
+        _candidate_specs_for_products(build, target_product_ids)
+        raw_cache_entry = _RAW_SPECS_CACHE.get(id(build))
+        raw_cache = (raw_cache_entry or {}).get("data") if raw_cache_entry else {}
+    raw_cache = raw_cache or {}
+
+    target_ids_set = {str(x) for x in target_product_ids} if target_product_ids else None
+    candidates: list[dict[str, str]] = []
+    for sid, items in raw_cache.items():
+        if target_ids_set is not None and str(sid) not in target_ids_set:
+            continue
+        candidates.extend(items)
+
+    if not candidates:
+        return "[chưa có trong hệ thống]"
+
+    unit = finding.field or ""
+    raw = (finding.original_value or "").strip()
+    raw_lower = _norm_loose(raw)
+
+    # Guard 0 — LLM already used the correct value: if the raw token
+    # (stripped of its lead-word for chip_name) matches any R-set value
+    # verbatim, the detector flagged it on a normalisation mismatch but the
+    # LLM is factually correct. Return the LLM value so we don't
+    # substitute "A19 Pro" → "A19 Pro" (= no change, but the answer is
+    # still safe).
+    for c in candidates:
+        v = c.get("value", "") or ""
+        if v and _norm_loose(v) == raw_lower:
+            return v
+
+    # Strip the lead "chip " prefix to compare cleanly.
+    if unit == "chip_name" or raw.lower().startswith("chip "):
+        chip_specs = [
+            c for c in candidates
+            if _norm_loose(c.get("key", "")) in ("chip", "vixuly", "vxl", "cpu", "soc")
+        ]
+        if chip_specs:
+            value = chip_specs[0].get("value", "").strip()
+            unit_txt = chip_specs[0].get("unit", "").strip()
+            return f"{value} {unit_txt}".strip() if unit_txt else value
+        return "[chưa có trong hệ thống]"
+
+    if unit == "named_tech":
+        # ``original_value`` may be "Wi-Fi 7" — match against the loose
+        # norm of each candidate name. We prefer the candidate whose
+        # value contains the SAME numeric version.
+        target_norm = _norm_loose(raw)
+        for c in candidates:
+            v = c.get("value", "") or ""
+            key = c.get("key", "") or ""
+            if _norm_loose(v) == target_norm or _norm_loose(key) == target_norm:
+                return v
+        # If exact match not found, look for the first candidate whose
+        # key loose-matches the head of the raw token ("wi-fi" / "wifi").
+        head = target_norm.split("0", 1)[0].rstrip("0123456789")
+        for c in candidates:
+            k_norm = _norm_loose(c.get("key", ""))
+            if k_norm and head and (head.startswith(k_norm) or k_norm.startswith(head)):
+                return c.get("value", "") or raw
+        return "[chưa có trong hệ thống]"
+
+    # Numeric + unit: pick all distinct values for the matching key.
+    # The raw token is e.g. ``"128GB"``; the unit is ``"GB"``; the key
+    # is likely ``"storage"`` or ``"dung_luong"`` etc.
+    unit_lower = unit.lower()
+    matches: list[str] = []
+    seen: set[str] = set()
+    for c in candidates:
+        c_unit = (c.get("unit", "") or "").lower()
+        if c_unit == unit_lower:
+            v = (c.get("value", "") or "").strip()
+            if v and v not in seen:
+                matches.append(v)
+                seen.add(v)
+    if not matches:
+        # Looser fallback — match on key containing the unit.
+        for c in candidates:
+            k = _norm_loose(c.get("key", ""))
+            if unit_lower in k or k.endswith(unit_lower):
+                v = (c.get("value", "") or "").strip()
+                if v and v not in seen:
+                    matches.append(v)
+                    seen.add(v)
+    if matches:
+        return " / ".join(matches)
+    return "[chưa có trong hệ thống]"
 
 
 def _extract_r_section(full_c: str) -> str:
@@ -923,6 +1075,25 @@ def _detect_hallucinated_specs(
             continue
         flagged.add(norm)
         flagged_raws.append(tok["raw"])
+        # T4.3-fix: pick the REAL value from the R-set when one
+        # exists (chip "A14 Bionic" → "A19 Pro", storage "128GB"
+        # → "256GB / 512GB"). Fall back to the sentinel only when
+        # no matching key exists in the target product's specs.
+        replacement = (
+            _pick_replacement_for_finding(
+                ValidationFinding(
+                    rule=RULE_HALLUCINATED_SPEC,
+                    field=tok["unit"] if tok["unit"] != "named_tech" else "named_tech",
+                    original_value=tok["raw"],
+                    replaced_with=None,
+                    reason="",
+                ),
+                build,
+                target_product_ids,
+            )
+            if scrub
+            else None
+        )
         findings.append(ValidationFinding(
             rule=RULE_HALLUCINATED_SPEC,
             field=tok["unit"] if tok["unit"] != "named_tech" else "named_tech",
@@ -931,9 +1102,7 @@ def _detect_hallucinated_specs(
             # tells ``validate_answer`` to escalate ``outcome`` to
             # CORRECTED and to bubble the intervention into the
             # response ``warnings[]`` so Sales sees what was rewritten.
-            replaced_with=(
-                "[chưa có trong hệ thống]" if scrub else None
-            ),
+            replaced_with=replacement if scrub else None,
             reason=(
                 f"thông số «{tok['raw']}» không có trong thông số kỹ thuật "
                 f"của sản phẩm đích (BR-09)"
@@ -954,7 +1123,7 @@ def _detect_hallucinated_specs(
     # raw token. ``chip_name`` tokens are ALWAYS scrubbed (the regex
     # only matches ``chip <NAME>`` already).
     scrubbed = answer
-    if scrub and flagged_raws:
+    if scrub and findings:
         _SPEC_LEAD_RE = re.compile(
             r"(?i)(chip|vi\s*xử\s*lý|vxl|cpu|gpu|soc|bộ\s*nhớ|ram|"
             r"sạc|dung\s*lượng|màn\s*hình|man\s*hinh|pin|trọng\s*lượng|"
@@ -962,14 +1131,15 @@ def _detect_hallucinated_specs(
             r"bluetooth|usb|5g|4g|nfc|"
             r"storage|memory|weight|charging|screen|port|display)\b"
         )
-        unique_raws = sorted(set(flagged_raws), key=lambda s: -len(s))
-        for raw in unique_raws:
+        # Walk findings in declaration order (which is also order of
+        # appearance in the article) so multi-replacement on the same
+        # sentence keeps readability.
+        for finding in findings:
+            raw = (finding.original_value or "").strip()
+            repl = finding.replaced_with or "[chưa có trong hệ thống]"
             if not raw:
                 continue
             pattern = re.compile(re.escape(raw), re.IGNORECASE)
-            # Walk all matches and only replace when the preceding
-            # window contains a spec lead-word OR the raw itself is a
-            # chip_name token (regex already constrains its position).
             new_parts: list[str] = []
             last = 0
             replaced_any = False
@@ -979,7 +1149,7 @@ def _detect_hallucinated_specs(
                 is_chip_name = raw.lower().startswith("chip ")
                 if is_chip_name or _SPEC_LEAD_RE.search(window):
                     new_parts.append(scrubbed[last:m.start()])
-                    new_parts.append("[chưa có trong hệ thống]")
+                    new_parts.append(repl)
                     last = m.end()
                     replaced_any = True
             if replaced_any:

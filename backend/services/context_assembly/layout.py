@@ -49,6 +49,13 @@ class SegmentMeta:
     #: user clicks a citation. Not stored on the ContextBuild document;
     #: the prompt string itself is the canonical record.
     text: str | None = None
+    #: T4.3-fix — parsed specs for product segments so the BR-09
+    #: post-validator (services.answer_validator) can substitute
+    #: fabricated specs with the REAL values from the DB instead of
+    #: the generic ``[chưa có trong hệ thống]`` sentinel. The text-
+    #: only R-block fallback (``_parse_specs_from_r_text``) is kept
+    #: as a safety net.
+    specs: List[dict] | None = None
 
 
 #: Hard guard string repeated at the END of the prompt — closest to
@@ -92,7 +99,14 @@ def _render_D(segments: List[DocSegment]) -> tuple[str, List[SegmentMeta]]:
 
 
 def _render_R(records: List[ProductRecord]) -> tuple[str, List[SegmentMeta]]:
-    """Render the R block (products)."""
+    """Render the R block (products).
+
+    T4.3-fix — also attach the parsed ``specs`` list onto each
+    SegmentMeta so the BR-09 post-validator can substitute fabricated
+    specs with the real values from the DB (A14 Bionic → A19 Pro,
+    128GB → 256GB / 512GB, ...). The text blob in ``rec.body`` is the
+    safety-net path for cases where the structured attribute is empty.
+    """
     if not records:
         return "", []
     parts = ["=== BẢNG SẢN PHẨM (R) ==="]
@@ -108,6 +122,8 @@ def _render_R(records: List[ProductRecord]) -> tuple[str, List[SegmentMeta]]:
             original_order_index=oi,
             token_count=rec.token_count,
             title=rec.name,
+            text=rec.body,
+            specs=list(rec.specs or []),
         ))
     return "\n".join(parts), metas
 
