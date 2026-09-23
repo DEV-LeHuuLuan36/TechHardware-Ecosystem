@@ -16,6 +16,7 @@ later stage treats it as immutable input.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any, Dict, List, Optional
 
 from repositories.documents import document_version_repo
@@ -44,7 +45,13 @@ class DocCandidate:
 
 @dataclass
 class PolicyVersion:
-    """One approved DiscountPolicy version pinned by the snapshot."""
+    """One approved DiscountPolicy version pinned by the snapshot.
+
+    ``tiers`` and ``approved_at`` were added by the T4.1 BR-10 fix so the
+    orchestrator can persist them into ``context_builds.policy_snapshots``
+    (BR-10/BR-12). They mirror what was actually rendered into the P-block
+    at build time and are NEVER re-read from ``discount_policies`` later.
+    """
 
     policy_id: str
     version_no: int
@@ -52,6 +59,8 @@ class PolicyVersion:
     body: str
     original_order_index: int
     token_count: int
+    tiers: List[Dict[str, Any]] = field(default_factory=list)
+    approved_at: Optional[datetime] = None
 
 
 @dataclass
@@ -249,6 +258,22 @@ def _render_policy_record(policy: Dict[str, Any], idx: int) -> PolicyVersion:
             f"→ -{t.get('percent','?')}%"
         )
     body = "\n".join(body_lines)
+    # T4.1 BR-10 fix — keep the live tiers + approved_at on the
+    # record so the orchestrator can snapshot them into
+    # ``context_builds.policy_snapshots``. Downstream code MUST NOT
+    # re-read ``discount_policies``; this field is the audit-of-record.
+    raw_tiers = policy.get("tiers") or []
+    tiers_snapshot: List[Dict[str, Any]] = []
+    for t in raw_tiers:
+        try:
+            tiers_snapshot.append({
+                "min_qty": t.get("min_qty"),
+                "max_qty": t.get("max_qty"),
+                "percent": float(t.get("percent") or 0.0),
+            })
+        except (TypeError, ValueError):
+            continue
+    approved_at = policy.get("approved_at")
     return PolicyVersion(
         policy_id=str(policy.get("id") or policy.get("_id") or ""),
         version_no=int(policy.get("version_no") or 1),
@@ -256,6 +281,8 @@ def _render_policy_record(policy: Dict[str, Any], idx: int) -> PolicyVersion:
         body=body,
         original_order_index=idx,
         token_count=0,
+        tiers=tiers_snapshot,
+        approved_at=approved_at if isinstance(approved_at, datetime) else None,
     )
 
 

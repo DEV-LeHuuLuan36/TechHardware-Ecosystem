@@ -22,10 +22,11 @@ from __future__ import annotations
 import re
 import time
 from datetime import datetime
-from typing import Any
+from typing import Any, Optional
 
 from core.security import get_current_user
 from fastapi import APIRouter, Depends, HTTPException, status
+from repositories.context_builds import context_build_repo
 from repositories.documents import audit_log_repo
 from repositories.messages import messages_repo
 from schemas import (
@@ -59,6 +60,51 @@ _RULE_ENGINE_FALLBACK_BODY = (
     "tri thức hoặc dùng Rule Engine đã được chứng nhận để hỗ trợ khách. "
     "Mọi số liệu vẫn khớp với Rule Engine và bảo hành theo hợp đồng."
 )
+
+
+#: T4.1 BR-10 fix — explanatory text shown by the FE CitationPanel
+#: when a policy citation cannot be resolved from
+#: ``context_builds.policy_snapshots`` (the build was either pinned
+#: before this fix shipped, or the row was written through the NO_DATA
+#: path which skips pinning). Mirrors the T4.4 missing-context notice
+#: so the FE has a single UX for "we cannot rewind history".
+_POLICY_SNAPSHOT_MISSING_EXCERPT = (
+    "Ảnh chụp chính sách chưa được lưu cho câu trả lời này "
+    "(bản ghi được tạo trước bản sửa BR-10)."
+)
+
+
+def _format_policy_tiers_excerpt(tiers: list[dict[str, Any]]) -> str:
+    """Serialise a DiscountPolicy ``tiers`` list into a one-line excerpt.
+
+    Format: ``bậc 1–9: 0.0%; bậc 10–19: 5.0%; bậc 20–49: 9.0%; bậc 50+: 13.0%``
+
+    Tiers with no ``max_qty`` render as ``N+``. Percent is rendered
+    with one decimal. Tiers missing the required fields are skipped
+    silently — the snapshot is a snapshot, we do NOT mutate it.
+    """
+    parts: list[str] = []
+    for t in tiers or []:
+        mn = t.get("min_qty")
+        mx = t.get("max_qty")
+        pct = t.get("percent")
+        if mn is None or pct is None:
+            continue
+        try:
+            mn_int = int(mn)
+            pct_f = float(pct)
+        except (TypeError, ValueError):
+            continue
+        if mx is None:
+            bounds = f"{mn_int}+"
+        else:
+            try:
+                mx_int = int(mx)
+            except (TypeError, ValueError):
+                continue
+            bounds = f"{mn_int}–{mx_int}"
+        parts.append(f"bậc {bounds}: {pct_f:.1f}%")
+    return "; ".join(parts) or "Chiết khấu sỉ theo số lượng"
 
 
 #: T3.3 - extract the F-block text from the full context prompt. The
@@ -283,6 +329,8 @@ def _dedupe_citations_by_source(
 
 async def _enrich_citations(
     citations: list[AssistantCitation],
+    *,
+    context_build_id: Optional[str] = None,
 ) -> list[AssistantCitationDetail]:
     """Add display metadata (title, approved_at, source_label) to citations.
 
@@ -290,6 +338,23 @@ async def _enrich_citations(
     ``Tên tài liệu · v3 · duyệt 01/09/2026``. Each enrichment is best-
     effort: when the source cannot be resolved we still return the
     original citation (so the panel can render a fallback label).
+
+    T4.1 BR-10 fix — for ``source_type == "policy"`` we DO NOT query
+    ``discount_policies`` directly anymore. That table is mutable
+    (status, tiers), so re-reading it on every citation lookup
+    silently rewrites history: a policy whose tiers change later
+    would show the new tiers on every citation from a past
+    conversation. Instead we read the immutable
+    ``context_builds.policy_snapshots`` row for this message; that
+    snapshot was captured at build time and never changes. When the
+    snapshot is missing (old row written before this fix), the policy
+    citation surfaces ``title=None`` and an explanatory ``excerpt`` —
+    the panel renders "Ảnh chụp chính sách chưa được lưu cho câu trả
+    lời này" rather than silently falling back to the live policy.
+
+    ``context_build_id`` may be ``None`` (e.g. NO_DATA path with no
+    pinning). In that case we cannot resolve policy history and the
+    panel renders the missing-snapshot notice for policy rows.
     """
     if not citations:
         return []
@@ -298,12 +363,40 @@ async def _enrich_citations(
     from core.database import get_database
 
     db = get_database()
+
+    # Build the policy snapshot lookup FIRST so the rest of the
+    # function can stay identical for document/product citations.
+    # Map (policy_id, version_no) -> snapshot dict. A missing build
+    # id means no snapshot at all.
+    policy_snapshot_by_key: dict[tuple[str, int], Dict[str, Any]] = {}
+    snapshot_missing = context_build_id is None
+    if context_build_id and db is not None:
+        try:
+            build_row = await context_build_repo.get_by_build_id(context_build_id)
+        except Exception:
+            build_row = None
+        if build_row:
+            for ps in build_row.get("policy_snapshots") or []:
+                pid = str(ps.get("policy_id") or "")
+                try:
+                    vno = int(ps.get("version_no") or 0)
+                except (TypeError, ValueError):
+                    continue
+                if not pid:
+                    continue
+                policy_snapshot_by_key[(pid, vno)] = ps
+
     if db is None:
         # No DB available — degrade to plain citations without metadata.
-        return [
-            AssistantCitationDetail(**c.model_dump())  # type: ignore[arg-type]
-            for c in citations
-        ]
+        # Policy citations cannot be enriched in this mode; FE gets the
+        # missing-snapshot notice via title=None + the explanatory excerpt.
+        out: list[AssistantCitationDetail] = []
+        for c in citations:
+            detail = AssistantCitationDetail(**c.model_dump())  # type: ignore[arg-type]
+            if c.source_type == "policy":
+                detail.excerpt = _POLICY_SNAPSHOT_MISSING_EXCERPT
+            out.append(detail)
+        return out
 
     # Bucketize by source_type to minimize the number of round-trips.
     # NOTE: ``source_id`` for "policy" is a plain STRING (e.g. "POL-SI-BAC")
@@ -388,42 +481,10 @@ async def _enrich_citations(
         except Exception:
             pass
 
-    # --- policies: ``source_id`` is the policy string id (e.g. "POL-SI-BAC").
-    # Fields:
-    #   title      → "name" or "title" field
-    #   approved_at → "approved_at" field (datetime, one per policy, not per version)
-    #   excerpt    → serialise tiers as "bậc N: M% cho SL 1–9 / 10–19 / 20–49 / 50+"
-    title_by_policy: dict[str, str] = {}
-    approved_at_by_policy: dict[str, Any] = {}
-    excerpt_by_policy: dict[str, str] = {}
-    if policy_ids_str:
-        try:
-            cursor = db["discount_policies"].find(
-                {"_id": {"$in": policy_ids_str}},
-                {"name": 1, "title": 1, "approved_at": 1, "tiers": 1},
-            )
-            async for row in cursor:
-                pid = str(row["_id"])
-                title_by_policy[pid] = (
-                    row.get("title") or row.get("name") or "Chính sách"
-                )
-                approved_at_by_policy[pid] = row.get("approved_at")
-                # Build excerpt from tiers
-                tiers = row.get("tiers") or []
-                tier_parts = []
-                for t in tiers:
-                    mn = t.get("min_qty") or 0
-                    mx = t.get("max_qty")
-                    pct = t.get("percent") or 0
-                    if mx is None:
-                        bounds = f"{mn}+"
-                    else:
-                        bounds = f"{mn}–{mx}"
-                    tier_parts.append(f"bậc {bounds}: {pct:.1f}%")
-                excerpt_by_policy[pid] = "; ".join(tier_parts) or "Chiết khấu sỉ theo số lượng"
-        except Exception:
-            pass
-
+    # --- policies: BR-10 — read from ``context_builds.policy_snapshots``,
+    # never from ``discount_policies``. Snapshot is keyed on
+    # (policy_id, version_no); missing entries fall through to the
+    # missing-snapshot notice.
     out: list[AssistantCitationDetail] = []
     for c in citations:
         enriched = AssistantCitationDetail(**c.model_dump())  # type: ignore[arg-type]
@@ -435,15 +496,30 @@ async def _enrich_citations(
         elif c.source_type == "product":
             title = title_by_product.get(c.source_id)
         elif c.source_type == "policy":
-            title = title_by_policy.get(c.source_id)
+            snap = policy_snapshot_by_key.get((c.source_id, int(c.version_no or 0)))
+            if snap:
+                title = snap.get("title") or None
+                approved_at = snap.get("approved_at")
+                tiers = snap.get("tiers") or []
+                enriched.excerpt = _format_policy_tiers_excerpt(tiers)
+            else:
+                # Snapshot is missing (old row, or NO_DATA path, or
+                # build id wasn't supplied). Render the missing-snapshot
+                # notice so the FE panel can show a clear explanation
+                # instead of silently falling back to the live policy.
+                if snapshot_missing:
+                    enriched.excerpt = _POLICY_SNAPSHOT_MISSING_EXCERPT
+                else:
+                    enriched.excerpt = (
+                        "Ảnh chụp chính sách chưa được lưu cho câu trả lời này "
+                        "(bản ghi được tạo trước bản sửa BR-10)."
+                    )
 
         enriched.title = title
         if c.source_type == "policy":
-            pol_at = approved_at_by_policy.get(c.source_id)
             enriched.approved_at = (
-                pol_at.isoformat(timespec="seconds") if pol_at else None
+                approved_at.isoformat(timespec="seconds") if approved_at else None
             )
-            enriched.excerpt = excerpt_by_policy.get(c.source_id)
         elif c.source_type == "document":
             enriched.approved_at = (
                 approved_at.isoformat(timespec="seconds") if approved_at else None
@@ -706,7 +782,7 @@ async def assistant_ask(
     # declares ``citations`` as ``List[Dict[str, Any]]`` to dodge a
     # forward-ref issue at pydantic class-creation time (see the NOTE
     # in ``backend/schemas/__init__.py``).
-    enriched = await _enrich_citations(deduped)
+    enriched = await _enrich_citations(deduped, context_build_id=build.id)
     citations: list[dict[str, Any]] = [c.model_dump(exclude_none=True) for c in enriched]
     recommended_products = await _async_recommended_products(payload.query)
 
@@ -839,7 +915,10 @@ async def get_message_citations(
         except Exception:
             continue
 
-    enriched = await _enrich_citations(citations)
+    enriched = await _enrich_citations(
+        citations,
+        context_build_id=row.get("context_build_id"),
+    )
     return AssistantCitationsResponse(
         message_id=str(row.get("id") or message_id),
         citations=enriched,

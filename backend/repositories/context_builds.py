@@ -20,6 +20,9 @@ Schema mirrors PHAN_TICH_THIET_KE_v2.md §6.2:
       build_latency_ms,
       query,
       F_size, R_size, P_size, D_size,
+      policy_snapshots: [      # T4.1 BR-10 fix — immutable snapshot
+          { policy_id, version_no, title, approved_at, tiers }
+      ],
     }
 
 ``context_builds`` is append-only. The CAA orchestrator writes one row
@@ -30,6 +33,8 @@ from __future__ import annotations
 
 from datetime import datetime
 from typing import Any, Dict, List, Optional
+
+from bson import ObjectId
 
 from repositories.base import BaseRepository
 
@@ -50,6 +55,21 @@ class ContextBuildRepository(BaseRepository):
             sort_by="created_at",
             descending=False,
         )
+
+    async def get_by_build_id(self, build_id: str) -> Optional[Dict[str, Any]]:
+        """Return the context_build row for the given ``context_build_id``.
+
+        The message row carries ``context_build_id`` (string form of the
+        ``_id``), so this lookup is a straight equality match. Returns
+        ``None`` when the id has been freed or is malformed. The id is
+        a raw ObjectId hex; non-hex input short-circuits to ``None``.
+        """
+        try:
+            oid = ObjectId(build_id)
+        except Exception:
+            return None
+        doc = await self.collection.find_one({"_id": oid})
+        return self._convert_id(doc)
 
 
 context_build_repo = ContextBuildRepository()

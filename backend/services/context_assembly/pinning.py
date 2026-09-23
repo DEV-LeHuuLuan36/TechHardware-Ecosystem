@@ -33,6 +33,11 @@ class ContextBuild:
     R_size: int
     P_size: int
     D_size: int
+    #: T4.1 BR-10 fix — immutable snapshot of the DiscountPolicy
+    #: rows that were rendered into the P-block. Stored alongside
+    #: ``segments`` so the trace endpoint can answer "what tier did
+    #: the model see?" without re-reading ``discount_policies``.
+    policy_snapshots: List[Dict[str, Any]] = field(default_factory=list)
     created_at: datetime = field(default_factory=datetime.utcnow)
     id: Optional[str] = None
 
@@ -51,6 +56,7 @@ class ContextBuild:
             "R_size": self.R_size,
             "P_size": self.P_size,
             "D_size": self.D_size,
+            "policy_snapshots": list(self.policy_snapshots),
             "created_at": self.created_at,
         }
 
@@ -80,6 +86,7 @@ def build_metadata(
     P_size: int,
     D_size: int,
     build_latency_ms: int,
+    policy_snapshots: Optional[List[Dict[str, Any]]] = None,
 ) -> ContextBuild:
     """Construct a ContextBuild in memory (no DB write).
 
@@ -117,6 +124,7 @@ def build_metadata(
         R_size=int(R_size),
         P_size=int(P_size),
         D_size=int(D_size),
+        policy_snapshots=list(policy_snapshots or []),
     )
 
 

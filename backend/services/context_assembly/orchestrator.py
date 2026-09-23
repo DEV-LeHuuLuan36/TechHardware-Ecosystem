@@ -200,6 +200,23 @@ async def build_context(options: ContextBuildOptions) -> ContextBuild:
     # produce ``C``; pinning owns the truthful accounting.
     C_tokens_for_plan = LocalLlamaTokenizer.count(C)
     D_size = sum(s.token_count for s in build_plan.D_segments)
+    # T4.1 BR-10 fix — capture an immutable policy snapshot from
+    # the BuildPlan's P-list (which was sourced from CollectionPlan.P
+    # in the collector) and persist it into ``context_builds``. The
+    # trace endpoint and the citation panel read this snapshot
+    # instead of the live ``discount_policies`` collection.
+    policy_snapshots: List[Dict[str, Any]] = []
+    for p in build_plan.P or []:
+        approved_at = p.approved_at
+        snapshot_entry: Dict[str, Any] = {
+            "policy_id": str(p.policy_id),
+            "version_no": int(p.version_no),
+            "title": str(p.title),
+            "tiers": list(p.tiers or []),
+        }
+        if approved_at is not None:
+            snapshot_entry["approved_at"] = approved_at
+        policy_snapshots.append(snapshot_entry)
     build = pinning_build(
         snapshot_version=build_plan.snapshot_version,
         mode=build_plan.mode,
@@ -213,6 +230,7 @@ async def build_context(options: ContextBuildOptions) -> ContextBuild:
         P_size=build_plan.P_tokens,
         D_size=D_size,
         build_latency_ms=int((time.perf_counter() - t0) * 1000),
+        policy_snapshots=policy_snapshots,
     )
     if options.persist:
         await persist(build)
