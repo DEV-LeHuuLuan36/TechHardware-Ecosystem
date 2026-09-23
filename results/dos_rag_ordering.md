@@ -202,3 +202,18 @@ Cần đo tách trước khi quyết định đổi `dos_rag.select`:
 | Nếu bỏ score=0 fill, recall thay đổi thế nào? | Tính `union_tokens` của score>0 segments so với tổng budget |
 
 **Hành động chưa thực hiện** (chờ chỉ thị).
+
+### Giả thuyết cho TN-05
+
+Hai biến trên tạo thành 2 giả thuyết đối chứng cho thí nghiệm **TN-05**
+(tham chiếu `docs/TASKLIST.md` §T6.7):
+
+| Giả thuyết | Cơ sở | Phép kiểm |
+|---|---|---|
+| **H1 (collector)**: `D pool lớn` do collector không lọc theo entities. | 188 doc segments cho 1 query, 70% không khớp. | Đếm `included_doc_versions` thực tế + log số doc được chunk |
+| **H2 (fill policy)**: 77% zero-score đi vào `C` vì greedy loop không lọc `if score == 0`. | `dos_rag.select` sort BM25 desc + add đến khi đầy budget, không lọc 0-score. | Thêm cấu hình `DOS_RAG_MIN_SCORE = 0.0` (mặc định) → so sánh với `> 0` |
+| **H3 (recall)**: bỏ đoạn 0-score không làm giảm recall — chúng không có từ khoá. | Tokens đoạn 0-score không có term overlap với query. | Inspect term-frequency giữa query và 5 đoạn 0-score top |
+
+TN-05 thiết kế đo tách 2 biến: thay đổi **CHỈ** `DOS_RAG_MIN_SCORE` giữ
+nguyên collector → H2. Sau đó so sánh 2 mode: zero-budget (`MIN_SCORE > 0`)
+vs current (`MIN_SCORE = 0`).
