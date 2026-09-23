@@ -36,7 +36,7 @@ interface PreviewState {
   preview_rows: any[];
   row_errors: RowError[];
   detected_columns: string[];
-  estimated_tokens: number;
+  token_count: number;
   token_count_estimated: boolean;
   extracted_title?: string;
   extracted_text_preview?: string;

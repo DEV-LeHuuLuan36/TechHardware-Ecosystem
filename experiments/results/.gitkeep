@@ -1,0 +1,2 @@
+# Experiment results — written here by `experiments/runner.py`.
+# Each experiment writes one JSONL per run, appendable.

@@ -67,7 +67,7 @@ class PreviewResponse(BaseModel):
     preview_rows: List[Dict[str, Any]] = Field(default_factory=list)
     row_errors: List[Dict[str, str]] = Field(default_factory=list)
     detected_columns: List[str] = Field(default_factory=list)
-    estimated_tokens: int = 0
+    token_count: int = 0
     token_count_estimated: bool = False
     extracted_title: Optional[str] = None
     extracted_text_preview: Optional[str] = None

@@ -60,6 +60,23 @@ def _save_tmp(upload: UploadFile) -> str:
     return target
 
 
+def _file_sha256(path: str) -> str:
+    """Stream the file through SHA-256 (no `shell` rewrite, no race).
+
+    Used by ``commit_ingestion`` to verify ``payload.sha256`` matches the
+    file actually on disk — see BR-T12B-COMMIT. We do not trust
+    ``payload.sha256`` on its own; an attacker who controls the
+    ``file_path`` can supply any string they want, so the hash is
+    re-derived here instead.
+    """
+    import hashlib
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(64 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
 # ---------------------------------------------------------------------------
 # Preview
 # ---------------------------------------------------------------------------
@@ -140,11 +157,16 @@ async def commit_ingestion(
     payload: IngestionCommitRequest,
     actor: dict = Depends(require_role(Role.PRODUCT_ADMIN, Role.SYSTEM_ADMIN)),
 ):
-    """Persist a previously-previewed batch. Mirrors the file hash so
-    the operator cannot switch files between preview and commit."""
-    if payload.kind == "products":
-        return await ingest_commit.commit_products(payload, actor=actor)
+    """Persist a previously-previewed batch.
 
+    For ``document_pdf`` / ``document_docx`` kinds, recompute the file's
+    SHA-256 (it lives on disk under ``payload.file_path``) and reject with
+    409 if it does not match ``payload.sha256`` from the preview step —
+    "preview file A, commit file B" is the only file-hash bypass and we
+    close it. ``products`` never has ``payload.file_path`` (rows are
+    inline JSON) so there is nothing to rehash; the field is a constant
+    in that branch.
+    """
     if payload.kind in {"document_pdf", "document_docx"}:
         if not payload.file_path or not os.path.exists(payload.file_path):
             raise HTTPException(400, {
@@ -152,6 +174,31 @@ async def commit_ingestion(
                 "message": "Preview-stage temp file is gone; preview again",
             })
 
+        # BR-T12B-COMMIT: re-hash the file about to be persisted and
+        # refuse to commit if it no longer matches what the operator
+        # previewed. Without this check any actor with PRODUCT_ADMIN
+        # could preview a known-good file, swap ``file_path`` to a
+        # attacker-supplied path, and persist whatever bytes are there.
+        actual_sha = _file_sha256(payload.file_path)
+        if actual_sha != payload.sha256:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={
+                    "error_code": "FILE_HASH_MISMATCH",
+                    "message": (
+                        "SHA-256 của file sắp commit khác với file đã preview. "
+                        "Preview lại trước khi commit."
+                    ),
+                    "expected_sha256": payload.sha256,
+                    "actual_sha256": actual_sha,
+                    "file_path": payload.file_path,
+                },
+            )
+
+    if payload.kind == "products":
+        return await ingest_commit.commit_products(payload, actor=actor)
+
+    if payload.kind in {"document_pdf", "document_docx"}:
         if payload.kind == "document_pdf":
             from services.ingestion import pdf_extractor
             extracted = pdf_extractor.extract(payload.file_path)

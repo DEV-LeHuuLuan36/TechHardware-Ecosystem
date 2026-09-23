@@ -34,7 +34,7 @@ class PreviewResult:
     preview_rows: List[Dict[str, Any]] = field(default_factory=list)
     row_errors: List[Dict[str, str]] = field(default_factory=list)
     detected_columns: List[str] = field(default_factory=list)
-    estimated_tokens: int = 0
+    token_count: int = 0
     token_count_estimated: bool = False
     # For document ingestion
     extracted_title: Optional[str] = None
@@ -51,7 +51,7 @@ class PreviewResult:
             "preview_rows": self.preview_rows,
             "row_errors": self.row_errors,
             "detected_columns": self.detected_columns,
-            "estimated_tokens": self.estimated_tokens,
+            "token_count": self.token_count,
             "token_count_estimated": self.token_count_estimated,
             "extracted_title": self.extracted_title,
             "extracted_text_preview": self.extracted_text_preview,
@@ -124,7 +124,7 @@ def preview_document(
         preview_rows=[],
         row_errors=[],
         detected_columns=[],
-        estimated_tokens=extracted.token_count,
+        token_count=extracted.token_count,
         token_count_estimated=extracted.token_count_estimated,
         extracted_title=filename,
         extracted_text_preview=snippet,

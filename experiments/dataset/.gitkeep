@@ -1,0 +1,2 @@
+# Experiment datasets (JSONL format, one record per line).
+# T6.1 (qa_pairs.jsonl) will be added by a human task (40 câu/người × 3 người = 120).
