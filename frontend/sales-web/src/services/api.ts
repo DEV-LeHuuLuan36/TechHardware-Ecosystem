@@ -99,6 +99,12 @@ export const assistantAPI = {
     api.post(`/assistant/messages/${messageId}/feedback`, data),
 };
 
+// T4.4 — UC-C05: load persisted context for a past message.
+export const contextAPI = {
+  forMessage: (messageId: string) =>
+    api.get(`/context/for-message/${messageId}`),
+};
+
 // T4.2 + T4.3 — Content consultation (UC-I03 + UC-I04).
 // Generates FIVE content types. T4.3 added ``marketing_post`` and
 // ``marketing_description``; both go through the same HTTP shape but

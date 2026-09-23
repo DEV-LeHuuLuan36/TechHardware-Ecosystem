@@ -14,13 +14,15 @@
  *   - Demo scenario iPhone 18 50 bo kem phu kien trong quick prompts
  */
 import React, { useEffect, useRef, useState } from 'react';
-import { Bot, Send, Sparkles, ThumbsDown, ThumbsUp, RotateCcw } from 'lucide-react';
+import { Bot, Eye, Send, Sparkles, ThumbsDown, ThumbsUp, RotateCcw } from 'lucide-react';
 import { assistantAPI } from '../services/api';
+import { useAuth } from '../context/AuthContext';
 import type {
   AssistantAskResponse,
   AssistantCitation,
 } from '../types';
 import { CitationPanel } from '../components/CitationPanel';
+import { ContextViewer } from '../components/ContextViewer';
 import { ModeBadge, NoDataBanner } from '../components/ModeBadge';
 
 interface ChatTurn {
@@ -52,10 +54,12 @@ const QUICK_PROMPTS: { label: string; query: string }[] = [
 ];
 
 export const Assistant: React.FC = () => {
+  const { hasRole } = useAuth();
   const [turns, setTurns] = useState<ChatTurn[]>([]);
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [viewerMessageId, setViewerMessageId] = useState<string | null>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -236,39 +240,55 @@ export const Assistant: React.FC = () => {
               )}
 
               {turn.role === 'assistant' && turn.data && (
-                <div className="mt-3 flex items-center gap-2 text-[11px] text-slate-400">
-                  <span>Phản hồi này có hữu ích không?</span>
-                  <button
-                    type="button"
-                    onClick={() => submitFeedback(idx, 'up')}
-                    disabled={turn.feedback === 'sending'}
-                    aria-label="Hữu ích"
-                    className={`p-1 rounded transition-colors ${
-                      turn.feedback === 'up'
-                        ? 'bg-emerald-500/20 text-emerald-300'
-                        : 'hover:bg-slate-700 text-slate-400 hover:text-emerald-300'
-                    } disabled:opacity-50`}
-                  >
-                    <ThumbsUp className="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => submitFeedback(idx, 'down')}
-                    disabled={turn.feedback === 'sending'}
-                    aria-label="Không hữu ích"
-                    className={`p-1 rounded transition-colors ${
-                      turn.feedback === 'down'
-                        ? 'bg-rose-500/20 text-rose-300'
-                        : 'hover:bg-slate-700 text-slate-400 hover:text-rose-300'
-                    } disabled:opacity-50`}
-                  >
-                    <ThumbsDown className="w-3.5 h-3.5" />
-                  </button>
-                  {turn.feedback === 'sending' && (
-                    <span className="text-slate-500">đang gửi…</span>
-                  )}
-                  {turn.feedback === 'failed' && (
-                    <span className="text-rose-400">gửi thất bại</span>
+                <div className="mt-3 flex items-center gap-2 flex-wrap">
+                  {/* Feedback */}
+                  <div className="flex items-center gap-2 text-[11px] text-slate-400">
+                    <span>Phản hồi này có hữu ích không?</span>
+                    <button
+                      type="button"
+                      onClick={() => submitFeedback(idx, 'up')}
+                      disabled={turn.feedback === 'sending'}
+                      aria-label="Hữu ích"
+                      className={`p-1 rounded transition-colors ${
+                        turn.feedback === 'up'
+                          ? 'bg-emerald-500/20 text-emerald-300'
+                          : 'hover:bg-slate-700 text-slate-400 hover:text-emerald-300'
+                      } disabled:opacity-50`}
+                    >
+                      <ThumbsUp className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => submitFeedback(idx, 'down')}
+                      disabled={turn.feedback === 'sending'}
+                      aria-label="Không hữu ích"
+                      className={`p-1 rounded transition-colors ${
+                        turn.feedback === 'down'
+                          ? 'bg-rose-500/20 text-rose-300'
+                          : 'hover:bg-slate-700 text-slate-400 hover:text-rose-300'
+                      } disabled:opacity-50`}
+                    >
+                      <ThumbsDown className="w-3.5 h-3.5" />
+                    </button>
+                    {turn.feedback === 'sending' && (
+                      <span className="text-slate-500">đang gửi…</span>
+                    )}
+                    {turn.feedback === 'failed' && (
+                      <span className="text-rose-400">gửi thất bại</span>
+                    )}
+                  </div>
+
+                  {/* T4.4 — UC-C05: Xem ngữ cảnh (Sales Manager / System Admin only) */}
+                  {hasRole('SALES_MANAGER', 'SYSTEM_ADMIN') && turn.data?.message_id && (
+                    <button
+                      type="button"
+                      onClick={() => setViewerMessageId(turn.data!.message_id!)}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-cyan-500/10 hover:bg-cyan-500/20 border border-cyan-500/30 text-cyan-300 text-[11px] font-medium transition-colors"
+                      title="Xem ngữ cảnh đã gửi cho LLM"
+                    >
+                      <Eye className="w-3 h-3" />
+                      Ngữ cảnh
+                    </button>
                   )}
                 </div>
               )}
@@ -319,6 +339,14 @@ export const Assistant: React.FC = () => {
           <Send className="w-4 h-4" />
         </button>
       </form>
+
+      {/* T4.4 — UC-C05 ContextViewer modal */}
+      {viewerMessageId && (
+        <ContextViewer
+          messageId={viewerMessageId}
+          onClose={() => setViewerMessageId(null)}
+        />
+      )}
     </div>
   );
 };

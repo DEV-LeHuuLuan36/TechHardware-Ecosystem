@@ -113,3 +113,35 @@ export interface FeedbackResponse {
   message_id: string;
 }
 
+// ---------------------------------------------------------------------------
+// T4.4 — UC-C05: Context Viewer (Transparency Tool)
+// ---------------------------------------------------------------------------
+
+export interface ContextSegmentMeta {
+  source_type: 'doc' | 'product' | 'policy' | 'fact';
+  source_id: string;
+  version_no: number | null;
+  original_order_index: number;
+  token_count: number;
+  bm25_score?: number | null;
+  title?: string | null;
+}
+
+export interface ContextBuildData {
+  id: string;
+  snapshot_version: number;
+  mode: 'FULL_CONTEXT' | 'DOS_RAG' | 'NO_DATA';
+  token_budget: number;
+  tokens_used: number;
+  segments: ContextSegmentMeta[];
+  build_latency_ms: number;
+  created_at: string;
+  query: string;
+  F_size: number;
+  R_size: number;
+  P_size: number;
+  D_size: number;
+  /** Full prompt string actually sent to the LLM. */
+  C: string;
+}
+

@@ -10,6 +10,13 @@ GET /api/v1/context/builds/recent
     Authenticated. Lists the most recent ``context_builds`` rows —
     debug helper for ops.
 
+GET /api/v1/context/for-message/{message_id}
+    T4.4 — UC-C05. Sales Manager / System Admin only.
+    Loads the persisted context (C + segments) that was actually sent
+    to the LLM when the message was created. Returns the same shape as
+    ``/context/preview`` so the frontend can render the ContextViewer
+    without re-building.
+
 GET /api/v1/context/budget
     Authenticated. Returns the resolved B_EFF / R_RESERVE /
     OLLAMA_NUM_CTX triple from ``config.llm``.
@@ -21,8 +28,10 @@ from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, status
 
 from config.llm import describe_budget
+from core.rbac import Role, require_role
 from core.security import get_current_user
 from repositories.context_builds import context_build_repo
+from repositories.messages import messages_repo
 from schemas.context import (
     ContextBuildResponse,
     ContextPreviewRequest,
@@ -126,6 +135,56 @@ async def list_recent_builds(
 ) -> List[ContextBuildResponse]:
     rows = await context_build_repo.list_recent(limit=min(limit, 200))
     return [_build_to_response(r) for r in rows]
+
+
+@router.get("/for-message/{message_id}", response_model=ContextBuildResponse)
+async def get_context_for_message(
+    message_id: str,
+    _: dict = Depends(require_role(Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
+) -> ContextBuildResponse:
+    """T4.4 — UC-C05: load the persisted context for an existing message.
+
+    Only Sales Managers and System Admins can see the full prompt (C)
+    because it may contain internal policies and pricing.
+
+    Flow:
+        1. Load the message row to get ``context_build_id``.
+        2. Load the ContextBuild row to get C + segments.
+        3. Return the same shape as ``/context/preview``.
+
+    Error responses:
+        - 404: message does not exist
+        - 404: message has no ``context_build_id`` (NO_DATA or pre-T4.4)
+        - 404: ContextBuild does not exist
+    """
+    # Step 1: load the message.
+    message = await messages_repo.get_by_id(message_id)
+    if not message:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"message {message_id!r} not found",
+        )
+
+    ctx_id = message.get("context_build_id")
+    if not ctx_id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=(
+                f"message {message_id!r} has no context_build_id "
+                "(NO_DATA or created before T4.4)"
+            ),
+        )
+
+    # Step 2: load the ContextBuild.
+    row = await context_build_repo.get_by_id(ctx_id)
+    if not row:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"context_build {ctx_id!r} not found",
+        )
+
+    # Step 3: return in the same shape as /context/preview.
+    return _build_to_response(row)
 
 
 @router.get("/budget")
