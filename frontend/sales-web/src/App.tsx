@@ -13,6 +13,8 @@ import { QuoteBuilder } from './pages/QuoteBuilder';
 import { Login } from './pages/Login';
 import { ContentStudio } from './pages/ContentStudio';
 import { MarketingStudio } from './pages/MarketingStudio';
+import { History } from './pages/History';
+import { TraceView } from './pages/TraceView';
 
 /**
  * Shell — wraps protected pages with Header/Footer + the (currently closed)
@@ -106,6 +108,32 @@ export const App: React.FC = () => {
               <ProtectedRoute allowedRoles={[...ALLOWED]}>
                 <Shell>
                   <MarketingStudio />
+                </Shell>
+              </ProtectedRoute>
+            }
+          />
+
+          {/* T5.1 — history list (UC-L01) */}
+          <Route
+            path="/history"
+            element={
+              <ProtectedRoute allowedRoles={[...ALLOWED]}>
+                <Shell>
+                  <History />
+                </Shell>
+              </ProtectedRoute>
+            }
+          />
+
+          {/* T5.1 — trace view (UC-L02). RBAC enforced server-side; the
+              page renders an inline error if the user's role is not
+              SALES_MANAGER or SYSTEM_ADMIN. */}
+          <Route
+            path="/history/:messageId"
+            element={
+              <ProtectedRoute allowedRoles={[...ALLOWED]}>
+                <Shell>
+                  <TraceView />
                 </Shell>
               </ProtectedRoute>
             }

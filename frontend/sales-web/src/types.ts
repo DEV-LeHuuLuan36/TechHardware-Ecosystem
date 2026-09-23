@@ -145,3 +145,83 @@ export interface ContextBuildData {
   C: string;
 }
 
+// ---------------------------------------------------------------------------
+// T5.1 — History (UC-L01) and Trace (UC-L02)
+// ---------------------------------------------------------------------------
+
+export interface MessageListItem {
+  message_id: string;
+  user_id: string;
+  username: string;
+  user_role: string;
+  query: string | null;
+  content: string | null;
+  outcome: AssistantOutcome | null;
+  mode: AssistantMode | null;
+  snapshot_version: number | null;
+  latency_ms: number | null;
+  prompt_tokens: number | null;
+  completion_tokens: number | null;
+  ttft_ms: number | null;
+  has_citations: boolean;
+  has_feedback: boolean;
+  feedback_rating: 'up' | 'down' | null;
+  created_at: string | null;
+}
+
+export interface MessageListResponse {
+  items: MessageListItem[];
+  total: number;
+}
+
+export interface TracePolicySnapshot {
+  policy_id: string;
+  version_no: number;
+  title: string;
+  approved_at: string | null;
+  tiers: Array<{
+    min_qty: number;
+    max_qty: number | null;
+    percent: number;
+  }>;
+}
+
+export interface TraceCitation {
+  source_type: string;
+  source_id: string;
+  version_no: number | null;
+  title: string | null;
+  snippet: string | null;
+  token_count: number | null;
+}
+
+export interface TraceResponse {
+  message_id: string;
+  conversation_id: string | null;
+  user_id: string;
+  username: string;
+  query: string | null;
+  content: string | null;
+  outcome: AssistantOutcome | null;
+  context_build_id: string | null;
+  snapshot_version: number;
+  snapshot_built_at: string | null;
+  included_doc_versions: Array<{
+    doc_id: string;
+    version_id?: string;
+    version_no: number;
+    title: string;
+    token_count?: number;
+  }>;
+  included_policy_versions: TracePolicySnapshot[];
+  product_data_hash: string | null;
+  mode: AssistantMode | null;
+  token_budget: number | null;
+  tokens_used: number | null;
+  build_latency_ms: number | null;
+  llm_latency_ms: number | null;
+  prompt_tokens: number | null;
+  completion_tokens: number | null;
+  citations: TraceCitation[];
+}
+

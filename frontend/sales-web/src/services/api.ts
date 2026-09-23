@@ -99,6 +99,18 @@ export const assistantAPI = {
     api.post(`/assistant/messages/${messageId}/feedback`, data),
 };
 
+// T5.1 — Sales portal: history (UC-L01) and trace (UC-L02).
+// Trace is RBAC-gated: SALES_MANAGER and SYSTEM_ADMIN only. The
+// caller of ``getTrace`` should check the user's role first.
+export const historyAPI = {
+  list: (limit = 50) =>
+    api.get('/conversations', { params: { limit } }),
+  detail: (messageId: string) =>
+    api.get(`/history/${messageId}`),
+  getTrace: (messageId: string) =>
+    api.get(`/messages/${messageId}/trace`),
+};
+
 // T4.4 — UC-C05: load persisted context for a past message.
 export const contextAPI = {
   forMessage: (messageId: string) =>

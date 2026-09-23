@@ -13,6 +13,7 @@ import {
   User,
   Sparkles,
   Megaphone,
+  History as HistoryIcon,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 
@@ -123,6 +124,12 @@ export const Header: React.FC<HeaderProps> = () => {
               className={`flex items-center gap-1.5 hover:text-violet-400 transition-colors ${isActive('/marketing') ? 'text-violet-400 font-semibold' : ''}`}
             >
               <Megaphone className="w-4 h-4" /> Marketing
+            </Link>
+            <Link
+              to="/history"
+              className={`flex items-center gap-1.5 hover:text-emerald-400 transition-colors ${isActive('/history') ? 'text-emerald-400 font-semibold' : ''}`}
+            >
+              <HistoryIcon className="w-4 h-4" /> Lịch sử
             </Link>
             <Link
               to="/assistant"

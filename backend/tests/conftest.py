@@ -71,6 +71,13 @@ DEMO_USERS = [
     {"username": "sales", "email": "sales@techhardware.com",
      "full_name": "Sales Representative",
      "password": "Sales@2026", "role": "SALES"},
+    # T5.1 IDOR: secondary sales users with the same role.
+    {"username": "sales_a", "email": "sales_a@techhardware.com",
+     "full_name": "Sales A",
+     "password": "SalesA@2026", "role": "SALES"},
+    {"username": "sales_b", "email": "sales_b@techhardware.com",
+     "full_name": "Sales B",
+     "password": "SalesB@2026", "role": "SALES"},
     {"username": "product_admin", "email": "product_admin@techhardware.com",
      "full_name": "Product Administrator",
      "password": "ProdAdm@2026", "role": "PRODUCT_ADMIN"},

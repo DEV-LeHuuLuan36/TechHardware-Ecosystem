@@ -23,6 +23,7 @@ from api.v1.ingestion import router as ingestion_router
 from api.v1.context import router as context_router
 from api.v1.assistant import router as assistant_router
 from api.v1.content import router as content_router
+from api.v1.conversations import router as conversations_router
 
 
 @asynccontextmanager
@@ -73,6 +74,7 @@ app.include_router(ingestion_router, prefix=api_v1_prefix)
 app.include_router(context_router, prefix=api_v1_prefix)
 app.include_router(assistant_router, prefix=api_v1_prefix)
 app.include_router(content_router, prefix=api_v1_prefix)
+app.include_router(conversations_router, prefix=api_v1_prefix)
 app.include_router(health_router, prefix=api_v1_prefix)
 
 # Direct health endpoint for root monitoring
