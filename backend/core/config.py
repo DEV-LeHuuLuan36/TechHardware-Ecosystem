@@ -41,6 +41,12 @@ class Settings(BaseSettings):
     # ``OLLAMA_HTTP_TIMEOUT`` env var; tests set this to a short value
     # so a stuck Ollama daemon fails the test fast instead of hanging.
     OLLAMA_HTTP_TIMEOUT: float = 180.0
+    # NFR-01: keep Ollama model resident in VRAM. Ollama's ``/api/chat``
+    # accepts an integer second count or a duration string ("5m", "1h").
+    # ``-1`` means "never evict" (permanent residency). Default is
+    # permanent so a freshly started daemon does not pay the ~30 s
+    # model-load cost on the first user-facing call after idle.
+    OLLAMA_KEEP_ALIVE: int = -1
     
     # Media / Cloudinary (Optional)
     CLOUDINARY_CLOUD_NAME: str = ""

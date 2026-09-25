@@ -109,6 +109,8 @@ class OllamaProvider(BaseLLMProvider):
                         "model": self.model,
                         "messages": messages,
                         "stream": False,
+                        # NFR-01: see core.config.Settings.OLLAMA_KEEP_ALIVE.
+                        "keep_alive": settings.OLLAMA_KEEP_ALIVE,
                         "options": {
                             "temperature": 0.3,   # Low temperature for factual hardware accuracy
                             "top_p": 0.9,

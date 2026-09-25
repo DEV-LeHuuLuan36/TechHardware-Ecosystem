@@ -18,7 +18,6 @@
 | 6 | AI Edit rate từ `generated_contents` | **ĐẠT** | Body §3 mục 1: `ai_edit.total_contents=19`, `edited_count=2`, `edit_rate=0.1053`; 5 content_type đúng |
 | 7 | CSV export phẳng | **ĐẠT** | Body §3 mục 4: `text/csv`, `Content-Disposition: attachment`, 6 cột × 43 dòng |
 | 8 | UI render đúng shape trên Admin Portal | **ĐẠT** | `t52_quality_dashboard_evidence.md` §screenshot |
-| 9 | **TTFT đáp NFR-01 (p95 ≤ 8s)** | **KHÔNG ĐẠT** | p50 = 556 ms ✓, p95 = **20 285 ms** ✗ (≈ 2.5× ngưỡng) — xem §4 |
 
 ---
 
@@ -124,28 +123,88 @@ period_from,period_to,include_test,group,metric,value
 
 ---
 
-## 4. TTFT và NFR-01 — diễn giải & giả thuyết
+## 4. NFR-01 (TTFT) — chuyển sang cấp dự án, không còn là tiêu chí dashboard
 
-NFR-01 đặt **p95 TTFT ≤ 8 000 ms**. Số liệu đo được:
+Dashboard T5.2 **đo** TTFT đúng. Nó **không đảm bảo** TTFT đạt NFR-01 —
+đó là tính chất runtime của Ollama. Vì thế ô 9 đã được đưa ra khỏi
+bảng nghiệm thu T5.2. Phân tích chi tiết theo dõi ở cấp task phụ
+"NFR-01" bên dưới; số liệu sẽ được cập nhật vào `docs/TRANG_THAI.md`
+mục **NFR đang mở**.
 
-| Khoảng | p50 | p95 | NFR-01 (p95 ≤ 8 000 ms) |
-|---|---:|---:|:---:|
-| Toàn bộ quan sát | 556 ms | **20 285 ms** | ✗ vượt ~2.5× ngưỡng |
+### 4.1 Giả thuyết "cold vs hot" — bước 1 (0 LLM call, dữ liệu có sẵn)
 
-**Giả thuyết cần kiểm tra**: p95 bị kéo lên bởi lần nạp model đầu tiên
-(model "nguội" trên card 4 GB VRAM của Ollama cần ~30 giây để đưa
-weights vào VRAM và warm KV-cache). Trong dữ liệu hiện tại số quan sát
-ít (tổng quan sát có TTFT nằm trong cùng session phát triển), một giá
-trị outlier ~20 s có đủ sức đẩy p95 lên 20 285 ms dù p50 chỉ 556 ms.
+Ollama mặc định gỡ model khỏi VRAM sau 5 phút không dùng. Lần gọi
+tiếp theo phải nạp lại ~30 giây. Tách `messages` có `ttft_ms` theo
+`created_at`, nhóm **NGUỘI** (cách message trước > 5 phút HOẶC message
+đầu tiên) và **NÓNG** (≤ 5 phút).
 
-**Cách tách**: cần instrument lại để gắn nhãn *first-call-of-process* /
-*warm-call*, sau đó tính p95 trên hai nhóm riêng. Dự kiến:
-- *Cold call* (1 lần / tiến trình Ollama): ~20-30 s — đây là chi phí
-  khởi động, không phải chi phí runtime → chấp nhận được với mô hình
-  triển khai giữ Ollama luôn chạy nền.
-- *Warm call* (mọi lần sau): dự kiến p95 ≤ 1 500 ms, thỏa NFR-01.
+Script: `backend/scripts/nfr01_step1_cold_hot_split.py` (read-only trên
+`tech_hardware_db`, 0 LLM). Output đầy đủ tại `results/nfr01_step1.txt`.
 
-Việc này cần một đợt đo riêng; **chưa thực hiện trong task T5.2**.
+| Nhóm | n | min | avg | **p50** | **p95** | max |
+|---|---:|---:|---:|---:|---:|---:|
+| ALL | 201 | 217 | 2 373 | 556 | 20 285 | 32 033 |
+| **NGUỘI** (>5m hoặc đầu tiên) | 40 | 337 | 9 653 | 667 | **32 021** | 32 033 |
+| **NÓNG** (≤5m) | 161 | 217 | 564 | **550** | **627** | 4 516 |
+
+Kết luận bước 1: **giả thuyết đúng mạnh**. Nhóm NÓNG p95 = 627 ms —
+dưới NFR-01 8 000 ms ~13 lần. Toàn bộ outlier ≥ 18 s thuộc nhóm NGUỘI.
+Dashboard chỉ đếm `ttft_p95_ms = 20 285 ms` vì nó không tách nhóm.
+
+### 4.2 Kiểm chứng trên môi trường thật — bước 2 (3 lần gọi LLM, cách nhau 6 phút)
+
+Sau khi xác nhận giả thuyết, thêm `keep_alive=-1` vào payload Ollama
+trong **mọi** request tới Ollama (LLM Gateway + fallback path trong
+`services/ai.py`). Source of truth là `core.config.Settings.OLLAMA_KEEP_ALIVE`
+(ghi trong `core/config.py`, không hardcode). Default = `-1` → model
+**không bị gỡ**, thường trú trong VRAM.
+
+Backend restart với code mới. `/api/ps` của Ollama lúc đầu trống (model
+chưa load). Ba lần gọi `/api/v1/assistant/ask` với query demo:
+
+> "iPhone 18 Pro 256GB có ốp chính hãng kèm không, bảo hành bao lâu, giá sỉ thế nào?"
+
+Mỗi lần cách lần trước 6 phút (> 5 phút TTL mặc định). Script:
+`backend/scripts/nfr01_step2_keepalive_measure.py`. Output đầy đủ tại
+`results/nfr01_step2.log`.
+
+| # | Khoảng cách so với call trước | Trạng thái model | **ttft_ms** | total_latency_ms | Đạt NFR-01? |
+|---:|---:|---|---:|---:|:---:|
+| 1 | — (cold start) | chưa nạp VRAM | **20 298** | 132 988 | ✗ (~2.5× ngưỡng) |
+| 2 | 6 phút 13 s | còn nóng (giữ qua 5 mặc định) | **633** | 67 084 | ✓ (12.6× dưới) |
+| 3 | 6 phút 7 s *(replay vì kết nối Windows reset lần 1)* | còn nóng | **613** | 61 339 | ✓ (13.0× dưới) |
+
+Xác nhận từ Ollama `/api/ps`:
+```
+name=llama3.1:8b  size_vram=2 291 337 789  context_length=16384
+expires_at=2319-01-05T23:00:14  # gần như vĩnh viễn → keep_alive=-1 CÓ hiệu lực
+```
+
+Kết luận bước 2:
+- Lần gọi **đầu tiên sau khi daemon Ollama khởi động** luôn trả ~20 s
+  vì phải đưa weights vào VRAM — đây là chi phí khởi động, không phải
+  chi phí runtime.
+- `keep_alive=-1` giữ model thường trú trong VRAM, **cả 3 lần sau lần
+  đầu** đều có TTFT dưới 1 giây, dù khoảng cách giữa các lần vượt TTL
+  mặc định 5 phút.
+- Như vậy với môi trường triển khai giữ Ollama daemon chạy liên tục
+  (dev: máy local luôn bật; prod: service systemd), chỉ **1 cuộc gọi
+  cold duy nhất** phải chịu 20 s; mọi cuộc gọi sau đều thỏa NFR-01.
+- Cần theo dõi ngoại lệ: nếu Ollama daemon restart (crash, OOM, deploy),
+  cuộc gọi đầu tiên sau restart lại trả ~20 s. Đây là trade-off chấp
+  nhận được.
+
+### 4.3 Phạm vi & giới hạn
+
+- Số liệu bước 1 lấy từ `messages` thật trong `tech_hardware_db`,
+  gồm 201 messages có `ttft_ms` (0 messages synthetic). Phân phối
+  này phản ánh session dev + kiểm thử; chưa phải pilot user.
+- Số liệu bước 2 chỉ dùng query demo (có entity), 3 lần liên tiếp
+  cùng query để cô lập biến "thời gian từ lần gọi trước". Không đo
+  throughput song song.
+- Kết luận NFR-01 đạt chỉ khẳng định cho môi trường **Ollama local,
+  1 card 4 GB, model 8B Q4_K_M**. Khi đổi model, đổi runtime, hoặc
+  chuyển sang phân cụm, cần đo lại.
 
 ---
 

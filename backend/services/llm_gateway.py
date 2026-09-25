@@ -185,6 +185,11 @@ class LLMGateway:
             "model": model,
             "messages": messages,
             "stream": bool(req.stream),
+            # NFR-01: keep the model resident in VRAM. ``-1`` means
+            # permanent (Ollama never evicts between requests), so the
+            # first call after daemon startup does not pay the ~30 s
+            # model-load cost. Source of truth: core.config.Settings.
+            "keep_alive": settings.OLLAMA_KEEP_ALIVE,
             "options": {
                 "temperature": float(req.temperature),
                 "top_p": float(req.top_p),

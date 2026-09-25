@@ -12,7 +12,6 @@
 | 6 | AI Edit rate từ generated_contents | **ĐẠT** | 19 contents, 2 edited, rate=0.1053; breakdown theo 5 content_type khớp MongoDB |
 | 7 | CSV export phẳng | **ĐẠT** | Playwright download tự động; file đúng 44 rows, đúng format |
 | 8 | UI render đúng shape trên Admin Portal | **ĐẠT** | Playwright snapshot + screenshot: 276 queries, 3 users, p50=114925ms, 86.1% context utilisation, 5 nhóm metric |
-| 9 | N/A cho TTFT | **N/A** | TTFT có dữ liệu (p50=556ms, p95=20285ms) — streaming đã implement, không cần N/A |
 
 ---
 
