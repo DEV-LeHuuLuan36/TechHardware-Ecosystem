@@ -13,6 +13,7 @@ Kịch bản:
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import sys
 from datetime import datetime
@@ -203,6 +204,8 @@ async def main():
         )
         print(f"HTTP {res_trace.status_code}")
         trace = res_trace.json()
+        # Print full response body for evidence
+        print(f"Response body:\n{json.dumps(trace, indent=2, ensure_ascii=False, default=str)}")
 
         doc_versions = trace.get("included_doc_versions") or []
         print(f"included_doc_versions: {doc_versions}")
@@ -228,6 +231,8 @@ async def main():
         )
         print(f"HTTP {res_cit.status_code}")
         cit_body = res_cit.json()
+        # Print full response body for evidence
+        print(f"Response body:\n{json.dumps(cit_body, indent=2, ensure_ascii=False, default=str)}")
 
         citations = cit_body.get("citations") or []
         print(f"citations count: {len(citations)}")
