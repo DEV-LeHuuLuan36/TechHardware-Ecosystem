@@ -346,3 +346,82 @@ export const ingestionAPI = {
     headers: { 'Content-Type': 'multipart/form-data' },
   }),
 };
+
+// T5.2 — Quality Dashboard API (UC-L03, UC-L04).
+export interface DashboardPeriod {
+  from: string;
+  to: string;
+  include_test: boolean;
+}
+
+export interface UsageMetrics {
+  total_queries: number;
+  active_users: number;
+  queries_per_day: Array<{ date: string; count: number }>;
+}
+
+export interface QualityMetrics {
+  citation_rate: number;
+  positive_feedback_rate: number;
+  total_with_feedback: number;
+  no_data_rate: number;
+  corrected_rate: number;
+}
+
+export interface PerformanceMetrics {
+  latency_p50_ms: number;
+  latency_p95_ms: number;
+  ttft_available: boolean;
+  ttft_p50_ms: number | null;
+  ttft_p95_ms: number | null;
+  context_utilisation: number;
+  b_eff: number;
+}
+
+export interface DataQualityMetrics {
+  pending_approval_docs: number;
+  expired_superseded_docs: number;
+  top_no_data_queries: Array<{ query: string; count: number }>;
+}
+
+export interface AIEditMetrics {
+  total_contents: number;
+  edited_count: number;
+  edit_rate: number;
+  by_content_type: Array<{
+    content_type: string;
+    total: number;
+    edited_count: number;
+    edit_rate: number;
+  }>;
+}
+
+export interface QualityDashboardData {
+  period: DashboardPeriod;
+  usage: UsageMetrics;
+  quality: QualityMetrics;
+  performance: PerformanceMetrics;
+  data_quality: DataQualityMetrics;
+  ai_edit: AIEditMetrics;
+}
+
+export const dashboardAPI = {
+  getQuality: (params?: {
+    from_date?: string;
+    to_date?: string;
+    include_test?: boolean;
+  }) => api.get<QualityDashboardData>('/dashboard/quality', { params }),
+  exportCsv: (params?: {
+    from_date?: string;
+    to_date?: string;
+    include_test?: boolean;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.from_date) qs.set('from_date', params.from_date);
+    if (params?.to_date) qs.set('to_date', params.to_date);
+    if (params?.include_test) qs.set('include_test', 'true');
+    return api.get(`/dashboard/quality/export.csv?${qs.toString()}`, {
+      responseType: 'blob',
+    });
+  },
+};

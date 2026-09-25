@@ -17,6 +17,7 @@ import {
   ExternalLink,
   KeyRound,
   ShieldAlert,
+  BarChartHorizontal,
 } from 'lucide-react';
 import { useAuth, Role } from '../context/AuthContext';
 
@@ -58,6 +59,8 @@ const NAV_ITEMS: NavItem[] = [
     allowedRoles: ['SALES_MANAGER', 'SYSTEM_ADMIN'] },
   { name: 'AI / LLM Settings', path: '/ai-settings', icon: Bot,
     allowedRoles: ['SYSTEM_ADMIN'] },
+  { name: 'Quality Dashboard', path: '/quality', icon: BarChartHorizontal,
+    allowedRoles: ['SALES_MANAGER', 'SYSTEM_ADMIN'] },
   { name: 'Users & RBAC', path: '/users', icon: Users,
     allowedRoles: ['SYSTEM_ADMIN'] },
 ];

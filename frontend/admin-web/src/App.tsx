@@ -17,6 +17,7 @@ import { PolicyManager } from './pages/admin/PolicyManager';
 import { PolicyApproval } from './pages/admin/PolicyApproval';
 import { Ingestion } from './pages/admin/Ingestion';
 import { AISettings } from './pages/AISettings';
+import { QualityDashboard } from './pages/QualityDashboard';
 import { Users } from './pages/Users';
 import { ChangePassword } from './pages/ChangePassword';
 
@@ -31,6 +32,7 @@ const SALES_OR_HIGHER: Role[] = [
   ROLES.SALES_MANAGER,
   ROLES.SYSTEM_ADMIN,
 ];
+const SM_OR_ADMIN: Role[] = [ROLES.SALES_MANAGER, ROLES.SYSTEM_ADMIN];
 
 export const App: React.FC = () => {
   return (
@@ -170,6 +172,18 @@ export const App: React.FC = () => {
             <ProtectedRoute allowedRoles={ADMIN_ONLY}>
               <AdminLayout>
                 <Users />
+              </AdminLayout>
+            </ProtectedRoute>
+          }
+        />
+
+        {/* T5.2 — Quality Dashboard (UC-L03, UC-L04). Manager + Admin only. */}
+        <Route
+          path="/quality"
+          element={
+            <ProtectedRoute allowedRoles={SM_OR_ADMIN}>
+              <AdminLayout>
+                <QualityDashboard />
               </AdminLayout>
             </ProtectedRoute>
           }
