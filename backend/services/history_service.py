@@ -167,7 +167,16 @@ async def get_message_trace(
         if sv:
             snap = await knowledge_snapshot_repo.get_by_version(int(sv))
             if snap:
-                trace["included_doc_versions"] = snap.get("included_doc_versions") or []
+                doc_vers = snap.get("included_doc_versions") or []
+                # Sanitize: ensure doc_id and version_id are strings
+                # (ObjectId coming from Mongo would break the FE JSON
+                # schema — included_doc_versions.doc_id must be str).
+                for d in doc_vers:
+                    if d.get("doc_id") is not None:
+                        d["doc_id"] = str(d["doc_id"])
+                    if d.get("version_id") is not None:
+                        d["version_id"] = str(d["version_id"])
+                trace["included_doc_versions"] = doc_vers
                 trace["included_policy_versions"] = snap.get("included_policy_versions") or []
 
         # Policy snapshots from context_build (BR-10).
@@ -198,7 +207,7 @@ async def get_message_trace(
             seg = seg_map.get(key, {})
             trace_citations.append({
                 "source_type": c.get("source_type"),
-                "source_id": c.get("source_id"),
+                "source_id": str(c.get("source_id") or ""),
                 "version_no": c.get("version_no"),
                 "title": c.get("title"),
                 "snippet": _extract_snippet(c.get("excerpt")),

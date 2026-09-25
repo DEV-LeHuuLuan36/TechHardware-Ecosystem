@@ -444,7 +444,13 @@ async def _enrich_citations(
             cursor = db["document_versions"].find(
                 {
                     "document_id": {"$in": string_doc_ids},
-                    "status": "Approved",
+                    # BR-10 fix: query all non-rejected statuses, not just
+                    # Approved. The cited version_no may refer to a
+                    # Superseded version (e.g. v3 cited before v4 was
+                    # approved); querying only Approved would return no
+                    # excerpt for Superseded versions, silently losing
+                    # the provenance excerpt.
+                    "status": {"$in": ["Approved", "Superseded"]},
                 },
                 {"document_id": 1, "version_no": 1, "approved_at": 1,
                  "content_text": 1},

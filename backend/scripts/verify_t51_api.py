@@ -6,6 +6,9 @@ import os
 import sys
 from datetime import datetime
 
+# MUST set before importing anything that calls core.database / core.config.
+os.environ["MONGODB_DATABASE"] = "tech_hardware_test"
+
 backend_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if backend_dir not in sys.path:
     sys.path.insert(0, backend_dir)
