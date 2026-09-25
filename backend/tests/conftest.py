@@ -179,7 +179,26 @@ async def _seed_catalog() -> AsyncIterator[None]:
     The :class:`MONGODB_DATABASE` env override set in conftest top
     routes this seed into ``tech_hardware_test`` — production data is
     never touched.
+
+    T5.2 conftest-fix: wipe the THREE collections this seed touches
+    (``products``, ``categories``, ``discount_policies``) BEFORE the
+    seed runs, on the same fixture, so catalog state is identical
+    regardless of test ordering. Previously, ``discount_policies``
+    leaked between tests and ``products`` could hit ``DuplicateKeyError``
+    on ``slug_1`` when a previous test had already inserted the same
+    slug under a different ``_id``.
     """
+    client = AsyncIOMotorClient(settings.MONGODB_URI, serverSelectionTimeoutMS=5000)
+    try:
+        db = client[settings.MONGODB_DATABASE]
+        # Wipe the three collections the seed writes into, so the seed
+        # ALWAYS starts from an empty state and never collides with
+        # documents left behind by earlier tests.
+        for coll in ("products", "categories", "discount_policies"):
+            await db[coll].delete_many({})
+    finally:
+        client.close()
+
     import importlib
 
     sd = importlib.import_module("scripts.seed_data")
