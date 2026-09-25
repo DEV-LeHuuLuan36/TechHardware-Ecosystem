@@ -1,0 +1,9 @@
+HTTP 200
+date: Fri, 25 Sep 2026 15:33:37 GMT
+server: uvicorn
+content-length: 1367
+content-type: application/json
+connection: close
+
+--- BODY ---
+{"period":{"from":"2026-09-18T15:33:38.270029+00:00","to":"2026-09-25T15:33:38.270029+00:00","include_test":false},"usage":{"total_queries":276,"active_users":3,"queries_per_day":[{"date":"2026-09-19","count":17},{"date":"2026-09-20","count":255},{"date":"2026-09-21","count":3},{"date":"2026-09-22","count":1}]},"quality":{"citation_rate":1.0,"positive_feedback_rate":1.0,"total_with_feedback":3,"no_data_rate":0.0181,"corrected_rate":0.1304},"performance":{"latency_p50_ms":114925,"latency_p95_ms":175984,"ttft_p50_ms":556,"ttft_p95_ms":20285,"ttft_available":true,"context_utilisation":0.8612,"b_eff":13884},"data_quality":{"pending_approval_docs":0,"expired_superseded_docs":0,"top_no_data_queries":[{"count":2,"query":"tư vấn giúp em"},{"count":1,"query":"may giat Samsung gia bao nhieu"},{"count":1,"query":"abc xyz qwerty hello world"},{"count":1,"query":"tư vấn giúp tôi"}]},"ai_edit":{"total_contents":19,"edited_count":2,"edit_rate":0.1053,"by_content_type":[{"content_type":"cskh_script","total":1,"edited_count":0,"edit_rate":0.0},{"content_type":"customer_reply","total":5,"edited_count":1,"edit_rate":0.2},{"content_type":"marketing_description","total":11,"edited_count":0,"edit_rate":0.0},{"content_type":"marketing_post","total":1,"edited_count":0,"edit_rate":0.0},{"content_type":"quote_email","total":1,"edited_count":1,"edit_rate":1.0}]}}

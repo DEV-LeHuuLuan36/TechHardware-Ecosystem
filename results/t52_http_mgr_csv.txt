@@ -1,0 +1,17 @@
+HTTP 200
+date: Fri, 25 Sep 2026 15:33:37 GMT
+server: uvicorn
+content-disposition: attachment; filename=quality_dashboard.csv
+content-type: text/csv; charset=utf-8
+connection: close
+transfer-encoding: chunked
+
+--- BODY ---
+period_from,period_to,include_test,group,metric,value
+2026-09-18T15:33:38.578982+00:00,2026-09-25T15:33:38.578982+00:00,False,usage,total_queries,276
+2026-09-18T15:33:38.578982+00:00,2026-09-25T15:33:38.578982+00:00,False,usage,active_users,3
+2026-09-18T15:33:38.578982+00:00,2026-09-25T15:33:38.578982+00:00,False,usage,queries_per_day_2026-09-19,17
+2026-09-18T15:33:38.578982+00:00,2026-09-25T15:33:38.578982+00:00,False,usage,queries_per_day_2026-09-20,255
+2026-09-18T15:33:38.578982+00:00,2026-09-25T15:33:38.578982+00:00,False,usage,queries_per_day_2026-09-21,3
+
+[truncated; full CSV has 43 lines]
