@@ -215,40 +215,50 @@ class TestSpecCheckWiring:
 # Repository — spec_warnings persistence
 # ===========================================================================
 
-@pytest.mark.skipif(
-    "RUN_DB_TESTS" not in os.environ,
-    reason="Set RUN_DB_TESTS=1 to run MongoDB-backed repo tests",
-)
 class TestGeneratedContentsRepoSpecWarnings:
     @pytest.mark.asyncio
     async def test_create_with_spec_warnings_persists(self) -> None:
-        from core.database import get_database
+        from motor.motor_asyncio import AsyncIOMotorClient
+        from core import database as _db_mod
+        from core.config import settings
         from repositories.generated_contents import generated_contents_repo
 
-        db = get_database()
-        if db is None:
-            pytest.skip("MongoDB not available")
-
-        doc = {
-            "user_id": "test-user-spec-001",
-            "user_role": "SALES",
-            "content_type": "marketing_post",
-            "source_query": "Bài Facebook quảng cáo.",
-            "content_generated": "draft.",
-            "content_final": None,
-            "context_build_id": "ctx-spec-1",
-            "snapshot_version": 1,
-            "target_product_id": "abc",
-            "channel": "facebook",
-            "spec_warnings": ["[BR-09] Wi-Fi 7 không có trong DB"],
-        }
-        created = await generated_contents_repo.create(doc)
-        doc_id = created["id"]
+        client = AsyncIOMotorClient(
+            settings.MONGODB_URI, serverSelectionTimeoutMS=5000
+        )
         try:
-            row = await generated_contents_repo.get_by_id(doc_id)
-            assert row is not None
-            assert row.get("spec_warnings") == ["[BR-09] Wi-Fi 7 không có trong DB"]
-            assert row.get("target_product_id") == "abc"
-            assert row.get("channel") == "facebook"
+            try:
+                client.admin.command("ping")
+            except Exception:
+                pytest.skip("MongoDB not available")
+
+            _db_mod.db_instance.client = client
+            _db_mod.db_instance.db = client[settings.MONGODB_DATABASE]
+
+            doc = {
+                "user_id": "test-user-spec-001",
+                "user_role": "SALES",
+                "content_type": "marketing_post",
+                "source_query": "Bài Facebook quảng cáo.",
+                "content_generated": "draft.",
+                "content_final": None,
+                "context_build_id": "ctx-spec-1",
+                "snapshot_version": 1,
+                "target_product_id": "abc",
+                "channel": "facebook",
+                "spec_warnings": ["[BR-09] Wi-Fi 7 không có trong DB"],
+            }
+            created = await generated_contents_repo.create(doc)
+            doc_id = created["id"]
+            try:
+                row = await generated_contents_repo.get_by_id(doc_id)
+                assert row is not None
+                assert row.get("spec_warnings") == [
+                    "[BR-09] Wi-Fi 7 không có trong DB"
+                ]
+                assert row.get("target_product_id") == "abc"
+                assert row.get("channel") == "facebook"
+            finally:
+                await generated_contents_repo.delete(doc_id)
         finally:
-            await generated_contents_repo.delete(doc_id)
+            client.close()

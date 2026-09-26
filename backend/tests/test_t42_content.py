@@ -379,83 +379,112 @@ class TestGenerateContentOrchestrator:
 # Repo — CRUD with real MongoDB (uses existing dev DB)
 # ===========================================================================
 
-@pytest.mark.skipif(
-    "RUN_DB_TESTS" not in os.environ,
-    reason="Set RUN_DB_TESTS=1 to run MongoDB-backed repo tests",
-)
 class TestGeneratedContentsRepo:
     @pytest.mark.asyncio
     async def test_create_get_patch_delete(self) -> None:
-        from core.database import get_database
+        from motor.motor_asyncio import AsyncIOMotorClient
+        from core import database as _db_mod
+        from core.config import settings
         from repositories.generated_contents import generated_contents_repo
 
-        db = get_database()
-        if db is None:
-            pytest.skip("MongoDB not available")
-
-        doc = {
-            "user_id": "test-user-uuid",
-            "user_role": "SALES",
-            "content_type": "cskh_script",
-            "source_query": "Khách hỏi bảo hành.",
-            "content_generated": "Bảo hành 12 tháng.",
-            "content_final": None,
-            "context_build_id": "ctx-1",
-            "snapshot_version": 1,
-        }
-        created = await generated_contents_repo.create(doc)
-        doc_id = created["id"]
-        assert doc_id
-
-        row = await generated_contents_repo.get_by_id(doc_id)
-        assert row is not None
-        assert row["content_generated"] == "Bảo hành 12 tháng."
-        assert row["content_final"] is None
-        assert row["created_at"] is not None
-
-        # PATCH must NOT touch content_generated
-        ok = await generated_contents_repo.patch_content(
-            doc_id, content="Bảo hành 12 tháng (Sales sửa).", title="Kịch bản BH"
+        client = AsyncIOMotorClient(
+            settings.MONGODB_URI, serverSelectionTimeoutMS=5000
         )
-        assert ok is True
-        row2 = await generated_contents_repo.get_by_id(doc_id)
-        assert row2["content_final"] == "Bảo hành 12 tháng (Sales sửa)."
-        assert row2["content_generated"] == "Bảo hành 12 tháng."  # unchanged
-        assert row2["edited_at"] is not None
-        assert row2["title"] == "Kịch bản BH"
+        try:
+            try:
+                client.admin.command("ping")  # confirm reachable; raises if not
+            except Exception:
+                pytest.skip("MongoDB not available")
 
-        # Cleanup
-        assert await generated_contents_repo.delete(doc_id) is True
-        assert await generated_contents_repo.get_by_id(doc_id) is None
+            # GeneratedContentsRepo.coll reads the module-level singleton
+            # ``db_instance.db`` (set by ``connect_to_mongo`` at app lifespan).
+            # Tests don't run that lifespan, so we inject the test db directly.
+            _db_mod.db_instance.client = client
+            _db_mod.db_instance.db = client[settings.MONGODB_DATABASE]
+
+            doc = {
+                "user_id": "test-user-uuid",
+                "user_role": "SALES",
+                "content_type": "cskh_script",
+                "source_query": "Khách hỏi bảo hành.",
+                "content_generated": "Bảo hành 12 tháng.",
+                "content_final": None,
+                "context_build_id": "ctx-1",
+                "snapshot_version": 1,
+            }
+            created = await generated_contents_repo.create(doc)
+            doc_id = created["id"]
+            assert doc_id
+
+            row = await generated_contents_repo.get_by_id(doc_id)
+            assert row is not None
+            assert row["content_generated"] == "Bảo hành 12 tháng."
+            assert row["content_final"] is None
+            assert row["created_at"] is not None
+
+            # PATCH must NOT touch content_generated
+            ok = await generated_contents_repo.patch_content(
+                doc_id,
+                content="Bảo hành 12 tháng (Sales sửa).",
+                title="Kịch bản BH",
+            )
+            assert ok is True
+            row2 = await generated_contents_repo.get_by_id(doc_id)
+            assert row2["content_final"] == "Bảo hành 12 tháng (Sales sửa)."
+            assert row2["content_generated"] == "Bảo hành 12 tháng."  # unchanged
+            assert row2["edited_at"] is not None
+            assert row2["title"] == "Kịch bản BH"
+
+            # Cleanup
+            assert await generated_contents_repo.delete(doc_id) is True
+            assert await generated_contents_repo.get_by_id(doc_id) is None
+        finally:
+            client.close()
 
     @pytest.mark.asyncio
     async def test_list_filters_by_user(self) -> None:
-        from core.database import get_database
+        from motor.motor_asyncio import AsyncIOMotorClient
+        from core import database as _db_mod
+        from core.config import settings
         from repositories.generated_contents import generated_contents_repo
 
-        db = get_database()
-        if db is None:
-            pytest.skip("MongoDB not available")
+        client = AsyncIOMotorClient(
+            settings.MONGODB_URI, serverSelectionTimeoutMS=5000
+        )
+        try:
+            try:
+                client.admin.command("ping")
+            except Exception:
+                pytest.skip("MongoDB not available")
 
-        # Seed 3 docs for user A, 1 for user B
-        for i in range(3):
+            _db_mod.db_instance.client = client
+            _db_mod.db_instance.db = client[settings.MONGODB_DATABASE]
+
+            # Seed 3 docs for user A, 1 for user B
+            for i in range(3):
+                await generated_contents_repo.create({
+                    "user_id": "user-A",
+                    "content_type": "customer_reply",
+                    "source_query": f"Q{i}",
+                    "content_generated": f"draft {i}",
+                })
             await generated_contents_repo.create({
-                "user_id": "user-A",
-                "content_type": "customer_reply",
-                "source_query": f"Q{i}",
-                "content_generated": f"draft {i}",
+                "user_id": "user-B",
+                "content_type": "quote_email",
+                "source_query": "Q",
+                "content_generated": "draft",
             })
-        await generated_contents_repo.create({
-            "user_id": "user-B",
-            "content_type": "quote_email",
-            "source_query": "Q",
-            "content_generated": "draft",
-        })
 
-        items, total = await generated_contents_repo.list_by_user("user-A", limit=10)
-        assert total >= 3
-        assert all(it["user_id"] == "user-A" for it in items)
+            items, total = await generated_contents_repo.list_by_user(
+                "user-A", limit=10
+            )
+            assert total >= 3
+            assert all(it["user_id"] == "user-A" for it in items)
 
-        items_b, total_b = await generated_contents_repo.list_by_user("user-B", limit=10)
-        assert total_b >= 1
-        assert all(it["user_id"] == "user-B" for it in items_b)
+            items_b, total_b = await generated_contents_repo.list_by_user(
+                "user-B", limit=10
+            )
+            assert total_b >= 1
+            assert all(it["user_id"] == "user-B" for it in items_b)
+        finally:
+            client.close()
