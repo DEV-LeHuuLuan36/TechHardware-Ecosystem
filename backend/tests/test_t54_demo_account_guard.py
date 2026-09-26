@@ -43,16 +43,25 @@ def test_demo_seed_passwords_matches_seed_users_script():
 
 
 @pytest.mark.asyncio
-async def test_verify_no_demo_passwords_no_db_is_noop():
-    """Without a DB the guard must skip silently (test fixture)."""
-    import app.main as m
+async def test_verify_no_demo_passwords_no_db_is_noop(monkeypatch):
+    """Without a DB the guard must skip silently (test fixture).
 
-    # ``get_database`` returns ``None`` when Mongo is not connected —
-    # exactly the situation when ``_verify_no_demo_passwords`` is
-    # called from a unit test that never opens the DB. The guard
-    # must not crash in that path.
-    rc = await m._verify_no_demo_passwords()
-    assert rc is None
+    The conftest session-scoped fixture connects Mongo on the first
+    test that needs it, so a real DB handle may already be cached on
+    ``core.database.db_instance`` when this test runs. We patch the
+    handle to ``None`` so we exercise the "no DB at startup" path
+    the guard takes in unit tests / minimal apps.
+    """
+    import app.main as m
+    from core import database as db_mod
+
+    original_db = db_mod.db_instance.db
+    db_mod.db_instance.db = None
+    try:
+        rc = await m._verify_no_demo_passwords()
+        assert rc is None
+    finally:
+        db_mod.db_instance.db = original_db
 
 
 @pytest.mark.asyncio
