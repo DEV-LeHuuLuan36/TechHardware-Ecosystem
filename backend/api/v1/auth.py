@@ -1,8 +1,20 @@
-from fastapi import APIRouter, HTTPException, status, Depends
 from datetime import datetime
+
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+
+from core.client_ip import real_client_ip
 from core.database import get_database
-from core.security import verify_password, get_password_hash, create_access_token, get_current_user
-from schemas import UserCreate, UserLogin, UserResponse, Token, PasswordChange
+from core.security import (
+    create_access_token,
+    get_current_user,
+    get_password_hash,
+    verify_password,
+)
+from middleware.rate_limit import (
+    login_fail_limiter,
+    rate_limit_login_dep,
+)
+from schemas import PasswordChange, Token, UserCreate, UserLogin, UserResponse
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -39,23 +51,50 @@ async def register(user_in: UserCreate):
     return UserResponse(**user_dict)
 
 
-@router.post("/login", response_model=Token)
-async def login(credentials: UserLogin):
-    """UC-A02: authenticate with username (or email) + password."""
+_LOGIN_DEPS = [Depends(rate_limit_login_dep)]
+
+
+@router.post("/login", response_model=Token, dependencies=_LOGIN_DEPS)
+async def login(
+    credentials: UserLogin,
+    request: Request,
+):
+    """UC-A02: authenticate with username (or email) + password.
+
+    T5.4 — the route is gated by ``rate_limit_login_dep`` which
+    counts every call. A successful login resets the per-IP counter
+    so legitimate retries (typo in the username field) do not eat
+    into the 5-attempts-per-15-minutes budget.
+    """
     db = get_database()
     user = await db["users"].find_one({
         "$or": [{"username": credentials.username}, {"email": credentials.username}]
     })
-    if not user or not verify_password(credentials.password, user.get("hashed_password", "")):
+    ip = real_client_ip(request)
+
+    if (
+        not user
+        or not verify_password(credentials.password, user.get("hashed_password", ""))
+    ):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Incorrect username/email or password",
         )
     if not user.get("is_active", True):
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Account is deactivated")
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Account is deactivated",
+        )
+
+    # Successful login — clear the counter so a legitimate user is
+    # not penalised by their next visit. The dep has already
+    # incremented for this call; ``reset`` wipes it.
+    await login_fail_limiter.reset(ip)
 
     user["id"] = str(user["_id"])
-    token = create_access_token({"sub": user["username"], "role": user.get("role", "SALES")})
+    token = create_access_token(
+        {"sub": user["username"], "role": user.get("role", "SALES")}
+    )
     return Token(
         access_token=token,
         token_type="bearer",
@@ -99,4 +138,3 @@ async def change_password(payload: PasswordChange, current_user: dict = Depends(
         {"$set": {"hashed_password": get_password_hash(payload.new_password)}},
     )
     # 204 -> FastAPI returns empty body; do not include any data.
-    return None

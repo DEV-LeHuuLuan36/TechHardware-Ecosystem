@@ -169,14 +169,50 @@ Write-Host "  + Sales preview  http://localhost:4173" -ForegroundColor Green
 
 # --- Tunnel ---
 if ($Tunnel) {
-    Start-Process powershell -ArgumentList @(
+    # Tunnel URL needs to be discoverable to whoever rebuilds the
+    # frontend (VITE_API_BASE_URL), so we capture it from the
+    # cloudflared log and persist it to results/current_tunnel_url.txt
+    # AND echo it to the user's stdout.
+    $resultsDir = Join-Path $root "results"
+    if (-not (Test-Path $resultsDir)) {
+        New-Item -ItemType Directory -Path $resultsDir | Out-Null
+    }
+    $tunnelUrlFile = Join-Path $resultsDir "current_tunnel_url.txt"
+
+    Write-Host "  ...   Dang khoi dong cloudflared va cho URL..." -ForegroundColor DarkGray
+    # cloudflared in `--url` mode prints the *.trycloudflare.com URL to
+    # stderr/stdout. Run it in the foreground with -Wait so we can
+    # grep the URL line, then detach into a background window.
+    $tunnelLog = Join-Path $env:TEMP "cloudflared_t54_$([guid]::NewGuid()).log"
+    $proc = Start-Process powershell -ArgumentList @(
         "-NoExit", "-Command",
-        "Write-Host 'TUNNEL — chi expose BACKEND, khong expose Ollama' -ForegroundColor Yellow; " +
-        "cloudflared tunnel --url http://127.0.0.1:8000"
-    )
-    Write-Host "  + Tunnel         xem URL trong cua so cloudflared" -ForegroundColor Green
+        "cloudflared tunnel --url http://127.0.0.1:8000 2>&1 | Tee-Object -FilePath '$tunnelLog'"
+    ) -PassThru
+    # Poll up to ~30 s for the URL line.
+    $tunnelUrl = $null
+    for ($i = 0; $i -lt 30; $i++) {
+        Start-Sleep -Seconds 1
+        if (Test-Path $tunnelLog) {
+            $match = Select-String -Path $tunnelLog -Pattern "https://[a-zA-Z0-9-]+\.trycloudflare\.com" -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($match) {
+                $tunnelUrl = $match.Matches[0].Value
+                break
+            }
+        }
+    }
+    if ($tunnelUrl) {
+        Set-Content -Path $tunnelUrlFile -Value $tunnelUrl -Encoding UTF8
+        Write-Host ""
+        Write-Host "  TUNNEL URL: $tunnelUrl" -ForegroundColor Cyan
+        Write-Host "  (da ghi vao $tunnelUrlFile)" -ForegroundColor DarkGray
+        Write-Host ""
+        Write-Host "  Dat URL nay vao VITE_API_BASE_URL roi build lai frontend." -ForegroundColor DarkGray
+    } else {
+        Write-Host "  CANH BAO: Khong lay duoc URL tu cloudflared sau 30 s." -ForegroundColor Yellow
+        Write-Host "            Xem cua so cloudflared hoac file $tunnelLog." -ForegroundColor Yellow
+    }
     Write-Host ""
-    Write-Host "  Lay URL tunnel, dat vao VITE_API_BASE_URL cua frontend roi build lai." -ForegroundColor DarkGray
+    Write-Host "  + Tunnel         xem URL trong cua so cloudflared" -ForegroundColor Green
 }
 
 Write-Host ""

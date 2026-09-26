@@ -43,6 +43,17 @@ from core.config import settings
 # Plaintext passwords live in docs/TAI_KHOAN.md (gitignored). Mirrored
 # here only because this verify script lives in scripts/ which is
 # committed; passlib hashes on the seed side.
+
+#: Public list of plaintext demo passwords. ``app.main.DEMO_SEED_PASSWORDS``
+#: must contain the same set so the prod startup guard (bcrypt-verify)
+#: can refuse to boot when any seeded account still uses one of these.
+DEMO_PASSWORDS: tuple[str, ...] = (
+    "Sales@2026",
+    "ProdAdm@2026",
+    "SalesMgr@2026",
+    "SysAdm@2026",
+)
+
 DEMO_USERS = [
     {
         "username": "sales",
@@ -85,6 +96,14 @@ def _now():
 
 
 async def main() -> None:
+    if settings.ENV == "prod":
+        raise RuntimeError(
+            "scripts/seed_users.py refuses to run when ENV=prod: the demo "
+            "passwords it inserts are hard-coded and would let the prod "
+            "guard (app.main._verify_no_demo_passwords) refuse to start. "
+            "Provision real users via POST /auth/register (and a SYSTEM_ADMIN "
+            "promotion via POST /users/) instead."
+        )
     client = AsyncIOMotorClient(settings.MONGODB_URI, serverSelectionTimeoutMS=5000)
     db = client[settings.MONGODB_DATABASE]
     print(f"[users] target db = {settings.MONGODB_DATABASE}")

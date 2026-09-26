@@ -19,13 +19,19 @@ two properties together cover NFR-10 and BR-08.
 """
 from __future__ import annotations
 
+import asyncio
+import json
 import re
 import time
+from collections.abc import AsyncIterator
 from datetime import datetime
-from typing import Any, Optional
+from typing import Any
+
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi.responses import StreamingResponse
 
 from core.security import get_current_user
-from fastapi import APIRouter, Depends, HTTPException, status
+from middleware.rate_limit import rate_limit_assistant_dep
 from repositories.context_builds import context_build_repo
 from repositories.documents import audit_log_repo
 from repositories.messages import messages_repo
@@ -42,7 +48,28 @@ from services.answer_validator import (
     ValidationFinding,
     validate_answer,
 )
+from services.assistant_queue import AssistantQueue
 from services.llm_gateway import LLMRequest, llm_gateway
+
+# T5.4 — single global queue instance. Imported lazily by the
+# streaming endpoint so unit tests that exercise ``AssistantQueue``
+# in isolation do not pay for the FastAPI wiring.
+_queue: AssistantQueue | None = None
+
+
+def get_assistant_queue() -> AssistantQueue:
+    """Return the singleton :class:`AssistantQueue`.
+
+    Module-level singletons in Python are easy to make a mistake
+    with (multiple ``AssistantQueue()`` per test file if a fixture
+    reloads the module). Centralising the construction here keeps
+    the contract obvious to readers.
+    """
+    global _queue
+    if _queue is None:
+        _queue = AssistantQueue()
+    return _queue
+
 
 router = APIRouter(prefix="/assistant", tags=["assistant"])
 
@@ -330,7 +357,7 @@ def _dedupe_citations_by_source(
 async def _enrich_citations(
     citations: list[AssistantCitation],
     *,
-    context_build_id: Optional[str] = None,
+    context_build_id: str | None = None,
 ) -> list[AssistantCitationDetail]:
     """Add display metadata (title, approved_at, source_label) to citations.
 
@@ -360,6 +387,7 @@ async def _enrich_citations(
         return []
 
     from bson import ObjectId
+
     from core.database import get_database
 
     db = get_database()
@@ -689,27 +717,31 @@ async def _async_recommended_products(query: str, limit: int = 3) -> list[dict[s
 # Routes
 # ---------------------------------------------------------------------------
 
-@router.post("/ask", response_model=AssistantAskResponse)
-async def assistant_ask(
+async def _run_ask_pipeline(
+    *,
     payload: AssistantAskRequest,
-    user: dict = Depends(get_current_user),
-) -> AssistantAskResponse:
-    """Run one end-to-end assistant ask: build context -> call LLM -> answer.
+    user: dict,
+) -> AsyncIterator[dict[str, Any]]:
+    """End-to-end pipeline as an async generator of events.
 
-    Outcomes returned by this endpoint:
-        * ``NO_DATA`` — extractor found no entities (BR-08). LLM was
-          NOT called. ``answer`` is empty.
-        * ``OK``      — LLM responded and the answer was returned as-is.
-          (Post-Validator, T3.3, will later upgrade this to ``CORRECTED``
-          when needed; T3.2 ships plain OK.)
-        * ``FALLBACK`` — LLM was unreachable or timed out. We render the
-          deterministic Rule-Engine message and report it as FALLBACK so
-          the FE can show the appropriate banner.
+    Yields an event dict per state change:
 
-    The endpoint always returns HTTP 200 with one of those outcomes;
-    transport-level failures inside the gateway are caught and
-    translated to FALLBACK. ``SnapshotNotBuilt`` is the one exception
-    and yields HTTP 503 (the caller — T4.1 — can rebuild and retry).
+    * ``{"type":"status","stage":"context","snapshot_version":...}`` —
+      emitted right after the context build resolves.
+    * ``{"type":"citations","items":[...]}`` — once after the LLM
+      call (or after the NO_DATA path). Same shape as
+      ``AssistantAskResponse.citations``.
+    * ``{"type":"final","response": AssistantAskResponse(...)}`` —
+      emitted exactly once at the end; carries the persisted
+      response the endpoint will return to the client.
+
+    Streaming endpoints forward events verbatim. JSON endpoints
+    collect ``final.response`` and ignore the intermediate events.
+
+    The generator NEVER raises ``HTTPException`` — transport-level
+    errors are reported through ``{"type":"error", ...}`` events so
+    the streaming endpoint can surface them as an SSE ``event: error``
+    frame and the JSON endpoint can render a deterministic FALLBACK.
     """
     t_start = time.perf_counter()
 
@@ -729,15 +761,26 @@ async def assistant_ask(
             )
         )
     except SnapshotNotBuilt as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=str(exc),
-        )
+        yield {
+            "type": "error",
+            "code": "SNAPSHOT_NOT_BUILT",
+            "message": str(exc),
+        }
+        return
     except ContextBudgetExceeded as exc:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"context budget exceeded: {exc}",
-        )
+        yield {
+            "type": "error",
+            "code": "CONTEXT_BUDGET_EXCEEDED",
+            "message": f"context budget exceeded: {exc}",
+        }
+        return
+
+    yield {
+        "type": "status",
+        "stage": "context",
+        "mode": build.mode,
+        "snapshot_version": int(build.snapshot_version or 0) or 1,
+    }
 
     # ----- 2. NO_DATA path (BR-08) -----------------------------------------
     if build.mode == "NO_DATA":
@@ -753,47 +796,33 @@ async def assistant_ask(
             model_used=None,
             warnings=["no_entities_extracted"],
         )
-        # T4.1 — persist the message so FE can still record the interaction
-        # for History (T5.1).
         message_id = await _persist_message(
-            user=user,
-            payload=payload,
-            response=no_data_resp,
+            user=user, payload=payload, response=no_data_resp,
             conversation_id=None,
         )
         if message_id:
             no_data_resp.message_id = message_id
-        return no_data_resp
+        yield {"type": "citations", "items": []}
+        yield {"type": "final", "response": no_data_resp}
+        return
 
     # ----- 3. Call LLM gateway (T3.2) --------------------------------------
     llm_result = await llm_gateway.ask(LLMRequest(
         prompt=build.C,
-        model=None,            # let gateway use its default
+        model=None,
         num_predict=600,
         stream=False,
     ))
 
     latency_ms = int((time.perf_counter() - t_start) * 1000)
     raw_citations = _build_citations(build.segments)
-    # T4.1 A1 — DOS_RAG slices each source into many segments, so a
-    # single cited source can produce 29+ duplicate rows in the FE
-    # panel. Collapse them by (source_type, source_id, version_no);
-    # the highest-scoring segment's excerpt wins and we record the
-    # count for the UI's "+N more" affordance.
     deduped = _dedupe_citations_by_source(raw_citations)
-    # T4.1 — enrich with display metadata (title, approved_at,
-    # source_label) so the FE CitationPanel can render "Tên tài liệu ·
-    # v3 · duyệt 01/09/2026" without an extra round-trip. The enriched
-    # models are dumped to plain dicts here because ``AssistantAskResponse``
-    # declares ``citations`` as ``List[Dict[str, Any]]`` to dodge a
-    # forward-ref issue at pydantic class-creation time (see the NOTE
-    # in ``backend/schemas/__init__.py``).
     enriched = await _enrich_citations(deduped, context_build_id=build.id)
     citations: list[dict[str, Any]] = [c.model_dump(exclude_none=True) for c in enriched]
     recommended_products = await _async_recommended_products(payload.query)
+    yield {"type": "citations", "items": citations}
 
     if llm_result.ok:
-        # ----- T3.3 Post-Validator (BR-07 + anti-hallucination) -------
         f_block_text = _extract_f_block(build.C)
         validation = validate_answer(
             answer=llm_result.answer or "",
@@ -803,18 +832,12 @@ async def assistant_ask(
             llm_outcome="OK",
         )
         corrected_fields = _corrections_to_contract_fields(validation.findings)
-        # Persist audit log when any textual intervention happened.
-        # Pure warnings (no replaced_with) do NOT write to audit_logs.
         if corrected_fields or validation.outcome == "FALLBACK":
             await _audit_validation(
                 context_build_id=str(build.id or "unknown"),
                 user=user,
                 findings=validation.findings,
             )
-        response_warnings: list[str] = list(validation.warnings)
-        # Map validator outcome to contract enum.
-        # validator returns: PASSTHROUGH | CORRECTED | FALLBACK
-        # contract accepts:    OK      | CORRECTED | FALLBACK
         _validator_to_contract = {
             "PASSTHROUGH": "OK",
             "CORRECTED": "CORRECTED",
@@ -828,30 +851,27 @@ async def assistant_ask(
             citations=citations,
             context_build_id=str(build.id or "unknown"),
             outcome=response_outcome,
-            mode=build.mode,                       # FULL_CONTEXT | DOS_RAG
+            mode=build.mode,
             snapshot_version=int(build.snapshot_version or 0) or 1,
             latency_ms=latency_ms,
             prompt_tokens=llm_result.prompt_tokens,
             completion_tokens=llm_result.completion_tokens,
             ttft_ms=llm_result.ttft_ms,
             model_used=llm_result.model_used,
-            warnings=response_warnings,
+            warnings=list(validation.warnings),
             recommended_products=recommended_products,
             corrected_fields=corrected_fields,
         )
-        # T4.1 — persist before returning so FE CitationPanel and feedback
-        # buttons have a stable message_id.
         message_id = await _persist_message(
-            user=user,
-            payload=payload,
-            response=ok_resp,
+            user=user, payload=payload, response=ok_resp,
             conversation_id=None,
         )
         if message_id:
             ok_resp.message_id = message_id
-        return ok_resp
+        yield {"type": "final", "response": ok_resp}
+        return
 
-    # ----- 4. FALLBACK path (LLM unavailable / timeout / error) -----------
+    # ----- 4. FALLBACK path ------------------------------------------------
     fallback_resp = AssistantAskResponse(
         answer=_RULE_ENGINE_FALLBACK_BODY,
         citations=citations,
@@ -867,18 +887,158 @@ async def assistant_ask(
         warnings=[f"llm_unavailable:{llm_result.error_class or 'unknown'}"],
         recommended_products=recommended_products,
     )
-    # T4.1 — persist the fallback so the FE can still render it in
-    # History and Sales can still leave feedback ("not helpful, Ollama
-    # was down").
     fallback_message_id = await _persist_message(
-        user=user,
-        payload=payload,
-        response=fallback_resp,
+        user=user, payload=payload, response=fallback_resp,
         conversation_id=None,
     )
     if fallback_message_id:
         fallback_resp.message_id = fallback_message_id
-    return fallback_resp
+    yield {"type": "final", "response": fallback_resp}
+
+
+@router.post(
+    "/ask",
+    response_model=AssistantAskResponse,
+    dependencies=[Depends(rate_limit_assistant_dep)],
+)
+async def assistant_ask(
+    payload: AssistantAskRequest,
+    user: dict = Depends(get_current_user),
+) -> AssistantAskResponse:
+    """JSON ``/assistant/ask`` — T0.2/T4.x contract.
+
+    Preserved verbatim so existing tests (T4.1, T4.2, …) and the
+    T6 runner keep working. The route goes through the same
+    pipeline as the SSE endpoint; the queue + rate-limit guards
+    apply to both.
+    """
+    queue = get_assistant_queue()
+    user_id = str(user.get("id") or user.get("_id") or user.get("username") or "")
+    final_response: AssistantAskResponse | None = None
+    error_code: str | None = None
+    error_message: str | None = None
+
+    async def _upstream():
+        nonlocal final_response, error_code, error_message
+        async for ev in _run_ask_pipeline(payload=payload, user=user):
+            if ev.get("type") == "final":
+                final_response = ev["response"]
+            elif ev.get("type") == "error":
+                error_code = ev.get("code") or "INTERNAL_ERROR"
+                error_message = ev.get("message") or "Assistant pipeline failed."
+            # Stream every event so the upstream iterator matches
+            # the queue contract (one event per upstream yield).
+            yield ev
+
+    async def _noop_receive():
+        # The JSON endpoint never sees a client disconnect; the
+        # watcher task inside the queue will sleep forever and be
+        # cancelled when the request completes.
+        await asyncio.sleep(3600)
+
+    async for ev in queue.stream(
+        user_id=user_id,
+        upstream=_upstream,
+        receive=_noop_receive,
+    ):
+        ev_type = ev.get("type")
+        if ev_type == "error":
+            code = ev.get("code") or ""
+            if code == "ALREADY_RUNNING":
+                # Another request from this user is already active.
+                raise HTTPException(
+                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                    detail=ev,
+                )
+            # Other errors are forwarded into the closure for
+            # transport-to-HTTP mapping below.
+            error_code = code or "INTERNAL_ERROR"
+            error_message = ev.get("message") or "Assistant pipeline failed."
+            continue
+        # Heartbeats / queue bookkeeping — discard for JSON.
+        if ev_type in {"queued", "generating", "heartbeat", "done"}:
+            continue
+        # Upstream pipeline events flow through the closure above.
+        if ev_type == "final":
+            pass  # already captured by closure
+        # ``status`` / ``citations`` events are dropped for the JSON
+        # caller — the FE will fetch citations separately if needed.
+
+    if error_code == "SNAPSHOT_NOT_BUILT":
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=error_message,
+        )
+    if error_code == "CONTEXT_BUDGET_EXCEEDED":
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=error_message,
+        )
+
+    if final_response is None:
+        # Defensive: the queue should always emit a ``final`` event
+        # for an active caller. If we somehow get here, surface a
+        # FALLBACK rather than a 200 with no body.
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="assistant pipeline returned no final response",
+        )
+    return final_response
+
+
+@router.post("/ask/stream")
+async def assistant_ask_stream(
+    payload: AssistantAskRequest,
+    request: Request,
+    user: dict = Depends(get_current_user),
+    _rl: None = Depends(rate_limit_assistant_dep),
+):
+    """T5.4 — SSE variant of ``/assistant/ask`` for the Flutter app.
+
+    Emits Server-Sent Events with the ``event:`` field set to the
+    event ``type`` so the FE can dispatch easily. Heartbeats every
+    15 s keep the Cloudflare Tunnel connection alive during long
+    generations. JSON contract (the ``final`` event) matches
+    ``/assistant/ask`` byte-for-byte so the FE reuses the same
+    parser.
+    """
+    queue = get_assistant_queue()
+    user_id = str(user.get("id") or user.get("_id") or user.get("username") or "")
+
+    async def _event_source() -> AsyncIterator[bytes]:
+        async def _upstream():
+            async for ev in _run_ask_pipeline(payload=payload, user=user):
+                yield ev
+
+        async for ev in queue.stream(
+            user_id=user_id,
+            upstream=_upstream,
+            receive=request.receive,
+        ):
+            ev_type = ev.get("type") or "message"
+
+            def _default(o: Any) -> Any:
+                # Pydantic models must be dumped via model_dump so
+                # we send a JSON object, not a ``str(model)`` repr.
+                if hasattr(o, "model_dump"):
+                    return o.model_dump(exclude_none=True)
+                if hasattr(o, "dict"):
+                    return o.dict(exclude_none=True)
+                raise TypeError(
+                    f"Object of type {type(o).__name__} is not JSON serializable"
+                )
+
+            data = json.dumps(ev, ensure_ascii=False, default=_default)
+            yield f"event: {ev_type}\ndata: {data}\n\n".encode("utf-8")
+
+    return StreamingResponse(
+        _event_source(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache, no-transform",
+            "X-Accel-Buffering": "no",  # disable nginx buffering if present
+        },
+    )
 
 
 # ---------------------------------------------------------------------------
