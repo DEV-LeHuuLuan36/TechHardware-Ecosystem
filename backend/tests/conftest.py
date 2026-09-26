@@ -124,6 +124,38 @@ def _isolate_test_database() -> None:
     yield
 
 
+# T5.4 — Pydantic Settings caches the constructed instance for the
+# lifetime of the process. When a test mutates ``os.environ`` (e.g.
+# ``ENV=prod`` for the JWT-guard test) the singleton does not pick
+# it up, which makes the runtime guard see a stale ``settings.ENV``.
+# Tests that need to flip ``ENV``/``JWT_SECRET``/``MONGODB_URI_PROD``
+# should depend on this fixture so the cached ``settings`` module
+# attribute is reset and a fresh instance is bound.
+@pytest.fixture
+def reload_settings(monkeypatch):
+    """Rebuild ``core.config.settings`` against the current env.
+
+    Usage::
+
+        def test_x(reload_settings, monkeypatch):
+            monkeypatch.setenv("ENV", "prod")
+            # ``reload_settings`` rebuilds settings for us.
+
+    The fixture also restores the original instance on teardown so
+    later tests see the standard dev defaults.
+    """
+    import importlib
+
+    import core.config as cfg
+
+    original = cfg.settings
+    importlib.reload(cfg)
+    fresh = cfg.settings
+    try:
+        yield fresh
+    finally:
+        cfg.settings = original
+
 @pytest_asyncio.fixture(autouse=True)
 async def _seed_demo_users() -> AsyncIterator[None]:
     """Seed the four demo users at the start of each test (idempotent).

@@ -8,6 +8,7 @@ import logging
 
 from core.config import settings
 from core.database import connect_to_mongo, close_mongo_connection
+from core.runtime_guard import install_runtime_guards
 
 # Import all API routers
 from api.v1.auth import router as auth_router
@@ -36,6 +37,13 @@ from api.v1.dashboard import router as dashboard_router
 async def lifespan(app: FastAPI):
     # Startup
     await connect_to_mongo()
+    # T5.4 — refuse to start when ENV=prod and any user still uses a
+    # plaintext password from ``scripts/seed_users.py``. We VERIFY
+    # against the hash (bcrypt-verbatim), not the hash string itself,
+    # because bcrypt salts the hash so the same password yields a
+    # different hash every time.
+    if settings.ENV == "prod":
+        await _verify_no_demo_passwords()
     # T1.1: removed auto-seed of ``admin/admin123`` on startup.
     # The four demo users (SALES, PRODUCT_ADMIN, SALES_MANAGER, SYSTEM_ADMIN)
     # are seeded via ``scripts/seed_data.py`` instead, which gives explicit
@@ -45,12 +53,77 @@ async def lifespan(app: FastAPI):
     await close_mongo_connection()
 
 
+#: Plaintext passwords that seed ``scripts/seed_users.py`` writes into
+#: the four RBAC demo accounts. The list lives here (not in the seed
+#: script) because the prod guard MUST be able to verify the same set
+#: even when the seed script is not in the production image.
+DEMO_SEED_PASSWORDS: tuple[str, ...] = (
+    "Sales@2026",
+    "ProdAdm@2026",
+    "SalesMgr@2026",
+    "SysAdm@2026",
+)
+
+
+async def _verify_no_demo_passwords() -> None:
+    """Hard-fail ENV=prod when any user is still using a seed password.
+
+    We use ``passlib.verify`` (constant-time) against every user's
+    stored ``hashed_password``; a single match aborts startup with a
+    clear message. The check runs only when ``ENV=prod`` so dev and
+    CI never trip on it.
+    """
+    from passlib.context import CryptContext
+
+    from core.database import get_database
+
+    _pwd = CryptContext(schemes=["bcrypt"], deprecated="auto")
+    db = get_database()
+    if db is None:
+        # No DB at startup (tests can construct Settings without
+        # Mongo); skip the check rather than crash before app boots.
+        return
+
+    users = await db["users"].find(
+        {}, {"username": 1, "hashed_password": 1}
+    ).to_list(length=None)
+
+    offenders: list[str] = []
+    for u in users:
+        stored = u.get("hashed_password") or ""
+        if not stored:
+            continue
+        for pw in DEMO_SEED_PASSWORDS:
+            try:
+                if _pwd.verify(pw, stored):
+                    offenders.append(str(u.get("username") or "<no-username>"))
+                    break
+            except Exception:
+                # Malformed hash (e.g. legacy plaintext) — treat as a
+                # verification failure. The next passlib call would
+                # also fail, so we continue rather than crash the loop.
+                continue
+
+    if offenders:
+        raise RuntimeError(
+            "ENV=prod refuses to start: the following users still have a "
+            "default seed password. Reset their passwords (e.g. via "
+            "POST /auth/change-password) before deploying: "
+            + ", ".join(offenders)
+        )
+
+
 app = FastAPI(
     title=settings.PROJECT_NAME,
     description="High-performance Computer Hardware eCommerce, Compatibility Engine, Knowledge Base & AI Assistant REST API",
     version=settings.VERSION,
     lifespan=lifespan,
 )
+
+# T5.4 — Runtime guards (loopback bind + tunnel allowlist). Must be
+# installed BEFORE any router so they can short-circuit before routing
+# cost is paid.
+install_runtime_guards(app)
 
 # ---------------------------------------------------------------------------
 # T5.3: global error format.
@@ -80,18 +153,39 @@ def _error_payload(*, code: str, message: str, detail, http_status: int) -> JSON
 async def _http_exc_handler(_request: Request, exc: StarletteHTTPException) -> JSONResponse:
     """Map ``HTTPException(detail=...)`` to the unified envelope.
 
-    ``detail`` may be a string (the common case) or a structured value
-    (e.g. from ``HTTPException(404, {"reason": "..."})``); both are
-    preserved verbatim in the ``detail`` field of the envelope so
-    callers that depended on structured detail still see it.
+    ``detail`` may be a string (the common case), a structured value
+    (e.g. from ``HTTPException(404, {"reason": "..."})``) or a
+    pre-built envelope from a dependency that already followed the
+    ``{"error": {"code", "message", "detail"}}`` shape (e.g.
+    ``middleware/rate_limit.py``). The handler is idempotent: a
+    pre-built envelope is returned verbatim so the caller sees the
+    dependency's own ``code``/``message`` instead of the generic
+    ``HTTP_<status>`` fallback.
     """
     raw = exc.detail
+    headers = getattr(exc, "headers", None)
+
+    # Case 1: dependency already produced the envelope.
+    if (
+        isinstance(raw, dict)
+        and isinstance(raw.get("error"), dict)
+        and "code" in raw["error"]
+        and "message" in raw["error"]
+    ):
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={"error": raw["error"]},
+            headers=headers,
+        )
+
+    # Case 2: plain string detail.
     if isinstance(raw, str):
         message = raw
         detail = None
     else:
         message = str(raw) if raw is not None else "Error"
         detail = raw
+
     return _error_payload(
         code=f"HTTP_{exc.status_code}",
         message=message,

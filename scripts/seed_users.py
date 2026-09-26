@@ -85,6 +85,14 @@ def _now():
 
 
 async def main() -> None:
+    if settings.ENV == "prod":
+        raise RuntimeError(
+            "scripts/seed_users.py refuses to run when ENV=prod: the demo "
+            "passwords it inserts are hard-coded and would let the prod "
+            "guard (app.main._verify_no_demo_passwords) refuse to start. "
+            "Provision real users via POST /auth/register (and a SYSTEM_ADMIN "
+            "promotion via POST /users/) instead."
+        )
     client = AsyncIOMotorClient(settings.MONGODB_URI, serverSelectionTimeoutMS=5000)
     db = client[settings.MONGODB_DATABASE]
     print(f"[users] target db = {settings.MONGODB_DATABASE}")

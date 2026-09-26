@@ -1,16 +1,32 @@
+from pydantic import model_validator
 from pydantic_settings import BaseSettings
-from typing import List
-import os
+
+#: T5.4 — Hard-coded blacklist of JWT_SECRET values that are unsafe
+#: in production. We deliberately do NOT consult ``.env.example`` here:
+#: if a deployment forgets to override the default secret, the
+#: application must refuse to start even when ``.env`` is present.
+#: Keep this list short and explicit so a code reviewer can audit it
+#: in a glance. New defaults MUST be added here in the same commit.
+JWT_SECRET_BLACKLIST: frozenset[str] = frozenset({
+    "super-secret-jwt-key-techhardware-2026-secure-token",
+    "changeme",
+    "secret",
+    "your-secret-key",
+    "default",
+    "dev-secret",
+    "",
+})
+
 
 class Settings(BaseSettings):
     PROJECT_NAME: str = "TechHardware & Knowledge Ecosystem"
     VERSION: str = "1.0.0"
     API_V1_STR: str = "/api/v1"
-    
+
     # Server configuration
     BACKEND_HOST: str = "127.0.0.1"
     BACKEND_PORT: int = 8000
-    
+
     # MongoDB configuration
     ENV: str = "dev"
     MONGODB_URI: str = "mongodb://127.0.0.1:27017"
@@ -27,6 +43,47 @@ class Settings(BaseSettings):
     JWT_SECRET: str = "super-secret-jwt-key-techhardware-2026-secure-token"
     JWT_ALGORITHM: str = "HS256"
     JWT_EXPIRE_MINUTES: int = 480  # 8 hours (NFR-09: JWT exp <= 8h)
+
+    # T5.4 — When ENV=prod, ``JWT_SECRET`` must be a unique value not
+    # on ``JWT_SECRET_BLACKLIST`` and at least 32 characters long.
+    # ``field_validator`` is unsuitable for cross-field checks (and
+    # ``info.data`` is unreliable across declaration order in
+    # Pydantic v2 — see T5.4 plan). ``model_validator(mode="after")``
+    # runs after every field is bound and gives a single, stable
+    # surface for cross-field invariants.
+    @model_validator(mode="after")
+    def _validate_prod_secrets(self) -> "Settings":
+        if self.ENV == "prod":
+            if not self.JWT_SECRET or self.JWT_SECRET in JWT_SECRET_BLACKLIST:
+                raise RuntimeError(
+                    "ENV=prod refuses to start: JWT_SECRET is unset or "
+                    "matches a known default. Set JWT_SECRET in .env to "
+                    "a unique value before launching."
+                )
+            if len(self.JWT_SECRET) < 32:
+                raise RuntimeError(
+                    f"ENV=prod refuses to start: JWT_SECRET is too short "
+                    f"({len(self.JWT_SECRET)} chars). Minimum is 32."
+                )
+            if not self.MONGODB_URI_PROD:
+                raise RuntimeError(
+                    "ENV=prod refuses to start: MONGODB_URI_PROD is empty. "
+                    "Set the Atlas connection string in .env."
+                )
+        return self
+
+    # T5.4 — In-memory sliding-window rate limits for the tunnel
+    # ingress. The default of 60 requests/hour/user is intentionally
+    # higher than the contract value (10) so dev/staging traffic can
+    # exercise the endpoint without immediate throttling; the contract
+    # value is enforced by the rate-limit middleware once T5.4 ships
+    # (see ``middleware/rate_limit.py``). Override per environment
+    # via env vars.
+    ASSISTANT_HOURLY_LIMIT: int = 60
+    ASSISTANT_HOURLY_LIMIT_TUNNEL: int = 10
+    LOGIN_FAIL_LIMIT: int = 5
+    LOGIN_FAIL_WINDOW_SECONDS: int = 15 * 60
+    ASSISTANT_HEARTBEAT_SECONDS: float = 15.0
 
     # T1.1: removed ADMIN_USERNAME/EMAIL/PASSWORD fields — the legacy
     # ``admin/admin123`` default account is no longer auto-seeded. Four demo
@@ -47,18 +104,18 @@ class Settings(BaseSettings):
     # permanent so a freshly started daemon does not pay the ~30 s
     # model-load cost on the first user-facing call after idle.
     OLLAMA_KEEP_ALIVE: int = -1
-    
+
     # Media / Cloudinary (Optional)
     CLOUDINARY_CLOUD_NAME: str = ""
     CLOUDINARY_API_KEY: str = ""
     CLOUDINARY_API_SECRET: str = ""
-    
+
     # Frontend URLs
     FRONTEND_SALES_URL: str = "http://localhost:5173"
     FRONTEND_ADMIN_URL: str = "http://localhost:5174"
-    
+
     # CORS Origins
-    ALLOWED_ORIGINS: List[str] = [
+    ALLOWED_ORIGINS: list[str] = [
         "http://localhost:5173",
         "http://127.0.0.1:5173",
         "http://localhost:5174",
@@ -68,7 +125,7 @@ class Settings(BaseSettings):
         "http://localhost:3001",
         "http://127.0.0.1:3001",
     ]
-    
+
     UPLOAD_DIR: str = "uploads"
     MAX_UPLOAD_SIZE_MB: int = 25
 
