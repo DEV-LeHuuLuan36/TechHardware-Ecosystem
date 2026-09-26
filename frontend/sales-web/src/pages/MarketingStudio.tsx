@@ -25,7 +25,7 @@ import {
   Sparkles,
   Trash2,
 } from 'lucide-react';
-import { contentAPI, productsAPI } from '../services/api';
+import { contentAPI, productsAPI, getErrorMessage } from '../services/api';
 import { SpecPreviewCard } from '../components/SpecPreviewCard';
 
 type MarketingType = 'marketing_post' | 'marketing_description';
@@ -222,7 +222,7 @@ export const MarketingStudio: React.FC = () => {
           setToast('Đã tạo bản nháp.');
         }
       } catch (e: any) {
-        const detail = e?.response?.data?.detail;
+        const detail = getErrorMessage(e);
         if (e?.response?.status === 422 && detail) {
           setError(`422: ${detail}`);
         } else {
@@ -245,7 +245,7 @@ export const MarketingStudio: React.FC = () => {
       setToast('Đã lưu bản Sales sửa.');
       await loadDrafts();
     } catch (e: any) {
-      setError(e?.response?.data?.detail || 'Lưu thất bại.');
+      setError(getErrorMessage(e, 'Lưu thất bại.'));
     } finally {
       setSaving(false);
     }

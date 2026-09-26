@@ -15,7 +15,7 @@
  */
 import React, { useEffect, useRef, useState } from 'react';
 import { Bot, Eye, Send, Sparkles, ThumbsDown, ThumbsUp, RotateCcw } from 'lucide-react';
-import { assistantAPI } from '../services/api';
+import { assistantAPI, getErrorMessage } from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import type {
   AssistantAskResponse,
@@ -95,7 +95,7 @@ export const Assistant: React.FC = () => {
         citations: enriched,
       }]);
     } catch (e: any) {
-      const detail = e?.response?.data?.detail || e?.message || 'unknown';
+      const detail = getErrorMessage(e, 'unknown');
       setError(`Không thể kết nối backend: ${detail}`);
       setTurns([...next, {
         role: 'assistant',

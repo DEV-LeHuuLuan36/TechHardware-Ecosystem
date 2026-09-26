@@ -3,7 +3,7 @@ import {
   FileText, Upload, Trash2, Send, Eye, GitCompare, X, AlertCircle,
 } from 'lucide-react';
 import {
-  documentsAPI, documentVersionsAPI, knowledgeAPI,
+  documentsAPI, documentVersionsAPI, knowledgeAPI, getErrorMessage,
 } from '../../services/api';
 import { useAuth } from '../../context/AuthContext';
 import { VersionDiff } from '../../components/VersionDiff';
@@ -119,7 +119,7 @@ export const DocumentManager: React.FC = () => {
       await loadDocuments();
     } catch (err: any) {
       console.error('Upload error', err);
-      setError(err.response?.data?.detail || 'Upload thất bại.');
+      setError(getErrorMessage(err, 'Upload thất bại.'));
     } finally {
       setUploading(false);
       e.target.value = '';
@@ -139,7 +139,7 @@ export const DocumentManager: React.FC = () => {
       await loadDocuments();
     } catch (err: any) {
       console.error('Upload new version error', err);
-      setError(err.response?.data?.detail || 'Upload bản mới thất bại.');
+      setError(getErrorMessage(err, 'Upload bản mới thất bại.'));
     } finally {
       setUploading(false);
       e.target.value = '';
@@ -154,7 +154,7 @@ export const DocumentManager: React.FC = () => {
       await loadDocuments();
     } catch (err: any) {
       console.error('Submit error', err);
-      alert(err.response?.data?.detail || 'Không thể gửi duyệt.');
+      alert(getErrorMessage(err, 'Không thể gửi duyệt.'));
     }
   };
 

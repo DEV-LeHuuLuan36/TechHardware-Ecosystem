@@ -17,7 +17,7 @@ import {
   Clock,
   Search,
 } from 'lucide-react';
-import { historyAPI } from '../services/api';
+import { historyAPI, getErrorMessage } from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import type { MessageListItem, AssistantOutcome } from '../types';
 
@@ -73,7 +73,7 @@ export const History: React.FC = () => {
       })
       .catch((err) => {
         if (cancelled) return;
-        setError(err?.response?.data?.detail || 'Không tải được lịch sử');
+        setError(getErrorMessage(err, 'Không tải được lịch sử'));
         setItems([]);
       })
       .finally(() => {

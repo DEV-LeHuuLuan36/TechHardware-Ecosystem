@@ -7,7 +7,7 @@ import {
   Plus,
   Shield,
 } from 'lucide-react';
-import { usersAPI, AdminUser, Role, ROLES } from '../services/api';
+import { usersAPI, AdminUser, Role, ROLES, getErrorMessage } from '../services/api';
 import { useAuth } from '../context/AuthContext';
 
 const ROLE_OPTIONS: { value: Role; label: string; tone: string }[] = [
@@ -80,7 +80,7 @@ export const Users: React.FC = () => {
       loadUsers();
     } catch (err: any) {
       console.error('Delete error', err);
-      alert(err.response?.data?.detail || 'Không thể xoá người dùng.');
+      alert(getErrorMessage(err, 'Không thể xoá người dùng.'));
     }
   };
 
@@ -94,7 +94,7 @@ export const Users: React.FC = () => {
       loadUsers();
     } catch (err: any) {
       console.error('Update role error', err);
-      alert(err.response?.data?.detail || 'Không thể cập nhật vai trò.');
+      alert(getErrorMessage(err, 'Không thể cập nhật vai trò.'));
     }
   };
 
@@ -110,7 +110,7 @@ export const Users: React.FC = () => {
       loadUsers();
     } catch (err: any) {
       console.error('Toggle active error', err);
-      alert(err.response?.data?.detail || 'Không thể cập nhật trạng thái.');
+      alert(getErrorMessage(err, 'Không thể cập nhật trạng thái.'));
     }
   };
 
@@ -132,7 +132,7 @@ export const Users: React.FC = () => {
       loadUsers();
     } catch (err: any) {
       console.error('Create user error', err);
-      setSubmitError(err.response?.data?.detail || 'Không thể tạo tài khoản.');
+      setSubmitError(getErrorMessage(err, 'Không thể tạo tài khoản.'));
     } finally {
       setSubmitting(false);
     }

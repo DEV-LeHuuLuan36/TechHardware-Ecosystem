@@ -24,7 +24,7 @@ import {
   Hash,
   Eye,
 } from 'lucide-react';
-import { historyAPI, contextAPI } from '../services/api';
+import { historyAPI, contextAPI, getErrorMessage } from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import { ContextViewer } from '../components/ContextViewer';
 import type { TraceResponse } from '../types';
@@ -83,7 +83,7 @@ export const TraceView: React.FC = () => {
       .catch((err) => {
         if (cancelled) return;
         const status = err?.response?.status;
-        const detail = err?.response?.data?.detail || err?.message || 'Lỗi không xác định';
+        const detail = getErrorMessage(err, 'Lỗi không xác định');
         setError(status === 403
           ? `Không có quyền truy vết: ${detail}`
           : status === 404

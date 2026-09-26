@@ -3,7 +3,7 @@ import {
   ShieldAlert, CheckCircle2, XCircle, Loader2,
   AlertCircle, RefreshCw,
 } from 'lucide-react';
-import { policiesAPI, DiscountPolicy } from '../../services/api';
+import { policiesAPI, DiscountPolicy, getErrorMessage } from '../../services/api';
 import { useAuth } from '../../context/AuthContext';
 
 const S: Record<string, string> = {
@@ -48,7 +48,7 @@ export const PolicyApproval: React.FC = () => {
       const res = await policiesAPI.listPending();
       setItems(res.data || []);
     } catch (err: any) {
-      setError(err.response?.data?.detail || 'Tải hàng đợi thất bại.');
+      setError(getErrorMessage(err, 'Tải hàng đợi thất bại.'));
     } finally {
       setLoading(false);
     }
@@ -93,7 +93,7 @@ export const PolicyApproval: React.FC = () => {
       setModal(null);
       await load();
     } catch (err: any) {
-      const detail = err.response?.data?.detail || '';
+      const detail = getErrorMessage(err);
       if (detail.includes('BR-03')) {
         setError(`BR-03: ${detail}`);
       } else {
@@ -118,7 +118,7 @@ export const PolicyApproval: React.FC = () => {
       setModal(null);
       await load();
     } catch (err: any) {
-      setError(err.response?.data?.detail || 'Xác nhận thất bại.');
+      setError(getErrorMessage(err, 'Xác nhận thất bại.'));
       setModal(m => m ? { ...m, submitting: false } : null);
     }
   };

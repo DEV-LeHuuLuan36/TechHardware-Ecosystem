@@ -23,7 +23,7 @@
  */
 import React, { useEffect, useState } from 'react';
 import { Eye, X, Loader2, AlertCircle, FileText, Package, Scale, Zap } from 'lucide-react';
-import { contextAPI } from '../services/api';
+import { contextAPI, getErrorMessage } from '../services/api';
 import type { ContextBuildData, ContextSegmentMeta } from '../types';
 
 // ---------------------------------------------------------------------------
@@ -118,7 +118,7 @@ export const ContextViewer: React.FC<ContextViewerProps> = ({ messageId, onClose
       })
       .catch((err) => {
         if (cancelled) return;
-        const detail = err?.response?.data?.detail || err?.message || 'unknown';
+        const detail = getErrorMessage(err, 'unknown');
         setError(String(detail));
         setLoading(false);
       });

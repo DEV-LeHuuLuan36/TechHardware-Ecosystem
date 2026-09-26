@@ -11,6 +11,20 @@ if backend_dir not in sys.path:
 from app.main import app
 from core.database import connect_to_mongo, close_mongo_connection
 
+
+async def _login(client: httpx.AsyncClient, username: str, password: str) -> str:
+    """T5.3 helper: log in and return the bearer token."""
+    res = await client.post(
+        "/api/v1/auth/login",
+        json={"username": username, "password": password},
+    )
+    assert res.status_code == 200, res.text
+    return res.json()["access_token"]
+
+
+def _bearer(token: str) -> dict[str, str]:
+    return {"Authorization": f"Bearer {token}"}
+
 @pytest.fixture(autouse=True)
 async def lifespan_fixture():
     await connect_to_mongo()
@@ -49,12 +63,10 @@ async def test_admin_login():
 async def test_list_products_and_categories():
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-        # T2.1b: domain is finished consumer electronics; seed_data
-        # creates exactly 6 categories (phone/tablet/laptop/watch/
-        # earphone/accessory). The test asserts both endpoints are
-        # alive and return the catalog the conftest fixture just
-        # seeded — no dev-DB dependency, no flake on count.
-        cat_res = await client.get("/api/v1/categories/")
+        # T5.3: /categories/ and /products/ now require auth.
+        token = await _login(client, "sysadmin", "SysAdm@2026")
+
+        cat_res = await client.get("/api/v1/categories/", headers=_bearer(token))
         assert cat_res.status_code == 200
         categories = cat_res.json()
         assert len(categories) == 6, (
@@ -65,7 +77,9 @@ async def test_list_products_and_categories():
         # Products — seed_data inserts 60 across the 6 categories.
         # /api/v1/products/ caps `limit` at 100 (FastAPI Query bound)
         # and defaults to 24; pass limit=100 to read the whole catalog.
-        prod_res = await client.get("/api/v1/products/?limit=100")
+        prod_res = await client.get(
+            "/api/v1/products/?limit=100", headers=_bearer(token)
+        )
         assert prod_res.status_code == 200
         data = prod_res.json()
         assert "items" in data
@@ -76,23 +90,32 @@ async def test_list_products_and_categories():
             f"got total={data.get('total')} items={len(data['items'])}"
         )
 
+
 @pytest.mark.asyncio
 async def test_compatibility_checker():
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-        prod_res = await client.get("/api/v1/products/")
+        # T5.3: /products/ and /compatibility/check require auth.
+        token = await _login(client, "sysadmin", "SysAdm@2026")
+        prod_res = await client.get(
+            "/api/v1/products/", headers=_bearer(token)
+        )
         items = prod_res.json()["items"]
-        
+
         cpu = next((p for p in items if p["brand"] == "Intel"), None)
         mb = next((p for p in items if p["brand"] == "ASUS" and "Z790" in p["name"]), None)
-        
+
         if cpu and mb:
-            res = await client.post("/api/v1/compatibility/check", json={
-                "items": [
-                    {"category": "cpu", "product_id": cpu["id"]},
-                    {"category": "motherboard", "product_id": mb["id"]}
-                ]
-            })
+            res = await client.post(
+                "/api/v1/compatibility/check",
+                headers=_bearer(token),
+                json={
+                    "items": [
+                        {"category": "cpu", "product_id": cpu["id"]},
+                        {"category": "motherboard", "product_id": mb["id"]},
+                    ]
+                },
+            )
             assert res.status_code == 200
             data = res.json()
             assert "is_compatible" in data
@@ -109,10 +132,16 @@ async def test_ai_grounded_fallback_when_ollama_offline(monkeypatch):
     )
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test", timeout=15.0) as client:
-        res = await client.post("/api/v1/ai/chat", json={
-            "message": "Ryzen 7 7800X3D dùng với RAM DDR4 được không?",
-            "mode": "qa"
-        })
+        # T5.3: /ai/chat requires auth.
+        token = await _login(client, "sysadmin", "SysAdm@2026")
+        res = await client.post(
+            "/api/v1/ai/chat",
+            headers=_bearer(token),
+            json={
+                "message": "Ryzen 7 7800X3D dùng với RAM DDR4 được không?",
+                "mode": "qa",
+            },
+        )
         assert res.status_code == 200
         data = res.json()
         assert data["model_used"] == "Hardware Advisory Grounded Engine"

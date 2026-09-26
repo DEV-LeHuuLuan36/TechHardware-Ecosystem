@@ -11,7 +11,7 @@ import {
   Wrench,
   Layers
 } from 'lucide-react';
-import { productsAPI, categoriesAPI } from '../services/api';
+import { productsAPI, categoriesAPI, getErrorMessage } from '../services/api';
 
 export const Products: React.FC = () => {
   const [products, setProducts] = useState<any[]>([]);
@@ -171,7 +171,7 @@ export const Products: React.FC = () => {
       loadData();
     } catch (err: any) {
       console.error('Save product error', err);
-      setModalError(err.response?.data?.detail || 'Failed to save product.');
+      setModalError(getErrorMessage(err, 'Failed to save product.'));
     } finally {
       setSaving(false);
     }

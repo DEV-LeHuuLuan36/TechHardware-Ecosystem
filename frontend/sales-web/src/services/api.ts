@@ -1,4 +1,4 @@
-import axios from 'axios';
+import axios, { AxiosError } from 'axios';
 
 const API_BASE_URL = (import.meta as any).env?.VITE_API_URL || 'http://127.0.0.1:8000';
 
@@ -31,6 +31,40 @@ api.interceptors.response.use(
     return Promise.reject(error);
   }
 );
+
+// T5.3: every backend error follows the unified envelope
+//   { error: { code: str, message: str, detail: any } }
+// — see backend/app/main.py::exception handlers. Old code read
+// `error.response.data.detail`; that key no longer exists at the top
+// level. Use these helpers everywhere instead of rolling the path
+// by hand, so future shape changes only need one edit.
+export interface ApiErrorEnvelope {
+  code: string;
+  message: string;
+  detail: unknown;
+}
+
+export function getErrorMessage(err: unknown, fallback = 'Đã xảy ra lỗi'): string {
+  if (!err || typeof err !== 'object') return fallback;
+  const ax = err as AxiosError<{ error?: ApiErrorEnvelope }>;
+  const env = ax.response?.data?.error;
+  if (env?.message) return env.message;
+  if (typeof ax.message === 'string' && ax.message) return ax.message;
+  return fallback;
+}
+
+export function getErrorCode(err: unknown): string | null {
+  if (!err || typeof err !== 'object') return null;
+  const ax = err as AxiosError<{ error?: ApiErrorEnvelope }>;
+  return ax.response?.data?.error?.code ?? null;
+}
+
+export function getErrorDetail<T = unknown>(err: unknown): T | null {
+  if (!err || typeof err !== 'object') return null;
+  const ax = err as AxiosError<{ error?: ApiErrorEnvelope }>;
+  const d = ax.response?.data?.error?.detail;
+  return (d ?? null) as T | null;
+}
 
 export const authAPI = {
   login: (data: { username: string; password: string }) => api.post('/auth/login', data),

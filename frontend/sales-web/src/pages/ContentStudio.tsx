@@ -20,7 +20,7 @@ import {
   Sparkles,
   Trash2,
 } from 'lucide-react';
-import { contentAPI } from '../services/api';
+import { contentAPI, getErrorMessage } from '../services/api';
 
 type ContentType = 'customer_reply' | 'quote_email' | 'cskh_script';
 type Tone = 'friendly' | 'formal' | 'concise';
@@ -110,8 +110,7 @@ export const ContentStudio: React.FC = () => {
       }
     } catch (e: any) {
       setError(
-        e?.response?.data?.detail ||
-          'Không tạo được nội dung. Thử lại hoặc kiểm tra Ollama.',
+        getErrorMessage(e, 'Không tạo được nội dung. Thử lại hoặc kiểm tra Ollama.')
       );
     } finally {
       setLoading(false);
@@ -129,7 +128,7 @@ export const ContentStudio: React.FC = () => {
       setToast('Đã lưu bản Sales sửa.');
       await loadDrafts();
     } catch (e: any) {
-      setError(e?.response?.data?.detail || 'Lưu thất bại.');
+      setError(getErrorMessage(e, 'Lưu thất bại.'));
     } finally {
       setSaving(false);
     }

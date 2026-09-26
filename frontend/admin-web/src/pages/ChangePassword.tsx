@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Lock, KeyRound, ShieldCheck, AlertCircle, ArrowLeft } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { getErrorMessage } from '../services/api';
 
 /**
  * UC-A03: change the current admin's password.
@@ -49,8 +50,10 @@ export const ChangePassword: React.FC = () => {
     } catch (err: any) {
       console.error('Change password error:', err);
       setError(
-        err.response?.data?.detail ||
+        getErrorMessage(
+          err,
           'Không thể đổi mật khẩu. Vui lòng kiểm tra mật khẩu hiện tại.'
+        )
       );
     } finally {
       setLoading(false);

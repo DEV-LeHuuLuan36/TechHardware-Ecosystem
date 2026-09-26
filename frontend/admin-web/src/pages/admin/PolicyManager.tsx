@@ -3,7 +3,7 @@ import {
   BadgePercent, Plus, Send, X, AlertCircle,
   Loader2,
 } from 'lucide-react';
-import { policiesAPI, DiscountPolicy, PriceList, DiscountTier } from '../../services/api';
+import { policiesAPI, DiscountPolicy, PriceList, DiscountTier, getErrorMessage } from '../../services/api';
 import { useAuth } from '../../context/AuthContext';
 
 const S: Record<string, string> = {
@@ -91,7 +91,7 @@ export const PolicyManager: React.FC = () => {
       setPriceLists(pl.data ?? []);
       setDiscountPolicies(dp.data ?? []);
     } catch (e: any) {
-      setError(e.response?.data?.detail ?? 'Tải thất bại.');
+      setError(getErrorMessage(e, 'Tải thất bại.'));
     } finally {
       setLoading(false);
     }
@@ -125,7 +125,7 @@ export const PolicyManager: React.FC = () => {
       setShowPL(false);
       await load();
     } catch (e: any) {
-      setError(e.response?.data?.detail ?? 'Lưu thất bại.');
+      setError(getErrorMessage(e, 'Lưu thất bại.'));
     } finally {
       setPlSubmitting(false);
     }
@@ -197,7 +197,7 @@ export const PolicyManager: React.FC = () => {
       setShowDP(false);
       await load();
     } catch (e: any) {
-      setError(e.response?.data?.detail ?? 'Lưu thất bại.');
+      setError(getErrorMessage(e, 'Lưu thất bại.'));
     } finally {
       setDpSubmitting(false);
     }

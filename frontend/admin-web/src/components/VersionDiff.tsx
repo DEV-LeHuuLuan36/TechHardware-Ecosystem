@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { GitCompare, X, Loader2 } from 'lucide-react';
-import { documentVersionsAPI, VersionDiffResponse } from '../services/api';
+import { documentVersionsAPI, VersionDiffResponse, getErrorMessage } from '../services/api';
 
 interface VersionDiffProps {
   documentId: string;
@@ -35,7 +35,7 @@ export const VersionDiff: React.FC<VersionDiffProps> = ({
         if (!cancelled) setDiff(res.data);
       } catch (err: any) {
         if (!cancelled) {
-          setError(err.response?.data?.detail || 'Không thể tải diff.');
+          setError(getErrorMessage(err, 'Không thể tải diff.'));
         }
       } finally {
         if (!cancelled) setLoading(false);

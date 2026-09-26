@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import {
   dashboardAPI,
+  getErrorMessage,
   type QualityDashboardData,
 } from '../services/api';
 
@@ -185,9 +186,7 @@ export function QualityDashboard(_props: Props) {
       const resp = await dashboardAPI.getQuality(params);
       setData(resp.data);
     } catch (err: any) {
-      const msg = err?.response?.data?.detail
-        ?? err?.message
-        ?? 'Tải dữ liệu thất bại.';
+      const msg = getErrorMessage(err, 'Tải dữ liệu thất bại.');
       if (err?.response?.status === 403) {
         setError('Bạn không có quyền truy cập Dashboard chất lượng. Cần vai trò Sales Manager hoặc System Admin.');
       } else {

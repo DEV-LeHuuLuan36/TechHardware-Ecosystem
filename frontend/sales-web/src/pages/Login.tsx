@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Navigate, useLocation } from 'react-router-dom';
 import { Cpu, Lock, User, AlertCircle, CheckCircle2 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { getErrorMessage } from '../services/api';
 
 export const Login: React.FC = () => {
   const { login, isAuthenticated } = useAuth();
@@ -33,7 +34,7 @@ export const Login: React.FC = () => {
       await login(username, password);
     } catch (err: any) {
       console.error('Login error:', err);
-      setError(err.response?.data?.detail || 'Sai ten dang nhap hoac mat khau.');
+      setError(getErrorMessage(err, 'Sai tên đăng nhập hoặc mật khẩu.'));
     } finally {
       setLoading(false);
     }

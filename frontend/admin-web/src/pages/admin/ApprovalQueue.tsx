@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import {
   CheckCircle2, XCircle, ShieldAlert, AlertCircle, Loader2,
 } from 'lucide-react';
-import { documentsAPI, documentVersionsAPI } from '../../services/api';
+import { documentsAPI, documentVersionsAPI, getErrorMessage } from '../../services/api';
 import { useAuth } from '../../context/AuthContext';
 
 interface PendingItem {
@@ -75,7 +75,7 @@ export const ApprovalQueue: React.FC = () => {
       setItems(collected);
     } catch (err: any) {
       console.error('Failed to load approval queue', err);
-      setError(err.response?.data?.detail || 'Không thể tải hàng đợi.');
+      setError(getErrorMessage(err, 'Không thể tải hàng đợi.'));
     } finally {
       setLoading(false);
     }
@@ -107,7 +107,7 @@ export const ApprovalQueue: React.FC = () => {
       await loadPending();
     } catch (err: any) {
       console.error('Decision error', err);
-      setError(err.response?.data?.detail || 'Không thể xử lý quyết định.');
+      setError(getErrorMessage(err, 'Không thể xử lý quyết định.'));
       setModal((m) => (m ? { ...m, submitting: false } : null));
     }
   };
@@ -120,7 +120,7 @@ export const ApprovalQueue: React.FC = () => {
       });
       await loadPending();
     } catch (err: any) {
-      alert(err.response?.data?.detail || 'Không thể đánh dấu hết hiệu lực.');
+      alert(getErrorMessage(err, 'Không thể đánh dấu hết hiệu lực.'));
     }
   };
 

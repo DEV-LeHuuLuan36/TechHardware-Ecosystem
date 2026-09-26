@@ -4,7 +4,7 @@ import {
   Upload, FileSpreadsheet, FileText, Image as ImageIcon,
   AlertCircle, CheckCircle2, RefreshCw, ChevronDown,
 } from 'lucide-react';
-import { ingestionAPI } from '../../services/api';
+import { ingestionAPI, getErrorMessage } from '../../services/api';
 
 /* T1.2b — Multi-format ingestion entry point.
 
@@ -76,7 +76,7 @@ export const Ingestion: React.FC = () => {
       const { data } = await ingestionAPI.preview(fd);
       setPreview({ ...data, kind: 'products' });
     } catch (e: any) {
-      setError(e?.response?.data?.detail?.message ?? e?.message ?? 'Preview failed');
+      setError(getErrorMessage(e, 'Preview failed'));
     } finally {
       setBusy(false);
     }
@@ -111,7 +111,7 @@ export const Ingestion: React.FC = () => {
       const { data } = await ingestionAPI.commit(body);
       setCommitResult(data);
     } catch (e: any) {
-      setError(e?.response?.data?.detail ?? e?.message ?? 'Commit failed');
+      setError(getErrorMessage(e, 'Commit failed'));
     } finally {
       setSubmitting(false);
     }
@@ -130,7 +130,7 @@ export const Ingestion: React.FC = () => {
       const { data } = await ingestionAPI.uploadDocuments(fd);
       setCommitResult({ documents: data });
     } catch (e: any) {
-      setError(e?.response?.data?.detail ?? e?.message ?? 'Upload failed');
+      setError(getErrorMessage(e, 'Upload failed'));
     } finally {
       setBusy(false);
     }
@@ -154,7 +154,7 @@ export const Ingestion: React.FC = () => {
       const { data } = await ingestionAPI.uploadImages(fd);
       setCommitResult({ images: data.images, skipped: data.skipped });
     } catch (e: any) {
-      setError(e?.response?.data?.detail ?? e?.message ?? 'Upload failed');
+      setError(getErrorMessage(e, 'Upload failed'));
     } finally {
       setBusy(false);
     }
