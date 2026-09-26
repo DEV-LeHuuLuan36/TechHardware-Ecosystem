@@ -111,6 +111,62 @@ class RateLimiter:
         async with self._lock:
             self._buckets.pop(key, None)
 
+    async def is_over_budget(self, key: str) -> _Decision:
+        """Check whether ``key`` is currently over the budget — but do
+        NOT record this call.
+
+        Used by the login route's rate-limit dependency: a caller
+        who has already burned through their failed attempts must
+        still be told 429 even if their next attempt happens to
+        succeed. Successful attempts do not eat into the budget, so
+        we keep this read-only.
+        """
+        now = time.monotonic()
+        cutoff = now - self._window
+        async with self._lock:
+            bucket = self._buckets.get(key)
+            if not bucket:
+                return _Decision(
+                    allowed=True, retry_after_seconds=0,
+                    remaining=self._max,
+                )
+            # Trim expired entries so the verdict reflects only
+            # the live window.
+            live = deque(t for t in bucket if t > cutoff)
+            if live is not bucket:
+                if live:
+                    self._buckets[key] = live
+                else:
+                    self._buckets.pop(key, None)
+            if len(live) >= self._max:
+                oldest = live[0]
+                retry_after = max(1, int(self._window - (now - oldest)) + 1)
+                return _Decision(
+                    allowed=False, retry_after_seconds=retry_after,
+                    remaining=0,
+                )
+            return _Decision(
+                allowed=True, retry_after_seconds=0,
+                remaining=self._max - len(live),
+            )
+
+    async def record(self, key: str) -> None:
+        """Stamp ``key`` without checking the verdict.
+
+        Used by the login route which counts every attempt and
+        decides whether to reset on success.
+        """
+        now = time.monotonic()
+        async with self._lock:
+            bucket = self._buckets.get(key)
+            if bucket is None:
+                bucket = deque()
+                self._buckets[key] = bucket
+            bucket.append(now)
+            if len(self._buckets) > 10_000:
+                for k in list(self._buckets.keys())[:1_000]:
+                    self._buckets.pop(k, None)
+
 
 # ---------------------------------------------------------------------------
 # Module-level singletons. The two limiters are intentionally distinct so a
@@ -151,20 +207,18 @@ def _is_tunnel_request(request: Request) -> bool:
 
 
 async def rate_limit_login_dep(request: Request):
-    """FastAPI dependency. Rejects with 429 if the IP exceeds the budget.
+    """FastAPI dependency. Checks (and increments) the budget for this
+    IP, then rejects with 429 if it is over the cap.
 
-    Counts only FAILED attempts; ``auth.login`` is responsible for
-    calling ``login_fail_limiter.reset(real_client_ip)`` on success
-    so a successful login does not eat into the budget.
+    The login route is responsible for calling
+    ``login_fail_limiter.reset(ip)`` on success so legitimate users
+    are not penalised. The dep increments on every call (success or
+    fail) so the count reflects the total volume of password attempts
+    seen from this IP — the 5-attempt cap is meant as a brute-force
+    throttle, not a "5 wrong passwords" rule.
 
-    We short-circuit by raising a marker ``HTTPException`` whose
-    ``detail`` carries the unified error envelope. The handler
-    registered in ``app.main`` reshapes it into the top-level
-    ``{"error": ...}`` response that every other endpoint uses.
-    Raising instead of returning ``JSONResponse`` keeps the
-    dependency typed as ``None`` (callers do not need to handle the
-    rare 429 path) and lets us reuse the same envelope plumbing as
-    the rest of the API.
+    We short-circuit by raising ``HTTPException`` so the login handler
+    never runs for an already-locked-out IP.
     """
     from fastapi import HTTPException
 
@@ -177,7 +231,7 @@ async def rate_limit_login_dep(request: Request):
                 "error": {
                     "code": "RATE_LIMITED",
                     "message": (
-                        f"Too many failed login attempts for IP {ip}. "
+                        f"Too many login attempts for IP {ip}. "
                         f"Retry after {decision.retry_after_seconds}s."
                     ),
                     "detail": {

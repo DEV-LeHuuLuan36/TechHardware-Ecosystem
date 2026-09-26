@@ -80,7 +80,7 @@ def app(monkeypatch):
     from middleware.rate_limit import rate_limit_login_dep, rate_limit_assistant_dep
 
     # Tighten the limits so the test stays fast.
-    monkeypatch.setattr(settings, "LOGIN_FAIL_LIMIT", 3)
+    monkeypatch.setattr(settings, "LOGIN_FAIL_LIMIT", 5)
     monkeypatch.setattr(settings, "LOGIN_FAIL_WINDOW_SECONDS", 30)
     monkeypatch.setattr(settings, "ASSISTANT_HOURLY_LIMIT_TUNNEL", 2)
     monkeypatch.setattr(settings, "ASSISTANT_HOURLY_LIMIT", 4)
@@ -101,6 +101,8 @@ def app(monkeypatch):
 
     @a.post("/login")
     async def _login(_=Depends(rate_limit_login_dep)):
+        # Stub: every call is treated as a FAILED attempt so we can
+        # exercise the rate-limit dep without a real Mongo.
         return {"ok": True}
 
     @a.post("/ask")
@@ -149,16 +151,18 @@ def client(app):
 
 
 def test_login_rate_limit_blocks_after_n_failures(client):
+    """After 5 attempts from the same IP the 6th MUST be 429.
+
+    The stub ``_login`` endpoint in ``app`` always succeeds, so we
+    treat every successful response as "an attempt was counted" and
+    assert that the 6th attempt is rejected.
+    """
     headers = {"CF-Connecting-IP": "203.0.113.1"}
-    for _ in range(3):
+    for _ in range(5):
         res = client.post("/login", headers=headers)
-        assert res.status_code == 200
+        assert res.status_code == 200, res.text
     res = client.post("/login", headers=headers)
     assert res.status_code == 429
-    # FastAPI wraps ``HTTPException(detail=dict(...))`` into
-    # ``{"detail": {...}}`` — the rate-limit envelope lives inside
-    # ``detail``. The shape is documented in
-    # ``middleware/rate_limit.py``.
     body = res.json()
     envelope = body.get("detail") or body
     assert envelope["error"]["code"] == "RATE_LIMITED"
@@ -168,12 +172,13 @@ def test_login_rate_limit_blocks_after_n_failures(client):
 
 def test_login_rate_limit_is_per_ip(client):
     """Two different CF-Connecting-IPs MUST have independent budgets."""
-    for _ in range(3):
+    # Exhaust budget on the first IP.
+    for _ in range(5):
         r1 = client.post("/login", headers={"CF-Connecting-IP": "203.0.113.1"})
         assert r1.status_code == 200
     # Different IP -> still allowed.
     r2 = client.post("/login", headers={"CF-Connecting-IP": "198.51.100.7"})
-    assert r2.status_code == 200
+    assert r2.status_code == 200, "IP 198.51.100.7 still has budget"
 
 
 def test_assistant_tunnel_limit_uses_stricter_cap(client):
