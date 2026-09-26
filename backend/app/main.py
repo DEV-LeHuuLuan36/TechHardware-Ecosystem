@@ -72,6 +72,12 @@ async def _verify_no_demo_passwords() -> None:
     stored ``hashed_password``; a single match aborts startup with a
     clear message. The check runs only when ``ENV=prod`` so dev and
     CI never trip on it.
+
+    The function takes no arguments and reads the singleton Mongo
+    client via :func:`core.database.get_database`. Tests that want
+    to exercise the happy/sad path without a live DB should patch
+    ``passlib.context.CryptContext.verify`` directly (see
+    ``tests/test_t54_demo_account_guard.py``).
     """
     from passlib.context import CryptContext
 

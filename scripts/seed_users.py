@@ -43,6 +43,17 @@ from core.config import settings
 # Plaintext passwords live in docs/TAI_KHOAN.md (gitignored). Mirrored
 # here only because this verify script lives in scripts/ which is
 # committed; passlib hashes on the seed side.
+
+#: Public list of plaintext demo passwords. ``app.main.DEMO_SEED_PASSWORDS``
+#: must contain the same set so the prod startup guard (bcrypt-verify)
+#: can refuse to boot when any seeded account still uses one of these.
+DEMO_PASSWORDS: tuple[str, ...] = (
+    "Sales@2026",
+    "ProdAdm@2026",
+    "SalesMgr@2026",
+    "SysAdm@2026",
+)
+
 DEMO_USERS = [
     {
         "username": "sales",
