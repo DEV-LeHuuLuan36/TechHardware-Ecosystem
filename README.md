@@ -77,7 +77,9 @@ mongod --dbpath ./data/db
 
 # Terminal 2 — Ollama
 ollama serve
+```
 
+```bash
 # Terminal 3 — Backend (FastAPI :8000)
 cd backend
 ..\backend\.venv\Scripts\uvicorn.exe app.main:app --reload --port 8000
@@ -91,16 +93,55 @@ cd frontend
 npm run dev -- --port 5174
 ```
 
+### 3a. Chạy nhanh trên Windows — một lệnh
+
+Trên Windows có script `run-dev.ps1` ở thư mục gốc repo. Script này tự
+kiểm tra MongoDB và Ollama, khởi động nếu thiếu, rồi mở 3 cửa sổ
+PowerShell: backend (`:8000`), Admin Portal (`:5174`), Sales Portal
+(`:5173`):
+
+```powershell
+.\run-dev.ps1
+```
+
+Sau ~10 giây mở `http://localhost:5174` và đăng nhập bằng một trong 4
+tài khoản ở file `docs/TAI_KHOAN.md` (gitignored, không commit).
+
+### 3b. Tokenizer ngoại tuyến
+
+Nếu môi trường không có internet, copy `backend/assets/llama31_tokenizer.json`
+từ máy đã cài hoặc đặt biến `IPKSA_LLAMA_TOKENIZER_PATH` trỏ tới file đó
+(xem mục 2.1).
+
 ## 4. Seed dữ liệu mẫu
+
+Hệ thống cần 3 lệnh seed, theo đúng thứ tự:
 
 ```bash
 cd backend
+
+# 1. Catalog (categories + products + discount policy) — T2.1b
 python scripts/seed_data.py
+
+# 2. 4 demo RBAC users (sales/product_admin/sales_manager/sysadmin).
+#    `seed_data.py` không tạo users — nếu clone về thư mục trống,
+#    phải chạy lệnh này sau.
+python scripts/seed_users.py
+
+# 3. Knowledge base: 7 file Markdown trong knowledge/*.md đi qua
+#    vòng đời tài liệu (Draft -> Approved) của T1.2 + rebuild
+#    snapshot. Không insert thẳng MongoDB.
+python scripts/ingest_knowledge.py
 ```
 
-Script này tạo ~60 sản phẩm nguyên bộ, 6 nhóm, 15 sản phẩm có
+Lệnh 1 tạo ~60 sản phẩm nguyên bộ, 6 nhóm, 15 sản phẩm có
 nhiều biến thể (dung lượng × màu × thị trường), 10 phụ kiện có
 `accessory_fits`, và 1 discount policy 4 bậc (1-9, 10-19, 20-49, 50+).
+Tất cả idempotent — chạy lại an toàn.
+
+Lệnh 3 cần Ollama đang chạy (snapshot rebuild chạm LLM để calibrate
+token). Sau khi xong, `GET /api/v1/knowledge/snapshot` trả
+`snapshot_version` ≥ 1, `total_tokens` ≤ 13884.
 
 ## 5. Test
 
@@ -135,7 +176,82 @@ Biến quan trọng:
 | `OLLAMA_HOST` | `127.0.0.1:11434` | Ollama daemon; không bao giờ expose ra internet |
 | `IPKSA_LLAMA_TOKENIZER_PATH` | (trống) | Đường dẫn tới tokenizer.json nếu không dùng mặc định |
 
-## 7. Tài liệu tham chiếu
+## 7. Kiểm tra sau khi cài (smoke test)
+
+Sau khi backend + Ollama + ít nhất một frontend đang chạy, kiểm tra nhanh:
+
+```powershell
+# (a) 4 tài khoản đều đăng nhập được — mỗi cái phải trả 200 OK
+$users = @(
+    @{u='sales';          p='Sales@2026'},
+    @{u='product_admin';  p='ProdAdm@2026'},
+    @{u='sales_manager';  p='SalesMgr@2026'},
+    @{u='sysadmin';       p='SysAdm@2026'},
+)
+foreach ($r in $users) {
+    $body = @{username=$r.u; password=$r.p} | ConvertTo-Json
+    try {
+        $resp = Invoke-RestMethod -Method POST `
+            -Uri 'http://127.0.0.1:8000/api/v1/auth/login' `
+            -ContentType 'application/json' -Body $body
+        "{0,-14} -> {1}" -f $r.u, $resp.user.role
+    } catch { "{0,-14} -> FAIL: {1}" -f $r.u, $_.Exception.Message }
+}
+```
+
+Kỳ vọng in ra cả 4 role: `SALES`, `PRODUCT_ADMIN`, `SALES_MANAGER`, `SYSTEM_ADMIN`.
+
+```powershell
+# (b) Kịch bản "iPhone 18 Pro x 30 chiếc" ra giá 819.000.000đ
+$login = Invoke-RestMethod -Method POST `
+    -Uri 'http://127.0.0.1:8000/api/v1/auth/login' `
+    -ContentType 'application/json' `
+    -Body (@{username='sysadmin'; password='SysAdm@2026'} | ConvertTo-Json)
+$token = $login.access_token
+$askBody = @{
+    query = 'Khách doanh nghiệp muốn lấy 30 chiếc iPhone 18 Pro 256GB, có ốp chính hãng kèm không, bảo hành bao lâu, tính giá sỉ tổng cộng luôn.'
+    mode  = 'qa'
+} | ConvertTo-Json
+$ask = Invoke-RestMethod -Method POST `
+    -Uri 'http://127.0.0.1:8000/api/v1/assistant/ask' `
+    -Headers @{Authorization="Bearer $token"} `
+    -ContentType 'application/json' -Body $askBody
+$ask.answer
+```
+
+Trong câu trả lời phải có chuỗi `819.000.000` (30 × 30.000.000 ×
+(1 − 9%) = 819.000.000 VND; tier 20-49 của policy chiết khấu theo bậc).
+
+### 7a. Verify bằng script tự động (DB riêng, không đụng `tech_hardware_db`)
+
+Để chạy lại smoke test đầu cuối trên một DB mới (ví dụ sau khi sửa
+seed hoặc BR), dùng `backend/scripts/t53_fresh_install.py` cùng với
+`MONGODB_DATABASE` riêng:
+
+```powershell
+# Dừng backend đang chạy (nếu có) rồi seed lại vào DB riêng
+Remove-Item env:MONGODB_DATABASE          # xoá env đang trỏ tech_hardware_db
+$env:MONGODB_DATABASE = 'ipksa_fresh_install'
+cd backend
+python scripts/seed_data.py               # 60s
+$env:MONGODB_DATABASE = 'tech_hardware_db' # khôi phục cho backend cũ
+```
+
+Khởi động backend với `MONGODB_DATABASE=ipksa_fresh_install`, chạy
+script xong thì drop DB:
+
+```powershell
+$env:MONGODB_DATABASE = 'ipksa_fresh_install'
+python -m uvicorn app.main:app --port 8000   # cửa sổ riêng
+# (cửa sổ khác)
+python backend/scripts/t53_fresh_install.py
+# Khi pass, xoá DB
+python -c "from pymongo import MongoClient; MongoClient().drop_database('ipksa_fresh_install')"
+```
+
+Script sẽ từ chối chạy nếu `MONGODB_DATABASE` trỏ vào `tech_hardware_db`.
+
+## 8. Tài liệu tham chiếu
 
 - `docs/PHAN_TICH_THIET_KE_v2.md` — phân tích thiết kế, use case, mô hình dữ liệu
 - `docs/TASKLIST.md` — danh sách task và tiêu chí nghiệm thu
