@@ -18,7 +18,9 @@ from core.rbac import Role, require_role
 router = APIRouter(prefix="/knowledge", tags=["knowledge"])
 
 @router.get("/groups", response_model=List[KnowledgeGroupResponse])
-async def list_groups():
+async def list_groups(
+    _user: dict = Depends(get_current_user),
+):
     groups = await group_repo.get_all(limit=100)
     res = []
     for g in groups:
@@ -36,7 +38,9 @@ async def create_group(group_in: KnowledgeGroupCreate, user: dict = Depends(requ
     return KnowledgeGroupResponse(**created)
 
 @router.get("/prompts", response_model=List[KnowledgePromptResponse])
-async def list_prompts():
+async def list_prompts(
+    _user: dict = Depends(get_current_user),
+):
     prompts = await prompt_repo.get_all(limit=100)
     return [KnowledgePromptResponse(**p) for p in prompts]
 
@@ -48,11 +52,17 @@ async def create_prompt(prompt_in: KnowledgePromptCreate, user: dict = Depends(r
     return KnowledgePromptResponse(**created)
 
 @router.get("/matrix/{group_id}", response_model=KnowledgeMatrixResponse)
-async def get_matrix(group_id: str):
+async def get_matrix(
+    group_id: str,
+    _user: dict = Depends(get_current_user),
+):
     return await knowledge_service.generate_matrix(group_id)
 
 @router.get("/matrix/{group_id}/export/excel")
-async def export_matrix_excel(group_id: str):
+async def export_matrix_excel(
+    group_id: str,
+    _user: dict = Depends(get_current_user),
+):
     file_path = await knowledge_service.export_matrix_excel(group_id)
     return FileResponse(
         path=file_path,

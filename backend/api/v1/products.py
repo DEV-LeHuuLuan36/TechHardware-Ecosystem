@@ -3,7 +3,7 @@ from typing import List, Optional, Dict, Any
 from datetime import datetime
 from repositories.products import product_repo
 from schemas import ProductCreate, ProductUpdate, ProductResponse
-from core.security import require_admin, require_staff_or_admin
+from core.security import get_current_user, require_admin, require_staff_or_admin
 
 router = APIRouter(prefix="/products", tags=["products"])
 
@@ -19,7 +19,8 @@ async def list_products(
     skip: int = Query(0, ge=0),
     limit: int = Query(24, ge=1, le=100),
     sort_by: str = Query("created_at"),
-    descending: bool = Query(True)
+    descending: bool = Query(True),
+    _user: dict = Depends(get_current_user),
 ):
     items, total = await product_repo.search_and_filter(
         category_id=category_id,
@@ -42,19 +43,28 @@ async def list_products(
     }
 
 @router.get("/featured", response_model=List[ProductResponse])
-async def get_featured_products(limit: int = Query(8, ge=1, le=20)):
+async def get_featured_products(
+    limit: int = Query(8, ge=1, le=20),
+    _user: dict = Depends(get_current_user),
+):
     items = await product_repo.get_featured(limit=limit)
     return [ProductResponse(**item) for item in items]
 
 @router.get("/slug/{slug}", response_model=ProductResponse)
-async def get_product_by_slug(slug: str):
+async def get_product_by_slug(
+    slug: str,
+    _user: dict = Depends(get_current_user),
+):
     item = await product_repo.get_by_slug(slug)
     if not item:
         raise HTTPException(status_code=404, detail="Product not found")
     return ProductResponse(**item)
 
 @router.get("/{product_id}", response_model=ProductResponse)
-async def get_product_by_id(product_id: str):
+async def get_product_by_id(
+    product_id: str,
+    _user: dict = Depends(get_current_user),
+):
     item = await product_repo.get_by_id(product_id)
     if not item:
         raise HTTPException(status_code=404, detail="Product not found")

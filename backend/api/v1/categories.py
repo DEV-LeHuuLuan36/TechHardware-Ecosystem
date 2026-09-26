@@ -3,12 +3,14 @@ from typing import List
 from repositories.categories import category_repo
 from repositories.products import product_repo
 from schemas import CategoryCreate, CategoryUpdate, CategoryResponse
-from core.security import require_staff_or_admin
+from core.security import get_current_user, require_staff_or_admin
 
 router = APIRouter(prefix="/categories", tags=["categories"])
 
 @router.get("/", response_model=List[CategoryResponse])
-async def list_categories():
+async def list_categories(
+    _user: dict = Depends(get_current_user),
+):
     cats = await category_repo.get_all(limit=100, sort_by="name", descending=False)
     responses = []
     for c in cats:
@@ -18,7 +20,10 @@ async def list_categories():
     return responses
 
 @router.get("/{category_id}", response_model=CategoryResponse)
-async def get_category(category_id: str):
+async def get_category(
+    category_id: str,
+    _user: dict = Depends(get_current_user),
+):
     c = await category_repo.get_by_id(category_id)
     if not c:
         raise HTTPException(status_code=404, detail="Category not found")

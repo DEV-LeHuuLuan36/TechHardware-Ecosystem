@@ -32,10 +32,11 @@ from datetime import datetime
 from typing import Any, Dict, List
 
 from bson import ObjectId
-from fastapi import APIRouter, Query, status
+from fastapi import APIRouter, Depends, Query, status
 from fastapi.responses import JSONResponse
 
 from core.database import db_instance
+from core.security import get_current_user
 from repositories.base import BaseRepository
 
 router = APIRouter(prefix="/pricing", tags=["pricing (deprecated)"])
@@ -109,7 +110,9 @@ async def _collect_legacy() -> List[Dict[str, Any]]:
     summary="[DEPRECATED] Legacy list of discount policies (read-only adapter)",
     deprecated=True,
 )
-async def list_legacy_policies():
+async def list_legacy_policies(
+    _user: Dict[str, Any] = Depends(get_current_user),
+):
     """Read-only adapter for the frozen sales-web checkout.
 
     Returns the legacy ``{_id, name, code, discount_percentage,
@@ -121,7 +124,9 @@ async def list_legacy_policies():
 
 
 @router.post("/policies", include_in_schema=False)
-async def _create_legacy_policy():
+async def _create_legacy_policy(
+    _user: Dict[str, Any] = Depends(get_current_user),
+):
     return JSONResponse(
         status_code=status.HTTP_410_GONE,
         content={"detail": _DEPRECATED_NOTICE},
@@ -129,7 +134,10 @@ async def _create_legacy_policy():
 
 
 @router.delete("/policies/{policy_id}", include_in_schema=False)
-async def _delete_legacy_policy(policy_id: str):
+async def _delete_legacy_policy(
+    policy_id: str,
+    _user: Dict[str, Any] = Depends(get_current_user),
+):
     return JSONResponse(
         status_code=status.HTTP_410_GONE,
         content={"detail": _DEPRECATED_NOTICE},

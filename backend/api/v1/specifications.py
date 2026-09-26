@@ -1,5 +1,6 @@
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 from typing import Dict, Any, List
+from core.security import get_current_user
 
 router = APIRouter(prefix="/specifications", tags=["specifications"])
 
@@ -20,5 +21,7 @@ HARDWARE_STANDARDS = {
 }
 
 @router.get("/")
-async def get_hardware_specifications() -> Dict[str, Any]:
+async def get_hardware_specifications(
+    _user: Dict[str, Any] = Depends(get_current_user),
+) -> Dict[str, Any]:
     return HARDWARE_STANDARDS

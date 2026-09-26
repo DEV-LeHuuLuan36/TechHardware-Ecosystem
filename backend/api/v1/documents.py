@@ -66,7 +66,10 @@ def _is_allowed_extension(filename: str) -> bool:
 # ---------------------------------------------------------------------------
 
 @router.get("/", response_model=List[DocumentResponse])
-async def list_documents(group_id: Optional[str] = None):
+async def list_documents(
+    group_id: Optional[str] = None,
+    _user: dict[str, Any] = Depends(get_current_user),
+):
     if group_id:
         docs = await document_repo.get_by_group(group_id)
     else:
@@ -75,7 +78,10 @@ async def list_documents(group_id: Optional[str] = None):
 
 
 @router.get("/{doc_id}", response_model=DocumentResponse)
-async def get_document(doc_id: str):
+async def get_document(
+    doc_id: str,
+    _user: dict[str, Any] = Depends(get_current_user),
+):
     doc = await document_repo.get_by_id(doc_id)
     if not doc:
         raise HTTPException(404, "Document not found")
@@ -83,7 +89,10 @@ async def get_document(doc_id: str):
 
 
 @router.get("/{doc_id}/versions", response_model=List[DocumentVersionResponse])
-async def list_versions(doc_id: str):
+async def list_versions(
+    doc_id: str,
+    _user: dict[str, Any] = Depends(get_current_user),
+):
     if not await document_repo.get_by_id(doc_id):
         raise HTTPException(404, "Document not found")
     versions = await document_version_repo.list_for_document(doc_id)
@@ -94,7 +103,11 @@ async def list_versions(doc_id: str):
     "/{doc_id}/versions/{version_id}",
     response_model=DocumentVersionWithContent,
 )
-async def get_version(doc_id: str, version_id: str):
+async def get_version(
+    doc_id: str,
+    version_id: str,
+    _user: dict[str, Any] = Depends(get_current_user),
+):
     version = await document_version_repo.get_one(doc_id, version_id)
     if not version:
         raise HTTPException(404, "Document version not found")
@@ -105,7 +118,12 @@ async def get_version(doc_id: str, version_id: str):
     "/{doc_id}/versions/{v1_no}/diff/{v2_no}",
     response_model=VersionDiffResponse,
 )
-async def get_version_diff(doc_id: str, v1_no: int, v2_no: int):
+async def get_version_diff(
+    doc_id: str,
+    v1_no: int,
+    v2_no: int,
+    _user: dict[str, Any] = Depends(get_current_user),
+):
     diff = await document_lifecycle_service.get_diff(
         document_id=doc_id, v1_no=v1_no, v2_no=v2_no
     )
@@ -115,7 +133,10 @@ async def get_version_diff(doc_id: str, v1_no: int, v2_no: int):
 @router.get(
     "/{doc_id}/approval-records", response_model=List[ApprovalRecordResponse]
 )
-async def list_approval_records(doc_id: str):
+async def list_approval_records(
+    doc_id: str,
+    _user: dict[str, Any] = Depends(get_current_user),
+):
     if not await document_repo.get_by_id(doc_id):
         raise HTTPException(404, "Document not found")
     records = await approval_record_repo.list_for_document(doc_id)

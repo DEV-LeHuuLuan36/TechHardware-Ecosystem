@@ -1,5 +1,6 @@
-from fastapi import APIRouter, Query
-from typing import List, Optional
+from fastapi import APIRouter, Depends, Query
+from core.security import get_current_user
+from typing import Dict, Any, List, Optional
 from schemas import CompatibilityCheckRequest, CompatibilityCheckResponse, ProductResponse
 from services.compatibility import compatibility_service
 from repositories.products import product_repo
@@ -8,7 +9,10 @@ router = APIRouter(prefix="/compatibility", tags=["compatibility"])
 
 
 @router.post("/check", response_model=CompatibilityCheckResponse)
-async def check_compatibility(request: CompatibilityCheckRequest):
+async def check_compatibility(
+    request: CompatibilityCheckRequest,
+    _user: Dict[str, Any] = Depends(get_current_user),
+):
     return await compatibility_service.check_build_compatibility(request.items)
 
 
@@ -16,6 +20,7 @@ async def check_compatibility(request: CompatibilityCheckRequest):
 async def get_compatible_parts(
     target_category_id: str = Query(...),
     model_family: Optional[str] = Query(None),
+    _user: Dict[str, Any] = Depends(get_current_user),
 ):
     """T2.1b — list parts compatible with a given model_family.
 
