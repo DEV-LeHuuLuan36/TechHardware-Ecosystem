@@ -94,30 +94,32 @@ export const Login: React.FC = () => {
             </div>
           </div>
 
-          {/* Demo credentials hint */}
-          <div className="p-3 bg-blue-950/40 border border-blue-800/40 rounded-xl text-[11px] text-blue-300 space-y-1.5">
-            <div className="font-bold flex items-center gap-1 text-cyan-400">
-              <CheckCircle2 className="w-3.5 h-3.5" /> Tai khoan demo (RBAC 4 vai tro):
+          {/* Demo credentials hint — hidden in production builds. */}
+          {import.meta.env.VITE_ENV !== 'prod' && (
+            <div className="p-3 bg-blue-950/40 border border-blue-800/40 rounded-xl text-[11px] text-blue-300 space-y-1.5">
+              <div className="font-bold flex items-center gap-1 text-cyan-400">
+                <CheckCircle2 className="w-3.5 h-3.5" /> Tai khoan demo (RBAC 4 vai tro):
+              </div>
+              <div className="grid grid-cols-2 gap-x-3 gap-y-1 font-mono">
+                <div>
+                  <span className="text-slate-400">sales:</span>{' '}
+                  <code className="text-white">Sales@2026</code>
+                </div>
+                <div>
+                  <span className="text-slate-400">product_admin:</span>{' '}
+                  <code className="text-white">ProdAdm@2026</code>
+                </div>
+                <div>
+                  <span className="text-slate-400">sales_manager:</span>{' '}
+                  <code className="text-white">SalesMgr@2026</code>
+                </div>
+                <div>
+                  <span className="text-slate-400">sysadmin:</span>{' '}
+                  <code className="text-white">SysAdm@2026</code>
+                </div>
+              </div>
             </div>
-            <div className="grid grid-cols-2 gap-x-3 gap-y-1 font-mono">
-              <div>
-                <span className="text-slate-400">sales:</span>{' '}
-                <code className="text-white">Sales@2026</code>
-              </div>
-              <div>
-                <span className="text-slate-400">product_admin:</span>{' '}
-                <code className="text-white">ProdAdm@2026</code>
-              </div>
-              <div>
-                <span className="text-slate-400">sales_manager:</span>{' '}
-                <code className="text-white">SalesMgr@2026</code>
-              </div>
-              <div>
-                <span className="text-slate-400">sysadmin:</span>{' '}
-                <code className="text-white">SysAdm@2026</code>
-              </div>
-            </div>
-          </div>
+          )}
 
           <button
             type="submit"

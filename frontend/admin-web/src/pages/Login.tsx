@@ -95,30 +95,34 @@ export const Login: React.FC = () => {
             </div>
           </div>
 
-          {/* Demo credentials hint (T1.1 — four roles) */}
-          <div className="p-3 bg-blue-950/40 border border-blue-800/40 rounded-xl text-[11px] text-blue-300 space-y-1.5">
-            <div className="font-bold flex items-center gap-1 text-cyan-400">
-              <CheckCircle2 className="w-3.5 h-3.5" /> Tài khoản demo (RBAC 4 vai trò):
+          {/* Demo credentials hint (T1.1 — four roles). Hidden in
+              production builds so the seeded credentials never leak
+              through the public URL (T5.4 gate). */}
+          {import.meta.env.VITE_ENV !== 'prod' && (
+            <div className="p-3 bg-blue-950/40 border border-blue-800/40 rounded-xl text-[11px] text-blue-300 space-y-1.5">
+              <div className="font-bold flex items-center gap-1 text-cyan-400">
+                <CheckCircle2 className="w-3.5 h-3.5" /> Tài khoản demo (RBAC 4 vai trò):
+              </div>
+              <div className="grid grid-cols-2 gap-x-3 gap-y-1 font-mono">
+                <div>
+                  <span className="text-slate-400">sales:</span>{' '}
+                  <code className="text-white">Sales@2026</code>
+                </div>
+                <div>
+                  <span className="text-slate-400">product_admin:</span>{' '}
+                  <code className="text-white">ProdAdm@2026</code>
+                </div>
+                <div>
+                  <span className="text-slate-400">sales_manager:</span>{' '}
+                  <code className="text-white">SalesMgr@2026</code>
+                </div>
+                <div>
+                  <span className="text-slate-400">sysadmin:</span>{' '}
+                  <code className="text-white">SysAdm@2026</code>
+                </div>
+              </div>
             </div>
-            <div className="grid grid-cols-2 gap-x-3 gap-y-1 font-mono">
-              <div>
-                <span className="text-slate-400">sales:</span>{' '}
-                <code className="text-white">Sales@2026</code>
-              </div>
-              <div>
-                <span className="text-slate-400">product_admin:</span>{' '}
-                <code className="text-white">ProdAdm@2026</code>
-              </div>
-              <div>
-                <span className="text-slate-400">sales_manager:</span>{' '}
-                <code className="text-white">SalesMgr@2026</code>
-              </div>
-              <div>
-                <span className="text-slate-400">sysadmin:</span>{' '}
-                <code className="text-white">SysAdm@2026</code>
-              </div>
-            </div>
-          </div>
+          )}
 
           <button
             type="submit"
