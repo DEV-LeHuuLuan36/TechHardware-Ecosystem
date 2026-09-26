@@ -277,8 +277,8 @@ async def test_sales_cannot_call_trace(_seeded_messages):
 
     assert res.status_code == 403, \
         f"SALES calling trace must be 403, got {res.status_code}"
-    assert "role" in res.json().get("detail", "").lower(), \
-        f"403 detail must mention role requirement: {res.json()}"
+    assert "role" in res.json().get("error", {}).get("message", "").lower(), \
+        f"403 message must mention role requirement: {res.json()}"
 
 
 @pytest.mark.asyncio

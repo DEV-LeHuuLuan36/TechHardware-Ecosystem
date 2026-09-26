@@ -99,9 +99,9 @@ async def test_sales_cannot_create_user():
             headers=await _auth_headers(token),
         )
         assert res.status_code == 403, res.text
-        # BR-01 detail in response body (we leak allowed roles which is fine
+        # BR-01 message in response body (we leak allowed roles which is fine
         # because it's a 403, not a security boundary).
-        assert "BR-01" in res.json().get("detail", "")
+        assert "BR-01" in res.json().get("error", {}).get("message", "")
 
 
 @pytest.mark.asyncio
@@ -138,7 +138,7 @@ async def test_change_password_rejects_wrong_current():
             headers=await _auth_headers(token),
         )
         assert res.status_code == 400, res.text
-        assert "Current password is incorrect" in res.json().get("detail", "")
+        assert "Current password is incorrect" in res.json().get("error", {}).get("message", "")
 
 
 @pytest.mark.asyncio

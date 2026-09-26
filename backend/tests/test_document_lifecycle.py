@@ -214,7 +214,7 @@ async def test_self_approval_returns_409(clean_document_collections):
             headers=_auth(sa_token),
         )
         assert res.status_code == 409, res.text
-        assert "BR-02" in res.json().get("detail", "")
+        assert "BR-02" in res.json().get("error", {}).get("message", "")
 
 
 # ---------------------------------------------------------------------------
@@ -426,7 +426,7 @@ async def test_delete_blocked_when_approved(clean_document_collections):
             f"/api/v1/documents/{doc_id}", headers=_auth(sa_token)
         )
         assert res.status_code == 409
-        assert "BR-09" in res.json().get("detail", "")
+        assert "BR-09" in res.json().get("error", {}).get("message", "")
 
 
 # ---------------------------------------------------------------------------

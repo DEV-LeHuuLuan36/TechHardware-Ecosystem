@@ -1,6 +1,11 @@
-from fastapi import FastAPI
+from fastapi import FastAPI, Request, status
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from contextlib import asynccontextmanager
+import logging
+
 from core.config import settings
 from core.database import connect_to_mongo, close_mongo_connection
 
@@ -46,6 +51,80 @@ app = FastAPI(
     version=settings.VERSION,
     lifespan=lifespan,
 )
+
+# ---------------------------------------------------------------------------
+# T5.3: global error format.
+#
+# All error responses — whether raised by FastAPI (HTTPException, body
+# validation) or by an uncaught exception inside a handler — are rewritten
+# to a single shape::
+#
+#     { "error": { "code": str, "message": str, "detail": <any|None> } }
+#
+# Each handler keeps the HTTP status code intact (e.g. 401 still returns
+# 401). Tests that asserted on the old ``{"detail": "..."}`` shape must
+# be updated to read ``response.json()["error"]["message"]`` (or
+# ``...["code"]`` / ``...["detail"]``).
+# ---------------------------------------------------------------------------
+_log = logging.getLogger("ipksa.errors")
+
+
+def _error_payload(*, code: str, message: str, detail, http_status: int) -> JSONResponse:
+    return JSONResponse(
+        status_code=http_status,
+        content={"error": {"code": code, "message": message, "detail": detail}},
+    )
+
+
+@app.exception_handler(StarletteHTTPException)
+async def _http_exc_handler(_request: Request, exc: StarletteHTTPException) -> JSONResponse:
+    """Map ``HTTPException(detail=...)`` to the unified envelope.
+
+    ``detail`` may be a string (the common case) or a structured value
+    (e.g. from ``HTTPException(404, {"reason": "..."})``); both are
+    preserved verbatim in the ``detail`` field of the envelope so
+    callers that depended on structured detail still see it.
+    """
+    raw = exc.detail
+    if isinstance(raw, str):
+        message = raw
+        detail = None
+    else:
+        message = str(raw) if raw is not None else "Error"
+        detail = raw
+    return _error_payload(
+        code=f"HTTP_{exc.status_code}",
+        message=message,
+        detail=detail,
+        http_status=exc.status_code,
+    )
+
+
+@app.exception_handler(RequestValidationError)
+async def _validation_handler(_request: Request, exc: RequestValidationError) -> JSONResponse:
+    return _error_payload(
+        code="VALIDATION_ERROR",
+        message="Request payload failed validation",
+        detail=exc.errors(),
+        http_status=status.HTTP_422_UNPROCESSABLE_ENTITY,
+    )
+
+
+@app.exception_handler(Exception)
+async def _generic_handler(_request: Request, exc: Exception) -> JSONResponse:
+    """Catch-all for uncaught exceptions.
+
+    We DO NOT echo ``str(exc)`` to the client — that can leak SQL or
+    stack-trace fragments. The full traceback is logged on the server;
+    the client gets an opaque message + status 500.
+    """
+    _log.exception("Unhandled exception in request handler")
+    return _error_payload(
+        code="INTERNAL_ERROR",
+        message="Internal server error",
+        detail=None,
+        http_status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+    )
 
 # CORS Configuration
 app.add_middleware(

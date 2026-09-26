@@ -84,7 +84,7 @@ async def test_get_citations_404_when_missing(clean_messages):
             headers=_auth_headers(token),
         )
     assert res.status_code == 404, res.text
-    assert res.json()["detail"] == "message_not_found"
+    assert res.json()["error"]["message"] == "message_not_found"
 
 
 @pytest.mark.asyncio
