@@ -104,6 +104,53 @@ class LLMResult:
 
 
 # ---------------------------------------------------------------------------
+# Connection lifecycle (T5.3 follow-up: idle-keepalive + retry on cold conn)
+# ---------------------------------------------------------------------------
+#
+# Windows closes idle TCP sockets after ~5 minutes of silence. httpx's
+# default ``httpx.Limits`` keeps them alive for 5 minutes too, so the
+# first request after a long gap lands on a stale connection and raises
+# ``ConnectionResetError`` / ``httpx.RemoteProtocolError`` / ``ReadError``.
+#
+# The fix has two layers:
+#
+# 1. Cap idle keep-alive at 60s so httpx drops the connection BEFORE the
+#    OS does. The next request opens a fresh connection — one extra TCP
+#    handshake but no surprise failures.
+# 2. Retry EXACTLY ONCE on transport-level errors. The retry uses a new
+#    ``AsyncClient`` so the new connection comes from a fresh pool, not
+#    the poisoned one. We do NOT retry on ``TimeoutException``: if
+#    Ollama is genuinely busy, retrying would stack the same request on
+#    top of itself on a 4 GB card.
+#
+# Both values are exposed as module-level constants so tests can shorten
+# the retry loop without monkeypatching timing.
+_RETRIABLE_ERROR_CLASSES: tuple[type[BaseException], ...] = (
+    httpx.ConnectError,
+    httpx.RemoteProtocolError,
+    httpx.ReadError,
+    ConnectionResetError,
+)
+_MAX_RETRIES: int = 1
+_KEEPALIVE_EXPIRY_SECONDS: float = 60.0
+
+
+@dataclass
+class _PostResult:
+    """Result of one (retry-aware) HTTP POST to Ollama.
+
+    ``response`` is set on success; ``error_class`` is set on a terminal
+    failure (``"timeout"`` / ``"connect"`` / ``"http"``). Exactly one is
+    populated at any time.
+    """
+
+    response: Optional[httpx.Response] = None
+    error_class: Optional[str] = None
+    error_detail: Optional[str] = None
+    attempts: int = 1
+
+
+# ---------------------------------------------------------------------------
 # Adapter
 # ---------------------------------------------------------------------------
 
@@ -199,59 +246,56 @@ class LLMGateway:
         }
 
         t0 = time.perf_counter()
-        try:
-            async with httpx.AsyncClient(timeout=timeout) as client:
-                res = await client.post(
-                    f"{self.base_url}/api/chat",
-                    json=payload,
-                )
-        except httpx.TimeoutException:
-            elapsed = int((time.perf_counter() - t0) * 1000)
+        post = await self._post_with_retry(payload, timeout)
+        total_latency_ms = int((time.perf_counter() - t0) * 1000)
+
+        if post.error_class == "timeout":
             logger.warning(
                 "[T3.2 GATEWAY] Ollama request timed out after %dms (timeout=%ss, model=%s).",
-                elapsed, timeout, model,
+                total_latency_ms, timeout, model,
             )
             return LLMResult(
                 ok=False, answer=None,
                 prompt_tokens=None, completion_tokens=None, total_tokens=None,
                 ttft_ms=None,
-                total_latency_ms=elapsed,
+                total_latency_ms=total_latency_ms,
                 truncated=False,
                 model_used=self.model_label(model),
                 error_class="timeout",
             )
-        except httpx.ConnectError as exc:
-            elapsed = int((time.perf_counter() - t0) * 1000)
+
+        if post.error_class is not None:
+            # ``connect`` (initial or post-retry failure) or ``http``
+            # (catch-all transport error). Retry budget is already
+            # exhausted — surface to caller as a hard failure so the
+            # assistant router can swap to FALLBACK.
             logger.warning(
-                "[T3.2 GATEWAY] Cannot connect to Ollama at %s: %s",
-                self.base_url, exc,
+                "[T3.2 GATEWAY] Ollama transport failure: error_class=%s "
+                "attempts=%d detail=%s",
+                post.error_class, post.attempts, (post.error_detail or "")[:300],
             )
             return LLMResult(
                 ok=False, answer=None,
                 prompt_tokens=None, completion_tokens=None, total_tokens=None,
                 ttft_ms=None,
-                total_latency_ms=elapsed,
+                total_latency_ms=total_latency_ms,
                 truncated=False,
                 model_used=self.model_label(model),
-                error_class="connect",
+                error_class=post.error_class,
             )
-        except httpx.HTTPError as exc:
-            elapsed = int((time.perf_counter() - t0) * 1000)
-            logger.warning(
-                "[T3.2 GATEWAY] HTTP transport error to Ollama: %s",
-                exc,
-            )
+
+        res = post.response
+        if res is None:
+            # Defensive: helper should never reach here with both None fields.
             return LLMResult(
                 ok=False, answer=None,
                 prompt_tokens=None, completion_tokens=None, total_tokens=None,
                 ttft_ms=None,
-                total_latency_ms=elapsed,
+                total_latency_ms=total_latency_ms,
                 truncated=False,
                 model_used=self.model_label(model),
                 error_class="http",
             )
-
-        total_latency_ms = int((time.perf_counter() - t0) * 1000)
 
         if res.status_code != 200:
             logger.warning(
@@ -346,6 +390,83 @@ class LLMGateway:
 
     def model_label(self, model: Optional[str] = None) -> str:
         return self.DEFAULT_MODEL_LABEL_TEMPLATE.format(model=model or self.model)
+
+    # -- transport: keep-alive cap + 1-shot retry --------------------------
+
+    def _make_client(self, timeout: float) -> httpx.AsyncClient:
+        """Return a fresh ``AsyncClient`` for this request.
+
+        ``keepalive_expiry`` is set to ``_KEEPALIVE_EXPIRY_SECONDS`` so
+        httpx returns idle connections to the pool AFTER that window,
+        before the host OS silently closes them. Each retry uses a new
+        client to guarantee a clean connection pool.
+        """
+        return httpx.AsyncClient(
+            timeout=timeout,
+            limits=httpx.Limits(keepalive_expiry=_KEEPALIVE_EXPIRY_SECONDS),
+        )
+
+    async def _post_with_retry(
+        self, payload: Dict[str, Any], timeout: float
+    ) -> _PostResult:
+        """POST once to ``/api/chat``, retrying once on stale-connection errors.
+
+        Retry policy:
+            * ``httpx.TimeoutException`` -> NO retry. Ollama is busy;
+              retrying would double the load on the 4 GB card.
+            * ``httpx.ConnectError`` / ``RemoteProtocolError`` /
+              ``ReadError`` / bare ``ConnectionResetError`` -> exactly
+              ONE retry on a fresh ``AsyncClient`` (new TCP socket).
+            * Any other ``httpx.HTTPError`` -> NO retry; classified as
+              ``http`` and returned.
+        """
+        url = f"{self.base_url}/api/chat"
+        attempts = 0
+        last_exc: Optional[BaseException] = None
+
+        for attempt in range(_MAX_RETRIES + 1):
+            attempts += 1
+            async with self._make_client(timeout) as client:
+                try:
+                    res = await client.post(url, json=payload)
+                except httpx.TimeoutException as exc:
+                    # Busy Ollama -> do NOT retry. Caller decides.
+                    return _PostResult(
+                        error_class="timeout",
+                        error_detail=str(exc),
+                        attempts=attempts,
+                    )
+                except _RETRIABLE_ERROR_CLASSES as exc:
+                    last_exc = exc
+                    if attempt < _MAX_RETRIES:
+                        logger.warning(
+                            "[T3.2 GATEWAY] Stale-connection error on "
+                            "attempt %d/%d (%s: %s); opening new connection "
+                            "and retrying once.",
+                            attempts, _MAX_RETRIES + 1,
+                            type(exc).__name__, exc,
+                        )
+                        continue  # next iteration -> fresh client
+                    return _PostResult(
+                        error_class="connect",
+                        error_detail=str(exc),
+                        attempts=attempts,
+                    )
+                except httpx.HTTPError as exc:
+                    return _PostResult(
+                        error_class="http",
+                        error_detail=str(exc),
+                        attempts=attempts,
+                    )
+
+            return _PostResult(response=res, attempts=attempts)
+
+        # Should be unreachable; defensive.
+        return _PostResult(
+            error_class="connect",
+            error_detail=str(last_exc) if last_exc else "unknown",
+            attempts=attempts,
+        )
 
     @staticmethod
     def _heuristic_token_estimate(text: str) -> int:

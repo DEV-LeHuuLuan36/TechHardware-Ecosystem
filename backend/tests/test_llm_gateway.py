@@ -337,3 +337,176 @@ async def test_empty_payload_short_circuits(fake_token_count):
     result = await gw.ask(LLMRequest())
     assert result.ok is False
     assert result.error_class == "empty"
+
+
+# ---------------------------------------------------------------------------
+# 8) Cold-connection retry: ConnectError on first attempt -> succeed on
+#    retry. Verifies the second POST reaches Ollama (the model is still
+#    valid, the failure was just the stale TCP socket).
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_retry_succeeds_after_initial_connect_error(
+    monkeypatch, fake_token_count, caplog
+):
+    """WinError 10054 reproduction: first call fails, retry succeeds.
+
+    Mirrors the production bug where the OS closes idle sockets after
+    ~5 min. httpx's keep-alive pool then hands the next request a dead
+    socket; ``httpx.ConnectError`` (or ``RemoteProtocolError``) surfaces
+    on the first attempt. The gateway must open a fresh client and
+    succeed within one retry.
+    """
+    fake_token_count["tokens"] = 100
+
+    call_count = {"n": 0}
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        call_count["n"] += 1
+        if call_count["n"] == 1:
+            # First POST: emulate stale-connection teardown.
+            raise httpx.ConnectError(
+                "All connection attempts failed (simulated stale socket)",
+                request=request,
+            )
+        # Second POST (after retry): normal 200.
+        return httpx.Response(
+            200,
+            json={
+                "model": "llama3.1:8b",
+                "message": {"role": "assistant", "content": "OK"},
+                "prompt_eval_count": 12,
+                "eval_count": 4,
+                "prompt_eval_duration": 250_000_000,
+                "eval_duration": 100_000_000,
+                "done_reason": "stop",
+            },
+        )
+
+    transport = httpx.MockTransport(handler)
+    gw = LLMGateway(base_url="http://test-ollama", num_ctx=16384, default_timeout_seconds=5.0)
+
+    from services import llm_gateway as _gw
+
+    class _Client(_gw.httpx.AsyncClient):
+        def __init__(self, *a, **kw):
+            kw["transport"] = transport
+            super().__init__(*a, **kw)
+
+    monkeypatch.setattr(_gw.httpx, "AsyncClient", _Client)
+
+    caplog.set_level("WARNING")
+    result = await gw.ask(LLMRequest(prompt="hello"))
+
+    # Two POSTs attempted overall (one initial + one retry).
+    assert call_count["n"] == 2, call_count
+    # Second one must have succeeded end-to-end.
+    assert result.ok is True
+    assert result.answer == "OK"
+    assert result.error_class is None
+    # And the gateway logged the stale-connection retry.
+    retry_warnings = [
+        r for r in caplog.records
+        if "Stale-connection error" in r.getMessage()
+    ]
+    assert len(retry_warnings) == 1, [r.getMessage() for r in caplog.records]
+
+
+# ---------------------------------------------------------------------------
+# 9) Timeout is NEVER retried: a busy Ollama produces exactly one attempt.
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_timeout_is_not_retried(monkeypatch, fake_token_count):
+    """``httpx.TimeoutException`` means Ollama is busy; do NOT retry.
+
+    Retrying a busy Ollama on a 4 GB card would stack requests and risk
+    OOM or a queue, so the gateway must surface exactly one timeout
+    classification per ``ask()`` call.
+    """
+    fake_token_count["tokens"] = 100
+
+    call_count = {"n": 0}
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        call_count["n"] += 1
+        raise httpx.ReadTimeout("simulated read timeout", request=request)
+
+    transport = httpx.MockTransport(handler)
+    gw = LLMGateway(base_url="http://test-ollama", num_ctx=16384, default_timeout_seconds=0.2)
+
+    from services import llm_gateway as _gw
+
+    class _Client(_gw.httpx.AsyncClient):
+        def __init__(self, *a, **kw):
+            kw["transport"] = transport
+            super().__init__(*a, **kw)
+
+    monkeypatch.setattr(_gw.httpx, "AsyncClient", _Client)
+
+    result = await gw.ask(LLMRequest(prompt="hello", timeout_seconds=0.2))
+
+    assert result.ok is False
+    # Must be classified as timeout ...
+    assert result.error_class == "timeout"
+    # ... and crucially NOT retried: the handler was invoked exactly once.
+    assert call_count["n"] == 1, call_count
+
+
+# ---------------------------------------------------------------------------
+# 10) ConnectionResetError (the exact exception NFR-01 hit on Windows)
+#     is treated as a stale-connection error and retried.
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_connection_reset_error_is_retried(
+    monkeypatch, fake_token_count
+):
+    """``ConnectionResetError`` (``WinError 10054``) must retry once.
+
+    This is the bug NFR-01 surfaced during step-2 measurement: a stale
+    keep-alive socket returns ``ConnectionResetError`` on Windows when
+    the OS has silently closed the socket. The gateway's retry policy
+    MUST cover this case.
+    """
+    fake_token_count["tokens"] = 100
+
+    call_count = {"n": 0}
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        call_count["n"] += 1
+        if call_count["n"] == 1:
+            raise ConnectionResetError(
+                "[WinError 10054] An existing connection was forcibly "
+                "closed by the remote host"
+            )
+        return httpx.Response(
+            200,
+            json={
+                "model": "llama3.1:8b",
+                "message": {"role": "assistant", "content": "recovered"},
+                "prompt_eval_count": 1,
+                "eval_count": 1,
+                "prompt_eval_duration": 0,
+                "eval_duration": 0,
+                "done_reason": "stop",
+            },
+        )
+
+    transport = httpx.MockTransport(handler)
+    gw = LLMGateway(base_url="http://test-ollama", num_ctx=16384, default_timeout_seconds=5.0)
+
+    from services import llm_gateway as _gw
+
+    class _Client(_gw.httpx.AsyncClient):
+        def __init__(self, *a, **kw):
+            kw["transport"] = transport
+            super().__init__(*a, **kw)
+
+    monkeypatch.setattr(_gw.httpx, "AsyncClient", _Client)
+
+    result = await gw.ask(LLMRequest(prompt="hello"))
+
+    assert call_count["n"] == 2, call_count
+    assert result.ok is True
+    assert result.answer == "recovered"

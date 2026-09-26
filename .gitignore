@@ -56,6 +56,15 @@ mongo-data/
 dump/
 *.bson
 
+# ---------- Dev-tool captures (results/) ----------
+# Stdout/stderr companions from PowerShell ``Start-Process -Redirect*``
+# flags and uvicorn ``*.log.err`` files. These are transient debug
+# captures; the canonical evidence lives in ``*.log`` (gitignored) and
+# committed ``*.txt``/``*.md`` files.
+results/*_stdout.txt
+results/*_stderr.txt
+results/*.err
+
 # ---------- Dữ liệu chạy máy ----------
 uploads/
 storage/
