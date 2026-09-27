@@ -139,3 +139,50 @@ async def test_verify_no_demo_passwords_passes_when_clean(db, monkeypatch):
     finally:
         monkeypatch.setattr(settings, "ENV", original_env)
         db_mod.db_instance.db = original_db
+
+
+@pytest.mark.asyncio
+async def test_verify_no_demo_passwords_flags_legacy_admin123(db, monkeypatch):
+    """T5.4 — A user whose password is the legacy ``admin123`` MUST
+    also be flagged in ENV=prod. The legacy default is not part of
+    the four demo seed passwords but lives in
+    :data:`app.main.LEGACY_DEFAULT_PASSWORDS` so an operator who
+    restores the pre-T1.1 ``admin/admin123`` account from a backup
+    cannot slip it into production.
+    """
+    from passlib.context import CryptContext
+
+    from app.main import LEGACY_DEFAULT_PASSWORDS, _verify_no_demo_passwords
+    from core.config import settings
+    from core import database as db_mod
+
+    pwd = CryptContext(schemes=["bcrypt"], deprecated="auto")
+    flagged_user = f"__t54_legacy_{os.getpid()}__"
+    flagged_pw = LEGACY_DEFAULT_PASSWORDS[0]
+    assert flagged_pw == "admin123", (
+        "Sanity check: this test is here to guard admin123. If the "
+        "legacy list changes, add a parallel test for the new entry."
+    )
+
+    original_db = db_mod.db_instance.db
+    db_mod.db_instance.db = db
+    original_env = settings.ENV
+    monkeypatch.setattr(settings, "ENV", "prod")
+    try:
+        await db["users"].delete_many({"username": flagged_user})
+        await db["users"].insert_one(
+            {
+                "username": flagged_user,
+                "hashed_password": pwd.hash(flagged_pw),
+                "role": "SYSTEM_ADMIN",
+            }
+        )
+        with pytest.raises(RuntimeError) as exc_info:
+            await _verify_no_demo_passwords()
+        msg = str(exc_info.value)
+        assert flagged_user in msg
+        assert "ENV=prod refuses to start" in msg
+    finally:
+        monkeypatch.setattr(settings, "ENV", original_env)
+        await db["users"].delete_many({"username": flagged_user})
+        db_mod.db_instance.db = original_db

@@ -65,6 +65,19 @@ DEMO_SEED_PASSWORDS: tuple[str, ...] = (
 )
 
 
+#: T5.4 — Legacy default passwords that the prod startup guard MUST
+#: also reject. These were used by the pre-T1.1 ``admin/admin123``
+#: bootstrap account (removed from the seed script but still worth
+#: catching if someone restores the legacy account manually or
+#: imports a database dump). They live in their own tuple — distinct
+#: from :data:`DEMO_SEED_PASSWORDS` — so the two lists stay easy to
+#: audit separately and the seed-password drift test only checks the
+#: four demo entries.
+LEGACY_DEFAULT_PASSWORDS: tuple[str, ...] = (
+    "admin123",
+)
+
+
 async def _verify_no_demo_passwords() -> None:
     """Hard-fail ENV=prod when any user is still using a seed password.
 
@@ -94,12 +107,20 @@ async def _verify_no_demo_passwords() -> None:
         {}, {"username": 1, "hashed_password": 1}
     ).to_list(length=None)
 
+    # T5.4 — combine the demo seed passwords with the legacy default
+    # list (``admin123`` and friends). The legacy list catches
+    # accounts someone may have re-created by hand or restored from
+    # a database dump. Both lists are checked in a single pass so a
+    # bcrypt-verify failure on one does not leak timing information
+    # about which list matched.
+    forbidden_passwords = DEMO_SEED_PASSWORDS + LEGACY_DEFAULT_PASSWORDS
+
     offenders: list[str] = []
     for u in users:
         stored = u.get("hashed_password") or ""
         if not stored:
             continue
-        for pw in DEMO_SEED_PASSWORDS:
+        for pw in forbidden_passwords:
             try:
                 if _pwd.verify(pw, stored):
                     offenders.append(str(u.get("username") or "<no-username>"))
@@ -113,8 +134,9 @@ async def _verify_no_demo_passwords() -> None:
     if offenders:
         raise RuntimeError(
             "ENV=prod refuses to start: the following users still have a "
-            "default seed password. Reset their passwords (e.g. via "
-            "POST /auth/change-password) before deploying: "
+            "default password (demo seed or legacy default). Reset their "
+            "passwords (e.g. via POST /auth/change-password) before "
+            "deploying: "
             + ", ".join(offenders)
         )
 

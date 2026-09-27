@@ -85,17 +85,25 @@ def app(monkeypatch):
     monkeypatch.setattr(settings, "ASSISTANT_HOURLY_LIMIT_TUNNEL", 2)
     monkeypatch.setattr(settings, "ASSISTANT_HOURLY_LIMIT", 4)
 
-    # Re-init the singletons against the tightened values.
+    # Tighten the LIVE singletons in place instead of replacing them.
+    # Previously the fixture re-bound ``rl_mod.login_fail_limiter =
+    # RateLimiter(...)`` to pick up the new max_calls/window. The auth
+    # router (``api/v1/auth.py``) keeps the OLD limiter because it
+    # captured the name at import time, so the test app and the real
+    # /auth/login route ended up driving different instances — leaving
+    # the OLD bucket full across tests and breaking
+    # ``test_login_fails_three_times_then_resets_on_success``.
     import middleware.rate_limit as rl_mod
-    rl_mod.login_fail_limiter = RateLimiter(
-        max_calls=settings.LOGIN_FAIL_LIMIT, window_seconds=settings.LOGIN_FAIL_WINDOW_SECONDS
-    )
-    rl_mod.assistant_call_limiter = RateLimiter(
-        max_calls=settings.ASSISTANT_HOURLY_LIMIT_TUNNEL, window_seconds=60
-    )
-    rl_mod.assistant_local_limiter = RateLimiter(
-        max_calls=settings.ASSISTANT_HOURLY_LIMIT, window_seconds=60
-    )
+
+    for limit_attr, max_attr, window_attr, new_max, new_window in (
+        ("login_fail_limiter", None, None, 5, 30),
+        ("assistant_call_limiter", None, None, 2, 60),
+        ("assistant_local_limiter", None, None, 4, 60),
+    ):
+        rl = getattr(rl_mod, limit_attr)
+        rl._max = new_max
+        rl._window = float(new_window)
+        rl._buckets.clear()
 
     a = FastAPI()
 
