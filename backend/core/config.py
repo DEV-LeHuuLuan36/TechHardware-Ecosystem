@@ -73,14 +73,19 @@ class Settings(BaseSettings):
         return self
 
     # T5.4 — In-memory sliding-window rate limits for the tunnel
-    # ingress. The default of 60 requests/hour/user is intentionally
-    # higher than the contract value (10) so dev/staging traffic can
-    # exercise the endpoint without immediate throttling; the contract
-    # value is enforced by the rate-limit middleware once T5.4 ships
-    # (see ``middleware/rate_limit.py``). Override per environment
-    # via env vars.
-    ASSISTANT_HOURLY_LIMIT: int = 60
-    ASSISTANT_HOURLY_LIMIT_TUNNEL: int = 10
+    # ingress. The default of 60 requests/hour/user is the contract
+    # value for the public tunnel endpoint (was 10 in an earlier
+    # iteration; flipped in ``t5.4-fix-hourly-limit-direction`` to
+    # match the approved spec: tunnel 60/h, local no hourly cap).
+    # Local callers (no ``CF-Connecting-IP``) are NOT throttled by
+    # this middleware at all — the assistant queue already enforces
+    # "1 in-flight per user" and a global queue, so the only
+    # additional guard a local caller needs is the queue itself.
+    # The runner for T6 hits the local endpoint ~180 times/hour on
+    # short questions; capping local at 60/h would 429 that runner
+    # and corrupt the experiment numbers, hence the asymmetry.
+    ASSISTANT_HOURLY_LIMIT_TUNNEL: int = 60
+    ASSISTANT_HOURLY_LIMIT: int = 60  # legacy setting, no longer applied
     LOGIN_FAIL_LIMIT: int = 5
     LOGIN_FAIL_WINDOW_SECONDS: int = 15 * 60
     ASSISTANT_HEARTBEAT_SECONDS: float = 15.0

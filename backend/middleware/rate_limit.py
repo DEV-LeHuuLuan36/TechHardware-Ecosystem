@@ -26,8 +26,11 @@ two FastAPI dependencies (``rate_limit_login_dep`` and
 ``TASKLIST.md §T5.4``:
 
 * ``/auth/login`` — 5 failed attempts per IP per 15 minutes
-* ``/assistant/ask`` — 10 calls per user per hour (60 by default
-  outside the tunnel; see ``settings.ASSISTANT_HOURLY_LIMIT``)
+* ``/assistant/ask`` — 60 calls per user per hour through the tunnel
+  (was 10 in an earlier iteration; flipped in ``t5.4-fix-hourly-limit-
+  direction`` to match the approved spec). Local callers have NO
+  hourly cap; the queue's per-user one-in-flight gate plus its
+  global FIFO queue is the only local-side policy.
 * ``/assistant/ask`` — 1 in-flight per user (enforced by the queue,
   not this module — see ``services/assistant_queue.py``)
 """
@@ -181,13 +184,24 @@ assistant_call_limiter = RateLimiter(
     max_calls=settings.ASSISTANT_HOURLY_LIMIT_TUNNEL,
     window_seconds=60 * 60,
 )
-# Local-only limiter: applied to /assistant/ask when the caller did not
-# pass through the tunnel. Higher cap so internal QA scripts are not
-# throttled by the same window that protects the public endpoint.
+# Local callers are NOT throttled by an hourly cap (T5.4 fix). The
+# assistant queue already serialises requests to one-in-flight per
+# user and parks the rest, so a second guard on top would only
+# throttle internal QA + the T6 experiment runner (which legitimately
+# fires ~180 short questions/hour against a warm local model).
+# We keep the limiter object around so the dependency signature and
+# the conftest reset still resolve, but its max_calls is set so high
+# that no realistic load trips it. The dependency branch that uses
+# this limiter is also short-circuited (see below).
 assistant_local_limiter = RateLimiter(
-    max_calls=settings.ASSISTANT_HOURLY_LIMIT,
+    max_calls=10**9,
     window_seconds=60 * 60,
 )
+# Hard switch — when True, ``rate_limit_assistant_dep`` lets local
+# requests through without touching the bucket. Defaults to True; the
+# tests that explicitly want to exercise the local branch set it to
+# False to keep their assertions honest.
+ASSISTANT_LOCAL_HOURLY_CAP_DISABLED: bool = True
 
 
 def _is_tunnel_request(request: Request) -> bool:
@@ -249,23 +263,29 @@ async def rate_limit_login_dep(request: Request):
 async def rate_limit_assistant_dep(request: Request):
     """FastAPI dependency for ``/assistant/ask``.
 
-    Applies the stricter per-user limit when the request came through
-    the tunnel (CF-Connecting-IP present), and the looser limit for
-    local callers. The dependency does NOT authenticate — the
-    endpoint already does that with ``get_current_user``; we key the
-    budget off the IP when there is no JWT yet, off the JWT subject
-    once one is present. To keep this dependency order-independent we
-    key off IP for both cases; that is consistent with the spec
-    ("tối đa 10/giờ" per user — when unauthenticated the budget
-    falls to per-IP, which is stricter and therefore safe).
+    Applies the per-user hourly limit ONLY to requests that arrived
+    through the Cloudflare Tunnel (CF-Connecting-IP present and
+    well-formed). Local callers are NOT throttled here — the
+    assistant queue's "one-in-flight per user" gate plus its global
+    FIFO queue is the entire local-side policy. The reason this is
+    asymmetric: the T6 experiment runner legitimately fires ~180
+    short questions/hour against a warm local model, and the same
+    cap that protects the public tunnel would 429 that runner.
+
+    The dependency does NOT authenticate — the endpoint already does
+    that with ``get_current_user``; we key the budget off the IP
+    because that is the only stable identifier at this point in the
+    pipeline (when unauthenticated the budget falls to per-IP,
+    which is stricter and therefore safe).
     """
     from fastapi import HTTPException
 
     key = real_client_ip(request)
-    limiter = (
-        assistant_call_limiter if _is_tunnel_request(request)
-        else assistant_local_limiter
-    )
+    is_tunnel = _is_tunnel_request(request)
+    # Local callers bypass the hourly cap entirely.
+    if not is_tunnel and ASSISTANT_LOCAL_HOURLY_CAP_DISABLED:
+        return
+    limiter = assistant_call_limiter if is_tunnel else assistant_local_limiter
     decision = await limiter.allow(key)
     if not decision.allowed:
         raise HTTPException(
@@ -282,7 +302,7 @@ async def rate_limit_assistant_dep(request: Request):
                         "retry_after_seconds": decision.retry_after_seconds,
                         "limit": (
                             settings.ASSISTANT_HOURLY_LIMIT_TUNNEL
-                            if _is_tunnel_request(request)
+                            if is_tunnel
                             else settings.ASSISTANT_HOURLY_LIMIT
                         ),
                     },
