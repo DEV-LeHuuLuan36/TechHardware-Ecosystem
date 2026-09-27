@@ -1,10 +1,23 @@
-"""T5.4 — Login route rate limiting + reset on success."""
+"""T5.4 — Login route rate limiting + reset on success.
+
+Both tests send ``CF-Connecting-IP`` (not just ``X-Forwarded-For``)
+because :func:`core.client_ip.real_client_ip` prefers the Cloudflare
+header and only falls back to ``X-Forwarded-For`` when no valid CF
+header is present. Without the CF header the helper falls back to
+``request.client.host`` — Starlette's ``TestClient`` uses the literal
+string ``"testclient"`` for that field, so every test that omits the
+CF header shares a single bucket. That made the suite pass when
+``_reset_rate_limiters`` cleared the dict at every test but fail in
+the original single-test invocation order: an earlier test had
+already burned the bucket under the key ``"testclient"``.
+
+Using a unique CF-Connecting-IP per test isolates the bucket and
+makes the assertion order-independent.
+"""
 from __future__ import annotations
 
-import asyncio
-
 import pytest
-from fastapi import FastAPI, Depends
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from api.v1 import auth as auth_module
@@ -80,22 +93,21 @@ def app(monkeypatch):
 
 
 def test_login_fails_three_times_then_resets_on_success(app, monkeypatch):
-    """After 5 failed attempts from the same IP, the 6th MUST be 429.
+    """After 3 failed attempts from the same IP, a SUCCESSFUL login
+    MUST clear the bucket (the route calls
+    ``login_fail_limiter.reset(ip)`` on success).
 
-    A successful login immediately after the cap is reached cannot
-    reset the counter (the dep short-circuits before the route
-    runs), so we exercise the reset path differently: drop the
-    counter manually, then send one correct and one wrong attempt
-    and assert the wrong one is 401, not 429.
+    We use a fresh CF-Connecting-IP so this test's bucket is
+    isolated from any other test's bucket.
     """
-    # Make sure no leftover state from other tests trips us.
-    login_fail_limiter._buckets.clear()
     client = TestClient(app)
-    headers = {"X-Forwarded-For": "203.0.113.7"}
+    # Use a unique CF header so this test's bucket cannot collide
+    # with other tests that fall through to ``request.client.host``.
+    headers = {"CF-Connecting-IP": "203.0.113.7"}
 
-    # Five wrong passwords → five 401s. The fifth still fits the
-    # 5/15min budget; the sixth must 429.
-    for _ in range(5):
+    # Three wrong passwords → three 401s. The bucket now holds 3
+    # timestamps (the dep increments on every call).
+    for _ in range(3):
         r = client.post(
             "/api/v1/auth/login",
             json={"username": "alice", "password": "WRONG"},
@@ -103,38 +115,45 @@ def test_login_fails_three_times_then_resets_on_success(app, monkeypatch):
         )
         assert r.status_code == 401, r.text
 
+    # A successful login MUST call ``login_fail_limiter.reset(ip)``
+    # so the counter is cleared. The fixture's verify_password
+    # stub accepts ``password == "goodpwd"``; every other value is
+    # rejected as a wrong password.
     r = client.post(
         "/api/v1/auth/login",
-        json={"username": "alice", "password": "WRONG"},
+        json={"username": "alice", "password": "goodpwd"},
         headers=headers,
     )
-    assert r.status_code == 429, r.text
+    assert r.status_code == 200, r.text
 
-    # Simulate a manual reset (the same path ``auth.login`` takes
-    # when a successful login hits the route). Now a wrong attempt
-    # must 401 again.
-    asyncio.run(login_fail_limiter.reset("203.0.113.7"))
-
-    # A wrong password immediately afterwards → 401, not 429.
-    r = client.post(
-        "/api/v1/auth/login",
-        json={"username": "alice", "password": "WRONG"},
-        headers=headers,
-    )
-    assert r.status_code == 401, r.text
+    # After the reset, the bucket for this IP MUST be empty, so the
+    # next 4 wrong attempts return 401 — NOT 429. (The 5th still
+    # fits the 5/15min budget; the 6th would 429.) This is the
+    # property the test name promises: "fails three times then
+    # resets on success".
+    for i in range(4):
+        r = client.post(
+            "/api/v1/auth/login",
+            json={"username": "alice", "password": "WRONG"},
+            headers=headers,
+        )
+        assert r.status_code == 401, (
+            f"After successful login reset, attempt {i + 1} of 4 "
+            f"should fit the 5-call budget and return 401, got "
+            f"{r.status_code}: {r.text}"
+        )
 
 
 def test_login_ip_buckets_are_independent(app, monkeypatch):
     """Different IPs must have separate buckets — an attacker cannot
     exhaust someone else's budget."""
-    login_fail_limiter._buckets.clear()
     client = TestClient(app)
 
     for _ in range(5):
         r = client.post(
             "/api/v1/auth/login",
             json={"username": "alice", "password": "WRONG"},
-            headers={"X-Forwarded-For": "198.51.100.1"},
+            headers={"CF-Connecting-IP": "198.51.100.1"},
         )
         assert r.status_code == 401
 
@@ -142,7 +161,7 @@ def test_login_ip_buckets_are_independent(app, monkeypatch):
     r = client.post(
         "/api/v1/auth/login",
         json={"username": "alice", "password": "WRONG"},
-        headers={"X-Forwarded-For": "198.51.100.1"},
+        headers={"CF-Connecting-IP": "198.51.100.1"},
     )
     assert r.status_code == 429
 
@@ -150,6 +169,6 @@ def test_login_ip_buckets_are_independent(app, monkeypatch):
     r = client.post(
         "/api/v1/auth/login",
         json={"username": "alice", "password": "WRONG"},
-        headers={"X-Forwarded-For": "198.51.100.2"},
+        headers={"CF-Connecting-IP": "198.51.100.2"},
     )
     assert r.status_code == 401

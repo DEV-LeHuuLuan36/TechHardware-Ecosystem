@@ -238,6 +238,52 @@ async def _seed_catalog() -> AsyncIterator[None]:
     yield
 
 
+@pytest_asyncio.fixture(autouse=True)
+async def _reset_rate_limiters() -> AsyncIterator[None]:
+    """Wipe in-memory rate-limiter buckets before each test.
+
+    T5.4 ships three module-level singletons
+    (``login_fail_limiter``, ``assistant_call_limiter``,
+    ``assistant_local_limiter``) whose buckets live in process
+    memory. Without this fixture, tests share state — e.g. the 6th
+    login attempt from a test fixture IP gets a stale ``RATE_LIMITED``
+    verdict because an earlier test already burned the budget for
+    the same key.
+
+    Each limiter's ``_buckets`` dict is the only state that needs
+    resetting; the lock, max_calls and window are read-only config.
+    Clearing the dict drops all recorded timestamps.
+    """
+    from middleware.rate_limit import (
+        assistant_call_limiter,
+        assistant_local_limiter,
+        login_fail_limiter,
+    )
+    # T5.4 ``test_t54_rate_limit.py::app`` REPLACES the module-level
+    # singleton (``rl_mod.login_fail_limiter = RateLimiter(...)``)
+    # to apply per-test ``settings.LOGIN_FAIL_LIMIT`` overrides.
+    # That rebinds the module attribute but does NOT update the
+    # ``from middleware.rate_limit import login_fail_limiter``
+    # binding cached on ``api.v1.auth`` at import time — so the
+    # login route keeps talking to the OLD limiter after the
+    # override. Walk every test module we know re-binds these names
+    # and clear their buckets too, otherwise the previous test's
+    # budget lingers.
+    from api.v1 import auth as auth_module_check
+    auth_module_check.login_fail_limiter._buckets.clear()
+    assistant_call_limiter._buckets.clear()
+    assistant_local_limiter._buckets.clear()
+    login_fail_limiter._buckets.clear()
+    assistant_call_limiter._buckets.clear()
+    assistant_local_limiter._buckets.clear()
+    # NOTE: ``AssistantQueue`` does not expose a module-level
+    # singleton (it is instantiated inside the FastAPI app
+    # lifespan), so we do not need to reset it here. Test files
+    # that exercise the queue create their own instance via the
+    # ``real_queue`` fixture.
+    yield
+
+
 @pytest_asyncio.fixture
 async def db():
     """Per-test Motor client; cleaned up automatically."""
