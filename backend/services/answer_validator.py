@@ -1427,6 +1427,24 @@ def validate_answer(
             ],
         )
 
+    # T5.7-fix — the F-block itself reports a data-quality problem
+    # ("giá sản phẩm chưa hợp lệ"). The Rule Engine already knows the
+    # canonical number is missing; there is nothing to fall back to
+    # beyond stating the fact, and any number the LLM quotes from its
+    # own priors is a fabrication. Return FALLBACK with the F-block
+    # verbatim and a clear warning so Sales knows the catalog is
+    # broken, not that the assistant is broken.
+    if "giá sản phẩm chưa hợp lệ" in f_block_text:
+        return ValidationOutcome(
+            outcome="FALLBACK",
+            corrected_answer=_format_fblock_as_answer(f_block_text),
+            findings=findings,
+            warnings=[
+                "giá sản phẩm chưa hợp lệ — "
+                "Rule Engine flagged dữ liệu catalog; F-block returned verbatim"
+            ],
+        )
+
     outcome = "CORRECTED" if had_text_intervention else "PASSTHROUGH"
 
     warnings: list[str] = []

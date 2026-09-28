@@ -132,6 +132,11 @@ class PricingResult:
     product_id: str
     qty: int
     list_price: float                       # never 0 for a known product
+    #: T5.7-fix — ``True`` when neither ``product.price`` nor any variant
+    #: carries a positive price. The F-block must render a "giá sản phẩm
+    #: chưa hợp lệ" line and the assistant must return FALLBACK rather
+    #: than let the LLM echo "0 đồng" to Sales.
+    data_error: bool = False
     discount_percent: float = 0.0
     unit_price_after_discount: Optional[float] = None
     total_price: Optional[float] = None     # None == "không áp dụng"
@@ -206,13 +211,53 @@ async def compute_pricing(
     if not product_id:
         raise ValueError("product.id is required")
 
-    list_price = float(product.get("price") or 0.0)
+    # T5.7-fix — read list_price from the right place.
+    #
+    # Two product shapes coexist in the corpus:
+    #   (a) legacy/seed-data: ``product["price"]`` is the root-level list price
+    #   (b) canonical (T1.x): the price lives inside ``product["variants"]``
+    #       and there is NO root-level ``price`` field at all
+    #
+    # The old code only knew about (a) and silently returned 0 for every
+    # canonical product, which made the F-block print "Giá niêm yết: 0đ/sp"
+    # and made the LLM echo "0" verbatim. Try (a) first, then walk
+    # ``variants`` for the first valid price; if both paths are empty
+    # flag the product as a data error and force ``list_price = 0``
+    # so the F-block can render a "giá sản phẩm chưa hợp lệ" line
+    # instead of pretending the answer is "0 đồng".
+    root_price = product.get("price")
+    list_price: Optional[float] = None
+    if root_price is not None:
+        try:
+            candidate = float(root_price)
+            if candidate > 0:
+                list_price = candidate
+        except (TypeError, ValueError):
+            pass
+    if list_price is None:
+        for variant in (product.get("variants") or []):
+            if not isinstance(variant, dict):
+                continue
+            v_price = variant.get("price")
+            if v_price is None:
+                continue
+            try:
+                candidate = float(v_price)
+            except (TypeError, ValueError):
+                continue
+            if candidate > 0:
+                list_price = candidate
+                break
+    data_error = list_price is None
+    if data_error:
+        list_price = 0.0
     now = as_of or _utcnow()
 
     result = PricingResult(
         product_id=product_id,
         qty=qty,
         list_price=list_price,
+        data_error=data_error,
     )
 
     # ------------------------------------------------------------------
@@ -224,6 +269,14 @@ async def compute_pricing(
         result.discount_percent = 0.0
         # unit_price_after_discount stays None -- nothing to compute.
         # total_price stays None -- "không áp dụng", not "0 đồng".
+        return result
+
+    # T5.7-fix — if the product has no real price anywhere, do NOT
+    # query price_list / discount_policy. There is nothing to discount
+    # and "0 đồng" is not a number we want to emit. The F-block
+    # renderer will use ``data_error`` to print a clear data-quality
+    # line and the assistant will fall back to a safe response.
+    if data_error:
         return result
 
     # ------------------------------------------------------------------

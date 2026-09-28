@@ -289,6 +289,23 @@ async def _render_pricing_section(
 
 def _pricing_result_to_facts(result: PricingResult) -> List[Fact]:
     facts_out: List[Fact] = []
+    # T5.7-fix — an Active product with no positive price anywhere is
+    # a data-quality problem, not "0 đồng". Render a clear Vietnamese
+    # line that the LLM can echo, the validator can grep for, and
+    # Sales can act on. We deliberately do NOT emit "Giá niêm yết: 0đ"
+    # because every live run of the old code let that string reach
+    # the LLM, which then echoed "0" verbatim to Sales.
+    if result.data_error:
+        facts_out.append(
+            Fact.make(
+                "LỖI DỮ LIỆU: giá sản phẩm chưa hợp lệ "
+                "(không có giá niêm yết trong cơ sở tri thức).",
+                source_kind="product",
+                source_id=result.product_id,
+            )
+        )
+        return facts_out
+
     product_fact = Fact.make(
         f"Giá niêm yết: {_fmt_money(result.list_price)}/sp",
         source_kind="product",

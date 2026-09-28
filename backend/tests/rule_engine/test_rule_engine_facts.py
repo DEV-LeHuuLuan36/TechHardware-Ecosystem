@@ -33,6 +33,7 @@ class _StubPricingResult:
         product_id="P1",
         qty=1,
         list_price=100.0,
+        data_error=False,
         discount_percent=0.0,
         unit_price_after_discount=None,
         total_price=None,
@@ -48,6 +49,7 @@ class _StubPricingResult:
         self.product_id = product_id
         self.qty = qty
         self.list_price = list_price
+        self.data_error = data_error
         self.discount_percent = discount_percent
         self.unit_price_after_discount = unit_price_after_discount
         self.total_price = total_price
