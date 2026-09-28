@@ -52,6 +52,12 @@ class ContextBuild:
     #: ``segments`` so the trace endpoint can answer "what tier did
     #: the model see?" without re-reading ``discount_policies``.
     policy_snapshots: List[Dict[str, Any]] = field(default_factory=list)
+    #: T5.9-fix — the structured PricingResult list that fed the
+    #: F-block text (``C``). The post-validator (BR-07 / BR-09)
+    #: uses these for VND/% matching so a format change in the
+    #: F-block text cannot silently disable the guard. Stored as
+    #: plain dicts so they survive MongoDB round-trips.
+    F_pricing_results: List[Dict[str, Any]] = field(default_factory=list)
     created_at: datetime = field(default_factory=datetime.utcnow)
     id: Optional[str] = None
 
@@ -75,6 +81,7 @@ class ContextBuild:
             "system_tokens": self.system_tokens,
             "user_tokens": self.user_tokens,
             "policy_snapshots": list(self.policy_snapshots),
+            "F_pricing_results": list(self.F_pricing_results),
             "created_at": self.created_at,
         }
 
@@ -105,6 +112,7 @@ def build_metadata(
     D_size: int,
     build_latency_ms: int,
     policy_snapshots: Optional[List[Dict[str, Any]]] = None,
+    F_pricing_results: Optional[List[Dict[str, Any]]] = None,
 ) -> ContextBuild:
     """Construct a ContextBuild in memory (no DB write).
 
@@ -162,6 +170,7 @@ def build_metadata(
         system_tokens=int(sys_tokens),
         user_tokens=int(user_tokens),
         policy_snapshots=list(policy_snapshots or []),
+        F_pricing_results=list(F_pricing_results or []),
     )
 
 

@@ -20,6 +20,7 @@ import json
 import os
 import sys
 from datetime import datetime
+from typing import Any
 
 # Ensure backend root is on sys.path
 backend_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -53,63 +54,20 @@ async def snapshot_ready():
     to HTTP 503. Several T3.2 tests need the OK/FALLBACK path which
     requires a snapshot to be available.
 
-    We also seed one iPhone product so the extractor can find entities
-    in the test queries ("iPhone 18 Pro"). Without this, every test
-    query would short-circuit at NO_DATA and never reach the LLM
-    gateway path we are trying to exercise.
+    T5.9-fix — the catalog seed (``tests/conftest.py::_seed_catalog``)
+    already inserts a full iPhone 18 Pro product line at
+    30.000.000đ/sp (the canonical product that the post-validator is
+    expected to ground against). We do NOT seed an extra "Titan"
+    variant here — doing so creates a SECOND iPhone 18 Pro 256GB
+    product with a DIFFERENT price, which polluted the F-block and
+    made the post-validator match against the wrong canonical
+    numbers in 2026-09-28. Keep this fixture focused on snapshot
+    lifecycle only.
     """
-    from core.database import get_database
     from services.knowledge_builder import knowledge_builder
-
-    db = get_database()
-
-    # Insert a minimal category + product so the extractor picks up the
-    # "iphone" entity from test queries. Cleanup happens at fixture teardown.
-    now = datetime.utcnow()
-    await db["categories"].update_one(
-        {"slug": "smartphones"},
-        {"$setOnInsert": {
-            "name": "Smartphones", "slug": "smartphones",
-            "description": "Phones", "created_at": now,
-        }},
-        upsert=True,
-    )
-    cat = await db["categories"].find_one({"slug": "smartphones"})
-
-    await db["products"].update_one(
-        {"sku": "IP18-PRO-256-VN"},
-        {"$setOnInsert": {
-            "name": "iPhone 18 Pro 256GB VN",
-            "slug": "iphone-18-pro-256-vn",
-            "category_id": str(cat["_id"]),
-            "brand": "Apple",
-            "sku": "IP18-PRO-256-VN",
-            "model_family": "iPhone 18 Pro",
-            "status": "Active",
-            "variants": [
-                {"variant_sku": "256GB-TITAN-VN", "storage": "256GB",
-                 "color": "Titan", "region": "VN",
-                 "price": 29990000.0, "stock_qty": 50},
-            ],
-            "accessory_fits": [],
-            "specs": [
-                {"key": "display", "value": "6.3 inch OLED", "unit": "inch"},
-                {"key": "chip", "value": "A19 Pro", "unit": None},
-            ],
-            "warranty": {"months": 12, "type": "ChinhHang", "conditions_doc_id": None},
-            "is_featured": True,
-            "created_at": now,
-        }},
-        upsert=True,
-    )
 
     snapshot = await knowledge_builder.rebuild()
     yield snapshot
-
-    # Teardown: remove the seeded product + category so other tests aren't
-    # affected.
-    await db["products"].delete_many({"sku": "IP18-PRO-256-VN"})
-    await db["categories"].delete_many({"slug": "smartphones"})
 
 
 async def _login(client: httpx.AsyncClient, username: str, password: str) -> str:
@@ -370,54 +328,43 @@ async def test_assistant_ask_requires_auth():
 async def test_assistant_ask_post_validator_corrections(
     monkeypatch, snapshot_ready
 ):
-    """The endpoint rewrites a wrong quoted discount % to the F-block
-    value and marks the response as CORRECTED (T3.3 / BR-07).
+    """The endpoint rewrites a wrong quoted discount % AND a wrong
+    total to the canonical Rule-Engine numbers and marks the response
+    as CORRECTED (T3.3 / BR-07).
 
-    Strategy:
-      * Inject an F-block into ``build.C`` via the snapshot's known
-        layout so the validator has a ground-truth value.
-      * Make the LLM quote a wrong % (15%) - the validator should
-        detect the mismatch and replace with the F-block value (9%).
+    Strategy (T5.9-fix):
+      * Do NOT monkeypatch ``compose`` to inject a fake F-block text.
+        The old approach was the root cause of the 2026-09-28 bug:
+        the F-block renderer started emitting per-variant price lines
+        ("Giá 256GB-TITAN-VN/256GB/Titan: 29,990,000đ/sp") and the
+        validator's regex-based number extraction picked up the WRONG
+        numbers from unrelated products in the same F-block.
+      * Use the REAL ``render_facts`` output. The validator now
+        consumes ``build.F_pricing_results`` (the structured
+        PricingResult list) directly. For iPhone 18 Pro 256GB at
+        qty=30 the canonical numbers are:
+            - list_price        = 30_000_000
+            - discount_percent  = 9
+            - total_price       = 819_000_000
+      * Make the LLM quote a wrong % (20%) AND a wrong total
+        (818.727.000). The validator MUST replace both with the
+        canonical numbers from the structured PricingResult list,
+        NOT from the rendered text.
       * Verify the response shape and the audit_logs row.
     """
     from services import llm_gateway as _gw
     from services.llm_gateway import LLMResult
 
-    # The validator pulls the F-block out of build.C using the literal
-    # marker ``[SỰ KIỆN ĐÃ XÁC MINH — nguồn: ...]``. We monkeypatch
-    # the orchestrator's view of ``compose`` (which is the symbol the
-    # orchestrator resolved at import time) so the test does not need
-    # a full rule-engine wiring. NOTE: we patch the orchestrator's
-    # import - patching the layout module alone has no effect because
-    # the orchestrator already grabbed a reference.
-    from services.context_assembly import orchestrator as _orch
-
-    real_compose = _orch.compose
-
-    def _compose_with_injected_f(plan, *, query, F_token_count=0):
-        c, segs = real_compose(plan, query=query, F_token_count=F_token_count)
-        f_block = (
-            "\n\n[SỰ KIỆN ĐÃ XÁC MINH — nguồn: snapshot v1]\n"
-            "--- GIÁ & CHIẾT KHẤU ---\n"
-            "Bậc chiết khấu áp dụng (SL=30): 9% — chính sách CK v2.\n"
-            "Giá niêm yết: 29.990.000đ/sp\n"
-            "Thành tiền 30 sp: 818.727.000đ\n"
-        )
-        # Splice the F-block just before the === RÀNG BUỘC === marker
-        marker = "=== RÀNG BUỘC ==="
-        if marker in c:
-            c = c.replace(marker, f_block + "\n" + marker, 1)
-        return c, segs
-
-    monkeypatch.setattr(_orch, "compose", _compose_with_injected_f)
-
     async def _fake_ask(req):  # noqa: ARG001
-        # LLM claims a 15% discount - WRONG (F says 9%).
+        # LLM claims a 20% discount (WRONG; canonical is 9%) AND a
+        # wrong total of 818.727.000đ (canonical is 819.000.000đ).
+        # The validator must replace BOTH with the canonical
+        # numbers from build.F_pricing_results.
         return LLMResult(
             ok=True,
             answer=(
                 "Bên em lấy 30 chiếc iPhone 18 Pro 256GB. "
-                "Chiết khấu áp dụng cho đơn này là 15%. "
+                "Chiết khấu áp dụng cho đơn này là 20%. "
                 "Thành tiền 818.727.000đ."
             ),
             prompt_tokens=2048,
@@ -447,17 +394,21 @@ async def test_assistant_ask_post_validator_corrections(
 
     assert res.status_code == 200, res.text
     body = res.json()
-    # Outcome escalated to CORRECTED because the wrong % was rewritten.
+    # Outcome escalated to CORRECTED because the wrong % and total
+    # were both rewritten to the canonical Rule-Engine numbers.
     assert body["outcome"] == "CORRECTED", body
-    # corrected_fields[] carries at least one entry describing the fix.
+    # corrected_fields[] carries the rewritten entries.
     assert "corrected_fields" in body
     cf = body["corrected_fields"]
     assert cf and isinstance(cf, list)
     fields = {item["field"] for item in cf}
     assert "discount_percent" in fields, body
-    # The rewritten answer must include the F-block ground truth (9%).
-    assert "9%" in body["answer"]
-    assert "15%" not in body["answer"]
+    # The rewritten answer must include the canonical Rule-Engine
+    # numbers: 9% (the discount) and 819.000.000 (the total).
+    assert "9%" in body["answer"], body
+    assert "20%" not in body["answer"], body
+    assert "819.000.000" in body["answer"], body
+    assert "818.727.000" not in body["answer"], body
 
     # Audit log row was created.
     from core.database import get_database
@@ -467,3 +418,116 @@ async def test_assistant_ask_post_validator_corrections(
          "target_type": "assistant_message"}
     ).to_list(length=5)
     assert rows, "expected at least one audit_logs row for the correction"
+
+
+# ---------------------------------------------------------------------------
+# 7) T5.9 — Validator MUST receive the structured PricingResult list.
+#
+# This test pins the data contract: build.F_pricing_results MUST
+# contain a row whose canonical numbers match what render_facts
+# produces for iPhone 18 Pro 256GB at qty=30, namely:
+#
+#     list_price        = 30_000_000
+#     discount_percent  = 9
+#     total_price       = 819_000_000
+#
+# If a future commit changes the F-block text format again (the
+# change in 5f704f8 was the trigger for T5.9), this test will go
+# red and force whoever changed the renderer to also update the
+# validator's structured-pricing path. Without this guard, the
+# validator's text-based regex silently breaks (T5.9 BR-07).
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_assistant_ask_validator_receives_structured_pricing_results(
+    monkeypatch, snapshot_ready
+):
+    """The validator MUST receive build.F_pricing_results with the
+    canonical numbers from render_facts, NOT just the rendered text.
+
+    Drives the full /ask endpoint with a fake LLM and inspects the
+    DB row written by ``messages_repo.create`` — that row carries
+    the ``corrected_fields`` list, which is the visible side-effect
+    of the validator having run with structured data. We also
+    directly invoke ``validate_answer`` via a monkeypatched shim so
+    we can assert what arguments it was called with.
+    """
+    from services import llm_gateway as _gw
+    from services.llm_gateway import LLMResult
+
+    captured: dict[str, Any] = {}
+
+    # Shim: wrap the real validate_answer so we can capture the
+    # structured PricingResult list the endpoint passed in.
+    import services.answer_validator as _av
+    real_validate = _av.validate_answer
+
+    def _capture_validate(*args, **kwargs):
+        captured["pricing_results"] = list(kwargs.get("pricing_results") or [])
+        captured["f_block_text"] = kwargs.get("f_block_text", "")
+        captured["answer"] = kwargs.get("answer", "")
+        return real_validate(*args, **kwargs)
+
+    import api.v1.assistant as _assistant_module
+    monkeypatch.setattr(_assistant_module, "validate_answer", _capture_validate)
+    monkeypatch.setattr(_av, "validate_answer", _capture_validate)
+
+    async def _fake_ask(req):  # noqa: ARG001
+        return LLMResult(
+            ok=True,
+            answer=(
+                "Bên em lấy 30 chiếc iPhone 18 Pro 256GB. "
+                "Chiết khấu 9%. Thành tiền 819.000.000đ."
+            ),
+            prompt_tokens=2048,
+            completion_tokens=128,
+            total_tokens=2176,
+            ttft_ms=1500,
+            total_latency_ms=1800,
+            truncated=False,
+            model_used="Ollama (llama3.1:8b)",
+        )
+
+    monkeypatch.setattr(_gw.llm_gateway, "ask", _fake_ask)
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(
+        transport=transport, base_url="http://test", timeout=20
+    ) as client:
+        token = await _login(client, "sysadmin", "SysAdm@2026")
+        res = await client.post(
+            "/api/v1/assistant/ask",
+            headers=_auth_headers(token),
+            json={
+                "query": "Bên em muốn lấy 30 chiếc iPhone 18 Pro 256GB",
+                "qty": 30,
+            },
+        )
+
+    assert res.status_code == 200, res.text
+    # The validator MUST have been called with structured data.
+    assert captured.get("pricing_results"), (
+        "build.F_pricing_results is empty — the post-validator is "
+        "falling back to regex parsing of the F-block text, which is "
+        "the silent failure mode T5.9 fixes."
+    )
+
+    # Locate the PricingResult row for iPhone 18 Pro 256GB (Xám).
+    # The seed has multiple products; we want the one whose variant
+    # is the 256GB Xám SKU.
+    rows = captured["pricing_results"]
+    target = next(
+        (
+            r for r in rows
+            if isinstance(r.get("selected_variant"), dict)
+            and r["selected_variant"].get("variant_sku") == "IP18P-256-XAM-VN"
+        ),
+        None,
+    )
+    assert target is not None, (
+        f"expected a PricingResult for IP18P-256-XAM-VN, got: {rows}"
+    )
+    # Canonical numbers per BR-07 / BR-10.
+    assert target["list_price"] == 30_000_000, target
+    assert target["discount_percent"] == 9, target
+    assert target["total_price"] == 819_000_000, target

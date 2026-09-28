@@ -12,8 +12,8 @@ Four sub-blocks for the new domain:
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence
+from dataclasses import dataclass, field
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Tuple
 
 from schemas import CompatibilityIssue
 
@@ -59,6 +59,39 @@ class Fact:
             source_id=source_id,
             source_version_no=source_version_no,
         )
+
+
+@dataclass
+class RenderedFacts:
+    """Structured output of :func:`render_facts`.
+
+    T5.9-fix — carries BOTH the human-readable F-block text AND the
+    structured ``PricingResult`` objects that fed each line. The
+    post-validator (BR-07 / BR-09) MUST consume the structured
+    fields, not parse the text — see ``answer_validator.validate_answer``.
+    Parsing the text broke silently when the renderer started emitting
+    per-variant price lines ("Giá 256GB-TITAN-VN/256GB/Titan: 29,990,000đ/sp")
+    because the validator's regex-based number extraction picked up the
+    WRONG numbers from unrelated products in the same F-block. With
+    structured access the validator always knows which numbers belong
+    to which product and which discount tier the question was answered
+    against.
+
+    Attributes
+    ----------
+    text : str
+        The F-block as it appears in the prompt. Same shape every
+        caller used to receive.
+    pricing_results : list[PricingResult]
+        One entry per priced build_item, in declaration order. Each
+        PricingResult carries ``list_price``, ``discount_percent``,
+        ``unit_price_after_discount``, ``total_price`` and the
+        traceability triple (``price_list_id``, ``discount_policy_id``,
+        ``version_no``). The validator uses these as the source of
+        truth for VND/% matching.
+    """
+    text: str
+    pricing_results: List[PricingResult] = field(default_factory=list)
 
 
 def _product_version(product: Dict[str, Any]) -> Optional[int]:
@@ -272,7 +305,7 @@ async def _render_pricing_section(
     qty_per_item: int,
     as_of: Optional[Any] = None,
     pricing_lookup: PricingLookup = compute_pricing,
-) -> List[Fact]:
+) -> Tuple[List[Fact], List[PricingResult]]:
     """Render pricing facts for each build item.
 
     T5.8-fix — a build_item may carry a specific ``variant_sku`` resolved
@@ -280,8 +313,17 @@ async def _render_pricing_section(
     that SKU is known, ``compute_pricing`` prices that exact variant. When
     it is unknown the question did not specify a variant — enumerate all
     of them in the F-block so the LLM can reason about the full range.
+
+    T5.9-fix — also returns the list of :class:`PricingResult` objects
+    that fed the F-block, in build_item order. The post-validator
+    (BR-07 / BR-09) consumes these directly instead of regex-parsing
+    the rendered text — that was the silent failure mode in
+    2026-09-28 where the validator picked the wrong discount tier
+    because multiple products in the same F-block all printed a
+    "Bậc chiết khấu" line.
     """
     facts_out: List[Fact] = []
+    results_out: List[PricingResult] = []
     for item in build_items:
         prod = _find_one(products_by_id, item)
         if not prod:
@@ -325,7 +367,8 @@ async def _render_pricing_section(
             selected_variant=selected_variant,
         )
         facts_out.extend(_pricing_result_to_facts(result))
-    return facts_out
+        results_out.append(result)
+    return facts_out, results_out
 
 
 def _pricing_result_to_facts(result: PricingResult) -> List[Fact]:
@@ -360,8 +403,16 @@ def _pricing_result_to_facts(result: PricingResult) -> List[Fact]:
         return facts_out
 
     # (a) Multi-variant: enumerate each variant with its own price.
+    # The user spec (T5.8) requires per-variant chiết khấu and
+    # thành tiền in this case as well — the discount policy applies
+    # to the QUANTITY, not to any specific variant, so we compute
+    # ``unit_after = price * (1 - discount/100)`` and
+    # ``total_after = unit_after * qty`` for each variant with a
+    # positive price.
     all_variants_attr = getattr(result, "all_variants", None) or []
     if all_variants_attr:
+        # Per-variant price + (when discount applies) unit-after + total-after.
+        rendered: List[Tuple[float, float]] = []  # (price, total_after)
         for v in all_variants_attr:
             v_price = v.get("price")
             v_sku = v.get("variant_sku", "")
@@ -374,7 +425,9 @@ def _pricing_result_to_facts(result: PricingResult) -> List[Fact]:
                 price_val = float(v_price)
             except (TypeError, ValueError):
                 continue
-            label_parts = [v_sku]
+            if price_val <= 0:
+                continue
+            label_parts = [v_sku] if v_sku else []
             if v_storage:
                 label_parts.append(v_storage)
             if v_color:
@@ -388,13 +441,66 @@ def _pricing_result_to_facts(result: PricingResult) -> List[Fact]:
                     source_id=result.product_id,
                 )
             )
+            total_after = (
+                round(price_val * result.qty * (1 - result.discount_percent / 100), 2)
+                if (result.discount_percent and result.qty)
+                else round(price_val * result.qty, 2)
+            )
+            rendered.append((price_val, total_after))
+
         if not facts_out:
-            # No variant had a usable price.
             facts_out.append(
                 Fact.make(
                     "LỖI DỮ LIỆU: không tìm thấy biến thể nào có giá hợp lệ.",
                     source_kind="product",
                     source_id=result.product_id,
+                )
+            )
+            return facts_out
+
+        if not result.can_emit_price_line:
+            # BR-05: Discontinued → no price lines after the bare listing.
+            return facts_out
+
+        # Discount line for the qty, shared by all variants of this product.
+        if result.has_discount:
+            bounds = f"[{result.tier_min_qty}"
+            if result.tier_max_qty is not None:
+                bounds += f"–{result.tier_max_qty}"
+            bounds += "]"
+            policy_label = (
+                result.discount_policy_title or result.discount_policy_id or "?"
+            )
+            facts_out.append(
+                Fact.make(
+                    f"Bậc chiết khấu áp dụng (SL={result.qty}): "
+                    f"{result.discount_percent:g}% — "
+                    f"chính sách \"{policy_label}\" "
+                    f"v{result.discount_policy_version_no}, bậc {bounds}.",
+                    source_kind="discount_policy",
+                    source_id=result.discount_policy_id,
+                    source_version_no=result.discount_policy_version_no,
+                )
+            )
+
+        # Per-variant thành tiền (and per-variant đơn giá sau CK when CK>0).
+        for price_val, total_after in rendered:
+            if result.discount_percent and result.discount_percent > 0:
+                unit_after = round(price_val * (1 - result.discount_percent / 100), 2)
+                facts_out.append(
+                    Fact.make(
+                        f"Giá sau chiết khấu: {_fmt_money(unit_after)}/sp",
+                        source_kind="discount_policy",
+                        source_id=result.discount_policy_id,
+                        source_version_no=result.discount_policy_version_no,
+                    )
+                )
+            facts_out.append(
+                Fact.make(
+                    f"Thành tiền {result.qty} sp: {_fmt_money(total_after)}",
+                    source_kind="discount_policy",
+                    source_id=result.discount_policy_id,
+                    source_version_no=result.discount_policy_version_no,
                 )
             )
         return facts_out
@@ -474,10 +580,43 @@ async def render_facts(
     snapshot_version: Optional[int] = None,
     pricing_lookup: PricingLookup = compute_pricing,
 ) -> str:
-    """Render the structured F-block for the LLM context.
+    """Render the structured F-block text for the LLM context.
 
-    The output always begins with a ``[SỰ KIỆN ĐÃ XÁC MINH — nguồn: ...]``
-    header that includes ``snapshot_version`` (BR-10) when provided.
+    Returns the F-block as a plain ``str``. The text always begins
+    with a ``[SỰ KIỆN ĐÃ XÁC MINH — nguồn: ...]`` header that
+    includes ``snapshot_version`` (BR-10) when provided.
+
+    T5.9-fix — for callers that need the structured ``PricingResult``
+    objects that fed each line, use :func:`render_facts_structured`
+    instead. The post-validator (BR-07 / BR-09) MUST consume the
+    structured data — see ``answer_validator.validate_answer``.
+    """
+    rendered = await render_facts_structured(
+        products=products,
+        build_items=build_items,
+        qty=qty,
+        as_of=as_of,
+        snapshot_version=snapshot_version,
+        pricing_lookup=pricing_lookup,
+    )
+    return rendered.text
+
+
+async def render_facts_structured(
+    *,
+    products: Sequence[Dict[str, Any]],
+    build_items: List[Any],
+    qty: int = 1,
+    as_of: Optional[Any] = None,
+    snapshot_version: Optional[int] = None,
+    pricing_lookup: PricingLookup = compute_pricing,
+) -> RenderedFacts:
+    """Render the F-block AND return the structured pricing data.
+
+    T5.9-fix — the post-validator needs both the rendered text (for
+    the FE prompt) AND the structured ``PricingResult`` list (for
+    VND/% matching that is robust against format changes in the
+    rendered text). See ``RenderedFacts``.
     """
     products_by_id = _product_by_id(products)
     compat_facts = _render_compatibility_section(
@@ -489,7 +628,7 @@ async def render_facts(
     stock_facts = _render_stock_section(
         build_items=build_items, products_by_id=products_by_id, qty=qty
     )
-    pricing_facts = await _render_pricing_section(
+    pricing_facts, pricing_results = await _render_pricing_section(
         build_items=build_items,
         products=products,
         products_by_id=products_by_id,
@@ -516,7 +655,10 @@ async def render_facts(
         parts.append("--- GIÁ & CHIẾT KHẤU ---")
         parts.extend(f.text for f in pricing_facts)
 
-    return "\n".join(parts)
+    return RenderedFacts(
+        text="\n".join(parts),
+        pricing_results=pricing_results,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -555,3 +697,14 @@ def collect_stock_facts(
     return _render_stock_section(
         build_items=list(build_items), products_by_id=products_by_id, qty=qty
     )
+
+
+__all__ = [
+    "Fact",
+    "RenderedFacts",
+    "render_facts",
+    "render_facts_structured",
+    "collect_compatibility_facts",
+    "collect_warranty_facts",
+    "collect_stock_facts",
+]

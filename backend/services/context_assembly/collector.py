@@ -105,6 +105,11 @@ class CollectionPlan:
     R_token_count: int = 0
     P_token_count: int = 0
     D_token_count: int = 0
+    #: T5.9-fix — the structured :class:`PricingResult` list that fed
+    #: the F-block text in :attr:`F`. Carried through ``BuildPlan``
+    #: and ``ContextBuild`` so the post-validator can do VND/% matching
+    #: against the canonical numbers instead of regex-parsing the text.
+    F_pricing_results: List[Any] = field(default_factory=list)
 
     @property
     def has_signal(self) -> bool:
@@ -149,10 +154,16 @@ def _resolve_variant_sku(
     the generic "enumerate all variants" path.
 
     Returns the matching ``variant_sku`` when exactly one variant matches
-    the storage + color constraints. If multiple variants match, returns
-    the first SKU (the F-block renderer can also be asked to enumerate
-    those by leaving ``variant_sku`` unset — but with both constraints
-    present we generally get to a single match in this corpus).
+    the storage + color constraints, OR when multiple variants match but
+    all carry the SAME positive price (e.g. 256GB in two colours, both
+    at 30M). The user spec: "Nhiều biến thể khớp (vd 256GB có 2 màu
+    cùng giá) → dùng giá đó." So we collapse to one variant and let the
+    discount policy apply.
+
+    Returns ``None`` when multiple variants match with DIFFERENT prices
+    (the user spec: "Nhiều biến thể khớp khác giá → khối F liệt kê TẤT
+    CẢ biến thể kèm giá"). The F-block enumerator then shows each price
+    plus the chiết khấu and per-variant thành tiền.
 
     Normalisation:
       - storage tokens are matched case-insensitively against
@@ -178,15 +189,26 @@ def _resolve_variant_sku(
         if storage_ok and color_ok:
             candidates.append(v)
 
+    if not candidates:
+        return None
     if len(candidates) == 1:
         sku = candidates[0].get("variant_sku")
         return str(sku) if sku else None
-    if len(candidates) > 1:
-        # Multiple matches — caller should let the F-block enumerate
-        # all of them rather than collapsing to one. Returning None
-        # signals "no narrowing".
-        return None
-    # No candidates matched.
+
+    # Multiple matches. Collapse to one when all candidates share the
+    # same positive price; otherwise let the F-block enumerate.
+    prices: List[float] = []
+    for v in candidates:
+        try:
+            p = float(v.get("price"))
+            if p > 0:
+                prices.append(p)
+        except (TypeError, ValueError):
+            continue
+    if len(prices) >= 1 and all(abs(p - prices[0]) < 1e-6 for p in prices):
+        # All same positive price → collapse to first matching variant.
+        sku = candidates[0].get("variant_sku")
+        return str(sku) if sku else None
     return None
 
 
@@ -524,14 +546,21 @@ async def collect(
                     item["variant_sku"] = sku
             build_items.append(item)
         try:
-            plan.F = await rule_engine_facts.render_facts(
+            rendered = await rule_engine_facts.render_facts_structured(
                 products=[_product_to_facts_input(p) for p in products],
                 build_items=build_items,
                 qty=entities.qty,
                 snapshot_version=plan.snapshot_version,
             )
+            plan.F = rendered.text
+            # T5.9-fix — also carry the structured PricingResult list
+            # so the post-validator can do VND/% matching against the
+            # canonical numbers (not regex-parsed text). See
+            # ``answer_validator.validate_answer``.
+            plan.F_pricing_results = rendered.pricing_results
         except Exception:
             plan.F = ""
+            plan.F_pricing_results = []
     plan.F_token_count = count_tokens(plan.F) if plan.F else 0
 
     return plan

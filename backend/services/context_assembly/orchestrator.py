@@ -23,7 +23,7 @@ Failure modes
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import Any, Dict, List, Optional
 
 from core.local_tokenizer import LocalLlamaTokenizer
@@ -70,6 +70,56 @@ async def _load_snapshot() -> Dict[str, Any]:
             "no knowledge snapshot exists yet; POST /knowledge/rebuild first"
         )
     return snapshot
+
+
+def _pricing_result_to_dict(p: Any) -> Dict[str, Any]:
+    """Serialise a :class:`PricingResult` for storage on the
+    ContextBuild row (MongoDB) and for the post-validator.
+
+    T5.9-fix — the post-validator needs the canonical numbers
+    (``list_price``, ``discount_percent``, ``total_price``,
+    ``unit_price_after_discount``) along with the variant scope
+    so it can answer "what numbers belong to THIS question". We
+    keep only the fields the validator actually reads, plus the
+    traceability triple (BR-10).
+    """
+    if p is None:
+        return {}
+    if isinstance(p, dict):
+        return p
+    # PricingResult is a dataclass; ``asdict`` would recurse into
+    # ``all_variants`` which can be large — keep just the keys the
+    # validator needs.
+    out: Dict[str, Any] = {
+        "product_id": str(getattr(p, "product_id", "") or ""),
+        "qty": int(getattr(p, "qty", 0) or 0),
+        "list_price": float(getattr(p, "list_price", 0.0) or 0.0),
+        "discount_percent": float(getattr(p, "discount_percent", 0.0) or 0.0),
+        "data_error": bool(getattr(p, "data_error", False)),
+        "discontinued": bool(getattr(p, "discontinued", False)),
+    }
+    unit_after = getattr(p, "unit_price_after_discount", None)
+    if unit_after is not None:
+        out["unit_price_after_discount"] = float(unit_after)
+    total = getattr(p, "total_price", None)
+    if total is not None:
+        out["total_price"] = float(total)
+    sv = getattr(p, "selected_variant", None)
+    if isinstance(sv, dict):
+        out["selected_variant"] = {
+            "variant_sku": str(sv.get("variant_sku", "") or ""),
+            "storage": str(sv.get("storage", "") or ""),
+            "color": str(sv.get("color", "") or ""),
+            "price": float(sv.get("price", 0.0) or 0.0),
+        }
+    # Traceability (BR-10)
+    out["price_list_id"] = getattr(p, "price_list_id", None)
+    out["price_list_version_no"] = getattr(p, "price_list_version_no", None)
+    out["discount_policy_id"] = getattr(p, "discount_policy_id", None)
+    out["discount_policy_version_no"] = getattr(p, "discount_policy_version_no", None)
+    out["tier_min_qty"] = getattr(p, "tier_min_qty", None)
+    out["tier_max_qty"] = getattr(p, "tier_max_qty", None)
+    return out
 
 
 def _safe_count_tokens(text: str) -> int:
@@ -231,6 +281,13 @@ async def build_context(options: ContextBuildOptions) -> ContextBuild:
         D_size=D_size,
         build_latency_ms=int((time.perf_counter() - t0) * 1000),
         policy_snapshots=policy_snapshots,
+        # T5.9-fix — the structured pricing data the post-validator
+        # needs for VND/% matching. Serialised as plain dicts here
+        # so the row survives MongoDB round-trips (PricingResult is
+        # not BSON-friendly).
+        F_pricing_results=[
+            _pricing_result_to_dict(p) for p in (build_plan.F_pricing_results or [])
+        ],
     )
     if options.persist:
         await persist(build)

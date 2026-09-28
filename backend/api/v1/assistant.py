@@ -836,12 +836,21 @@ async def _run_ask_pipeline(
 
     if llm_result.ok:
         f_block_text = _extract_f_block(build.C)
+        # T5.9-fix — pass the structured PricingResult list from the
+        # build so the validator can do VND/% matching against the
+        # canonical Rule-Engine numbers. The F-block text is still
+        # passed for backward compatibility (and for legacy builds
+        # written before T5.9 where the structured list is empty).
+        pricing_results = list(
+            getattr(build, "F_pricing_results", []) or []
+        )
         validation = validate_answer(
             answer=llm_result.answer or "",
             build=build,
             f_block_text=f_block_text,
             citations=citations,
             llm_outcome="OK",
+            pricing_results=pricing_results,
         )
         corrected_fields = _corrections_to_contract_fields(validation.findings)
         if corrected_fields or validation.outcome == "FALLBACK":

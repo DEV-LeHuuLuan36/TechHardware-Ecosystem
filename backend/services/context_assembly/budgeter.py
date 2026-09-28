@@ -25,7 +25,7 @@ It enforces it in three steps:
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Callable, List, Optional
 
 from config.llm import B_EFF
@@ -97,6 +97,10 @@ class BuildPlan:
     D_tokens: int
     B_eff: int
     snapshot_version: int
+    #: T5.9-fix — structured PricingResult list from the F-block
+    #: renderer. The post-validator uses this instead of parsing
+    #: the rendered text. See ``collector.CollectionPlan.F_pricing_results``.
+    F_pricing_results: List[Any] = field(default_factory=list)
 
     @property
     def tokens_used(self) -> int:
@@ -301,6 +305,10 @@ def choose(
             D_tokens=full_D_cost,
             B_eff=B_eff,
             snapshot_version=plan_in.snapshot_version,
+            # T5.9-fix — thread the structured pricing data through
+            # the plan so the post-validator can do VND/% matching
+            # without parsing the rendered text.
+            F_pricing_results=list(getattr(plan_in, "F_pricing_results", []) or []),
         )
 
     # DOS_RAG path.
@@ -332,6 +340,8 @@ def choose(
         D_tokens=chosen_cost,
         B_eff=B_eff,
         snapshot_version=plan_in.snapshot_version,
+        # T5.9-fix — see FULL_CONTEXT branch above.
+        F_pricing_results=list(getattr(plan_in, "F_pricing_results", []) or []),
     )
 
 
