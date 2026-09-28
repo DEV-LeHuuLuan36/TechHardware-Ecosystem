@@ -267,34 +267,87 @@ def _render_stock_section(
 async def _render_pricing_section(
     *,
     build_items: List[Any],
+    products: Sequence[Dict[str, Any]],
     products_by_id: Dict[str, Dict[str, Any]],
     qty_per_item: int,
     as_of: Optional[Any] = None,
     pricing_lookup: PricingLookup = compute_pricing,
 ) -> List[Fact]:
+    """Render pricing facts for each build item.
+
+    T5.8-fix — a build_item may carry a specific ``variant_sku`` resolved
+    by the collector from the query (e.g. "iPhone 18 Pro 256GB"). When
+    that SKU is known, ``compute_pricing`` prices that exact variant. When
+    it is unknown the question did not specify a variant — enumerate all
+    of them in the F-block so the LLM can reason about the full range.
+    """
     facts_out: List[Fact] = []
     for item in build_items:
         prod = _find_one(products_by_id, item)
         if not prod:
+            continue
+        selected_variant: Optional[Dict[str, Any]] = None
+        no_match_sku: Optional[str] = None
+        if isinstance(item, dict) and item.get("variant_sku"):
+            wanted_sku = item["variant_sku"]
+            # Prefer the raw product dict so we get the full variant list.
+            raw_prod = next(
+                (p for p in products if str(p.get("id") or p.get("_id") or "") == prod["id"]),
+                None,
+            )
+            if raw_prod:
+                for v in (raw_prod.get("variants") or []):
+                    if isinstance(v, dict) and v.get("variant_sku") == wanted_sku:
+                        selected_variant = v
+                        break
+            if selected_variant is None:
+                # The caller asked for an exact variant that doesn't exist
+                # on this product — record it so we can emit a clear
+                # no-match line instead of silently falling back to the
+                # generic variant enumeration (which would lie about a
+                # price that the user never asked for).
+                no_match_sku = wanted_sku
+        if no_match_sku is not None:
+            facts_out.append(
+                Fact.make(
+                    f"Không tìm thấy biến thể \"{no_match_sku}\" cho sản phẩm này — "
+                    f"không thể định giá.",
+                    source_kind="product",
+                    source_id=prod["id"],
+                )
+            )
             continue
         result = await pricing_lookup(
             product=prod,
             qty=qty_per_item,
             category_id=None,
             as_of=as_of,
+            selected_variant=selected_variant,
         )
         facts_out.extend(_pricing_result_to_facts(result))
     return facts_out
 
 
 def _pricing_result_to_facts(result: PricingResult) -> List[Fact]:
+    """Convert a PricingResult to Fact lines.
+
+    T5.8-fix — three cases:
+
+      (a) ``all_variants`` is set → enumerate every variant with its
+          price and stock; no single-unit "Giá niêm yết" line is emitted
+          because that would imply one representative price when the
+          product genuinely has multiple.
+
+      (b) ``selected_variant`` is set → emit exactly that variant's price
+          in the unit line, scoped to its SKU/color/storage so the
+          LLM knows exactly which line applies to the user's question.
+
+      (c) Neither → the question did not narrow to a variant; emit the
+          single unit price (the first positive price in the product).
+          This is the old behaviour, preserved for generic questions.
+    """
     facts_out: List[Fact] = []
-    # T5.7-fix — an Active product with no positive price anywhere is
-    # a data-quality problem, not "0 đồng". Render a clear Vietnamese
-    # line that the LLM can echo, the validator can grep for, and
-    # Sales can act on. We deliberately do NOT emit "Giá niêm yết: 0đ"
-    # because every live run of the old code let that string reach
-    # the LLM, which then echoed "0" verbatim to Sales.
+
     if result.data_error:
         facts_out.append(
             Fact.make(
@@ -306,11 +359,70 @@ def _pricing_result_to_facts(result: PricingResult) -> List[Fact]:
         )
         return facts_out
 
+    # (a) Multi-variant: enumerate each variant with its own price.
+    all_variants_attr = getattr(result, "all_variants", None) or []
+    if all_variants_attr:
+        for v in all_variants_attr:
+            v_price = v.get("price")
+            v_sku = v.get("variant_sku", "")
+            v_storage = v.get("storage", "")
+            v_color = v.get("color", "")
+            v_stock = v.get("stock_qty")
+            if v_price is None:
+                continue
+            try:
+                price_val = float(v_price)
+            except (TypeError, ValueError):
+                continue
+            label_parts = [v_sku]
+            if v_storage:
+                label_parts.append(v_storage)
+            if v_color:
+                label_parts.append(v_color)
+            label = " / ".join(label_parts)
+            stock_str = f", còn {v_stock} máy" if v_stock is not None else ""
+            facts_out.append(
+                Fact.make(
+                    f"Giá {label}: {_fmt_money(price_val)}/sp{stock_str}",
+                    source_kind="product",
+                    source_id=result.product_id,
+                )
+            )
+        if not facts_out:
+            # No variant had a usable price.
+            facts_out.append(
+                Fact.make(
+                    "LỖI DỮ LIỆU: không tìm thấy biến thể nào có giá hợp lệ.",
+                    source_kind="product",
+                    source_id=result.product_id,
+                )
+            )
+        return facts_out
+
+    # (b) or (c) — one representative price.
     product_fact = Fact.make(
         f"Giá niêm yết: {_fmt_money(result.list_price)}/sp",
         source_kind="product",
         source_id=result.product_id,
     )
+    selected_variant = getattr(result, "selected_variant", None)
+    if selected_variant:
+        v = selected_variant
+        v_sku = v.get("variant_sku", "")
+        v_storage = v.get("storage", "")
+        v_color = v.get("color", "")
+        label_parts = [v_sku] if v_sku else []
+        if v_storage:
+            label_parts.append(v_storage)
+        if v_color:
+            label_parts.append(v_color)
+        if label_parts:
+            product_fact = Fact.make(
+                f"Giá niêm yết ({'/'.join(label_parts)}): "
+                f"{_fmt_money(result.list_price)}/sp",
+                source_kind="product",
+                source_id=result.product_id,
+            )
     facts_out.append(product_fact)
 
     if not result.can_emit_price_line:
@@ -379,6 +491,7 @@ async def render_facts(
     )
     pricing_facts = await _render_pricing_section(
         build_items=build_items,
+        products=products,
         products_by_id=products_by_id,
         qty_per_item=qty,
         as_of=as_of,

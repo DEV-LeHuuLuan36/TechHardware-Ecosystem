@@ -168,6 +168,18 @@ class PricingResult:
         """BR-05: a Discontinued product MUST NOT emit a price line."""
         return not self.discontinued
 
+    #: T5.8-fix — when the question narrowed to a specific variant
+    #: (e.g. "iPhone 18 Pro 256GB"), this carries the exact variant
+    #: dict used for pricing. ``facts.py`` uses it to scope the unit
+    #: price line with the variant's SKU/color/storage label.
+    selected_variant: Optional[Dict[str, Any]] = None
+
+    #: T5.8-fix — when the question did NOT narrow to a specific variant
+    #: and the product has multiple variants, this carries all of them so
+    #: ``facts.py`` can enumerate each with its own price line instead
+    #: of collapsing them to one representative price.
+    all_variants: List[Dict[str, Any]] = field(default_factory=list)
+
 
 # ---------------------------------------------------------------------------
 # compute_pricing facade (T2.1)
@@ -183,6 +195,12 @@ async def compute_pricing(
     qty: int,
     category_id: Optional[str] = None,
     as_of: Optional[datetime] = None,
+    #: T5.8-fix — when the query resolved a specific variant_sku (e.g. from
+    #: the ProductRecord.variant_sku field in the collector), pass it here so
+    #: we price the EXACT variant rather than the first positive price in
+    #: ``variants[]``. When ``None`` the function falls back to the old
+    #: first-positive-price behaviour.
+    selected_variant: Optional[Dict[str, Any]] = None,
 ) -> PricingResult:
     """Compute the PricingResult for a (product, qty) pair.
 
@@ -248,37 +266,80 @@ async def compute_pricing(
             if candidate > 0:
                 list_price = candidate
                 break
-    data_error = list_price is None
-    if data_error:
-        list_price = 0.0
-    now = as_of or _utcnow()
+
+    # T5.8-fix: resolve which variant to price
+    all_product_variants = list(product.get('variants') or [])
+    resolved_variant = None
+    data_error = False  # set explicitly below for each branch
+
+    if selected_variant is not None:
+        # (b) exact variant, price it
+        vp = selected_variant.get('price')
+        if vp is not None:
+            try:
+                list_price = float(vp)
+            except (TypeError, ValueError):
+                list_price = 0.0
+        else:
+            list_price = 0.0
+        data_error = list_price is None or list_price <= 0
+        if data_error:
+            list_price = 0.0
+        resolved_variant = selected_variant
+        result_all_variants = []  # one variant priced; no enumeration
+    elif list_price is not None and list_price > 0:
+        # (c) root price found, no narrowing needed; enumerate all variants
+        data_error = False
+        resolved_variant = None
+    else:
+        # (d) no selected variant, no root price; enumerate all variants
+        for v in all_product_variants:
+            vp = v.get('price')
+            if vp is None:
+                continue
+            try:
+                candidate = float(vp)
+            except (TypeError, ValueError):
+                continue
+            if candidate > 0:
+                list_price = candidate
+                break
+        data_error = list_price is None or list_price <= 0
+        if data_error:
+            list_price = 0.0
+        # resolved_variant stays None: enumerate all variants in F-block
+
+    # Populate all_variants: when resolved_variant is None AND we have
+    # variants, enumerate all so the LLM sees the full range.
+    result_all_variants = all_product_variants if resolved_variant is None and all_product_variants else []
 
     result = PricingResult(
         product_id=product_id,
         qty=qty,
         list_price=list_price,
         data_error=data_error,
+        selected_variant=resolved_variant,
+        all_variants=result_all_variants,
     )
 
     # ------------------------------------------------------------------
     # BR-05: Discontinued products keep their list_price but no discount
     # is queried and no total is computed.
     # ------------------------------------------------------------------
-    if product.get("status") == "Discontinued":
+    if product.get('status') == 'Discontinued':
         result.discontinued = True
         result.discount_percent = 0.0
-        # unit_price_after_discount stays None -- nothing to compute.
-        # total_price stays None -- "không áp dụng", not "0 đồng".
         return result
 
-    # T5.7-fix — if the product has no real price anywhere, do NOT
-    # query price_list / discount_policy. There is nothing to discount
-    # and "0 đồng" is not a number we want to emit. The F-block
-    # renderer will use ``data_error`` to print a clear data-quality
-    # line and the assistant will fall back to a safe response.
+    # T5.7-fix: if the product has no real price anywhere
     if data_error:
         return result
 
+    now = as_of or _utcnow()
+
+    # ------------------------------------------------------------------
+    # PriceList lookup
+    # ------------------------------------------------------------------
     # ------------------------------------------------------------------
     # PriceList lookup
     # ------------------------------------------------------------------

@@ -62,6 +62,15 @@ class Entities:
     qty: int = 1
     intents: List[IntentKind] = field(default_factory=lambda: [IntentKind.UNKNOWN])
     raw_query: str = ""
+    #: T5.8-fix — capacity tokens explicitly mentioned by the user
+    #: (e.g. "256GB", "512GB", "1TB"). The collector uses these to
+    #: narrow a build_item to the matching variant_sku so the F-block
+    #: prices the EXACT variant instead of the first positive one.
+    storage: List[str] = field(default_factory=list)
+    #: T5.8-fix — color tokens explicitly mentioned by the user
+    #: (e.g. "Xám", "Đen", "Bạc"). Combined with ``storage`` for variant
+    #: resolution. Empty when the user did not mention a color.
+    colors: List[str] = field(default_factory=list)
 
     @property
     def has_signal(self) -> bool:
@@ -137,6 +146,63 @@ _GENERIC_NOUNS = re.compile(
     r"ốp|sạc|cáp|dây\s*đeo|máy\s*tính|điện\s*thoại|máy\s*tính\s*bảng)\b",
     re.IGNORECASE,
 )
+
+#: T5.8-fix — capacity tokens explicitly mentioned by the user.
+#: Match the same set of units the variant catalog uses (GB, TB).
+#: We tolerate optional whitespace between value and unit so "1 TB"
+#: and "1TB" both match.
+_STORAGE_RE = re.compile(
+    r"\b(\d{1,4})\s*(GB|TB|MB)\b",
+    re.IGNORECASE,
+)
+
+#: T5.8-fix — colour tokens explicitly mentioned by the user.
+#: We keep the set small and Vietnamese-canonical: the variants catalog
+#: uses these spellings. New colours can be added here without touching
+#: the rest of the pipeline.
+_COLOR_RE = re.compile(
+    r"\b("
+    r"xám|den|đen|bạc|bac|vàng|vang|xanh|đỏ|do|trắng|trang|hồng|hong|tím|tim|"
+    r"xám\s*đậm|xám\s*nhạt|"
+    r"space\s*grey|space\s*gray|midnight|starlight|silver|gold|rose\s*gold|"
+    r"graphite|sierra\s*blue|alpine\s*green|titanium|natural|blue\s*titanium|"
+    r"black\s*titanium|white\s*titanium"
+    r")\b",
+    re.IGNORECASE,
+)
+
+
+def _detect_storage(text: str) -> List[str]:
+    """T5.8-fix — return all capacity tokens in the order they appear.
+
+    Each token is normalised to ``"<value><UNIT>"`` so it can be matched
+    directly against ``variant["storage"]``. e.g. "256gb", "512 GB",
+    "1 TB" all become ``["256GB", "512GB", "1TB"]``.
+    """
+    out: List[str] = []
+    for m in _STORAGE_RE.finditer(text):
+        val = m.group(1)
+        unit = m.group(2).upper()
+        out.append(f"{val}{unit}")
+    # De-duplicate while preserving order.
+    seen: set = set()
+    return [s for s in out if not (s in seen or seen.add(s))]
+
+
+def _detect_colors(text: str) -> List[str]:
+    """T5.8-fix — return all colour tokens in the order they appear.
+
+    Each token is lower-cased so it can be matched against
+    ``variant["color"]`` after the same normalisation.
+    """
+    out: List[str] = []
+    seen: set = set()
+    for m in _COLOR_RE.finditer(text):
+        tok = m.group(1).strip().lower()
+        if tok and tok not in seen:
+            seen.add(tok)
+            out.append(tok)
+    return out
 
 
 def _detect_qty(text: str) -> int:
@@ -222,6 +288,8 @@ def extract(query: str) -> Entities:
     keywords = _extract_product_keywords(raw, exclude=skus)
     intents = _detect_intents(raw)
     qty = _detect_qty(raw)
+    storage = _detect_storage(raw)
+    colors = _detect_colors(raw)
 
     ent = Entities(
         product_keywords=keywords,
@@ -229,6 +297,8 @@ def extract(query: str) -> Entities:
         qty=qty,
         intents=intents,
         raw_query=raw,
+        storage=storage,
+        colors=colors,
     )
     if not ent.has_signal:
         return Entities.empty(raw_query=raw)

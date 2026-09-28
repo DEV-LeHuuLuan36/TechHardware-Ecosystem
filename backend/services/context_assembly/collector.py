@@ -136,6 +136,60 @@ def _first_variant_price(product: Dict[str, Any]) -> Optional[float]:
     return None
 
 
+def _resolve_variant_sku(
+    product: Dict[str, Any],
+    *,
+    storage: List[str],
+    colors: List[str],
+) -> Optional[str]:
+    """T5.8-fix — resolve which variant_sku (if any) the user's query asked for.
+
+    Returns ``None`` when the query did not mention storage or color, so
+    the caller (and ultimately the F-block renderer) can fall back to
+    the generic "enumerate all variants" path.
+
+    Returns the matching ``variant_sku`` when exactly one variant matches
+    the storage + color constraints. If multiple variants match, returns
+    the first SKU (the F-block renderer can also be asked to enumerate
+    those by leaving ``variant_sku`` unset — but with both constraints
+    present we generally get to a single match in this corpus).
+
+    Normalisation:
+      - storage tokens are matched case-insensitively against
+        ``variant["storage"]``; "256GB" matches "256GB" or "256gb".
+      - color tokens are matched case-insensitively against
+        ``variant["color"]``; "Xám" matches "xám", "Xám", etc.
+    """
+    if not storage and not colors:
+        return None
+    storage_norm = [s.strip().upper() for s in storage if s.strip()]
+    color_norm = [c.strip().lower() for c in colors if c.strip()]
+    if not storage_norm and not color_norm:
+        return None
+
+    candidates: List[Dict[str, Any]] = []
+    for v in product.get("variants") or []:
+        if not isinstance(v, dict):
+            continue
+        v_storage = str(v.get("storage") or "").strip().upper()
+        v_color = str(v.get("color") or "").strip().lower()
+        storage_ok = not storage_norm or v_storage in storage_norm
+        color_ok = not color_norm or v_color in color_norm
+        if storage_ok and color_ok:
+            candidates.append(v)
+
+    if len(candidates) == 1:
+        sku = candidates[0].get("variant_sku")
+        return str(sku) if sku else None
+    if len(candidates) > 1:
+        # Multiple matches — caller should let the F-block enumerate
+        # all of them rather than collapsing to one. Returning None
+        # signals "no narrowing".
+        return None
+    # No candidates matched.
+    return None
+
+
 def _render_product_record(product: Dict[str, Any]) -> ProductRecord:
     """Render one product into a ProductRecord (R-block entry).
 
@@ -444,10 +498,31 @@ async def collect(
     # double-fetching.
     # ------------------------------------------------------------------
     if plan.R:
-        build_items = [
-            {"product_id": r.product_id, "category": r.category}
-            for r in plan.R
-        ]
+        # T5.8-fix — narrow each build_item to the variant_sku that the
+        # query actually asked for. The facts renderer will then price
+        # the EXACT variant instead of the first positive price in
+        # ``variants[]``. When the query did not mention storage or color,
+        # we leave ``variant_sku`` unset and the renderer enumerates
+        # all variants in the F-block.
+        build_items: List[Dict[str, Any]] = []
+        product_map = {
+            str(p.get("id") or p.get("_id") or ""): p for p in products
+        }
+        for r in plan.R:
+            item: Dict[str, Any] = {
+                "product_id": r.product_id,
+                "category": r.category,
+            }
+            prod = product_map.get(r.product_id)
+            if prod:
+                sku = _resolve_variant_sku(
+                    prod,
+                    storage=entities.storage,
+                    colors=entities.colors,
+                )
+                if sku:
+                    item["variant_sku"] = sku
+            build_items.append(item)
         try:
             plan.F = await rule_engine_facts.render_facts(
                 products=[_product_to_facts_input(p) for p in products],
