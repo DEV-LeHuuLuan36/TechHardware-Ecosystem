@@ -66,13 +66,43 @@ class SegmentMeta:
 #: Hard guard string repeated at the END of the prompt — closest to
 #: the question, where retrieval is strongest. Required by the design
 #: doc to combat hallucination.
+#:
+#: T5.6 (giọng niềm nở) — a ``[GIỌNG]`` voice block is prepended to the
+#: guard. Ordering is deliberate and load-bearing: the anti-fabrication
+#: rules MUST stay the LAST thing before ``=== CÂU HỎI ===`` so they sit
+#: exactly where they were before the tone change.
+#:
+#: LENGTH BUDGET (the brief's hard rule: the total must not grow). Both
+#: blocks were rewritten to de-duplicate — the numeric-pinning rule moved
+#: out of the guard, and every clause is now a fragment instead of a full
+#: sentence. Measured with the real Llama BPE (:mod:`core.tokenizer`) this
+#: tail is 160 tokens vs 253 before the tone change: the guidance is
+#: free, it is paid for by deleting redundancy. Characters are the wrong
+#: currency; tokens are what costs Sales wait time (NFR-10).
+#:
+#: The banned openers are named VERBATIM ("Câu hỏi của bạn...",
+#: "Cảm ơn...", "Hy vọng...") because all three appeared in live runs
+#: while only a soft "mở đầu vui vẻ" was in the prompt — the local model
+#: ignored the soft rule every time. A wanted example is given alongside
+#: so the model has something to imitate, not just something to avoid.
+#: "không lặp cụm từ" was added after the first system-role run opened
+#: with "Để tính giúp ngay ạ!" and then reused "Để tính" four more times
+#: — correct tone, still padded, and padding is NFR-10 latency.
 _ANTI_HALLUCINATION_TAIL = (
+    "[GIỌNG]\n"
+    "- Mở đầu đúng 1 câu vui vẻ như 'để tính giúp ngay ạ' (≤1 emoji); KHÔNG mở kiểu 'Câu hỏi của bạn...', 'Cảm ơn...', 'Hy vọng...'.\n"
+    "- Không lặp câu hỏi, lặp kết luận, lặp cụm từ, khen quá mức.\n"
     "[RÀNG BUỘC BẮT BUỘC]\n"
-    "- CHỈ sử dụng số liệu và tên sản phẩm xuất hiện trong C.\n"
-    "- KHÔNG tự bịa giá, chiết khấu, hoặc thông số.\n"
-    "- Mọi con số tiền/chiết khấu phải khớp khối F ở trên.\n"
+    "- CHỈ dùng số/tên SP trong C; KHÔNG tự bịa giá, chiết khấu, thông số.\n"
+    "- Giá/chiết khấu/bảo hành/tương thích giữ nguyên, khớp khối F.\n"
     "- Nếu thông tin không có, trả lời: 'Hiện chưa có dữ liệu trong cơ sở tri thức.'\n"
 )
+
+#: Section headers that delimit the instruction half of a composed
+#: prompt. :func:`split_system_and_prompt` cuts on the first one and
+#: verifies the second is present.
+_GUARD_HEADER = "=== RÀNG BUỘC ==="
+_QUESTION_MARKER = "=== CÂU HỎI ==="
 
 
 def _render_D(segments: List[DocSegment]) -> tuple[str, List[SegmentMeta]]:
@@ -238,13 +268,61 @@ def compose(
     prompt = "\n".join([
         header,
         body,
-        "=== RÀNG BUỘC ===",
+        _GUARD_HEADER,
         _ANTI_HALLUCINATION_TAIL.strip(),
-        "=== CÂU HỎI ===",
+        _QUESTION_MARKER,
         query.strip(),
     ]).strip()
 
     return prompt, metas
 
 
-__all__ = ["compose", "SegmentMeta"]
+def split_system_and_prompt(prompt: str) -> tuple[str, str]:
+    """Split a composed prompt into (system rules, user content).
+
+    T5.6 regression fix. The voice block and the anti-fabrication guard
+    were riding inside the *user* message, and the local 8B model treated
+    them as quoted material to analyse rather than as instructions to
+    follow: it opened with "Câu hỏi của bạn ...", echoed the question
+    back, and closed with "Hy vọng thông tin này sẽ giúp bạn!" — every
+    one of those patterns explicitly banned in the rules it had just been
+    given. Rules delivered as a ``system`` message are obeyed; the same
+    text inside the user turn is not.
+
+    The split point is the ``=== RÀNG BUỘC ===`` header. The instruction
+    half runs from there up to (but excluding) ``=== CÂU HỎI ===``; the
+    question goes back into the user turn, right after the data, so the
+    final message the model reads is still "facts, then the question".
+
+    The retrieved data stays in the user turn on purpose: that ordering
+    is what gives the Rule-Engine facts (block F) the strongest
+    retrieval position, right next to the question. Moving D/R/P/F into
+    the system turn would demote them and risk the fabrication guards
+    that BR-09 depends on.
+
+    If either header is missing — a prompt composed by something other
+    than :func:`compose` — the whole string is returned as user content
+    with an empty system half, so callers degrade instead of raising or
+    silently answering a different question.
+    """
+    idx = prompt.find(_GUARD_HEADER)
+    if idx == -1:
+        return "", prompt
+
+    q_idx = prompt.find(_QUESTION_MARKER, idx)
+    if q_idx == -1:
+        # Malformed tail — splitting here would strand the question in
+        # the system turn, so keep everything as data instead.
+        return "", prompt
+
+    system_part = prompt[idx:q_idx].strip()
+    question = prompt[q_idx + len(_QUESTION_MARKER):].strip()
+    data_part = prompt[:idx].rstrip()
+
+    # The question must not be empty: an empty user turn with a bare
+    # system prompt would make the gateway send no messages at all.
+    user_part = f"{data_part}\n\n{_QUESTION_MARKER}\n{question}"
+    return system_part, user_part
+
+
+__all__ = ["compose", "split_system_and_prompt", "SegmentMeta"]

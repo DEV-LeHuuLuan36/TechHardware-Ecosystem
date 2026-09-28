@@ -9,7 +9,10 @@ together with the T3.2 LLM Gateway. The endpoint is intentionally thin:
        an empty ``answer`` with ``outcome="NO_DATA"`` and the snapshot
        version the build ran against.
     3. Otherwise we hand the composed prompt ``C`` to ``llm_gateway.ask``.
-       On ``ok=True`` we return ``outcome="OK"``; on ``ok=False`` we
+       ``C`` is split by ``layout.split_system_and_prompt``: the rules
+       (voice + anti-fabrication guard) go in a ``system`` message, the
+       retrieved data and the question stay in the user turn. On
+       ``ok=True`` we return ``outcome="OK"``; on ``ok=False`` we
        render the deterministic Rule-Engine fallback response and
        return ``outcome="FALLBACK"``.
 
@@ -747,6 +750,7 @@ async def _run_ask_pipeline(
 
     # ----- 1. Build context (T3.1) -----------------------------------------
     from services.context_assembly import ContextBuildOptions, build_context
+    from services.context_assembly.layout import split_system_and_prompt
     from services.context_assembly.orchestrator import (
         ContextBudgetExceeded,
         SnapshotNotBuilt,
@@ -807,8 +811,16 @@ async def _run_ask_pipeline(
         return
 
     # ----- 3. Call LLM gateway (T3.2) --------------------------------------
+    # T5.6 — the rules half of the prompt is delivered as a *system*
+    # message. The same text inside the user turn was read as quoted
+    # material: the model answered with the banned openers verbatim and
+    # echoed the question back. The retrieved data (D/R/P/F + the
+    # question) stays in the user turn so block F keeps the strongest
+    # retrieval position, right next to the query.
+    system_rules, user_content = split_system_and_prompt(build.C)
     llm_result = await llm_gateway.ask(LLMRequest(
-        prompt=build.C,
+        prompt=user_content,
+        system=system_rules or None,
         model=None,
         num_predict=600,
         stream=False,
