@@ -202,7 +202,16 @@ export const ContextViewer: React.FC<ContextViewerProps> = ({ messageId, onClose
   // ---- Render: data loaded ----
   const { C, segments, tokens_used, token_budget, build_latency_ms,
     snapshot_version, mode, created_at, query,
-    F_size, R_size, P_size, D_size } = data;
+    F_size, R_size, P_size, D_size,
+    system_prompt, user_prompt, system_tokens, user_tokens } = data;
+
+  // T5.7 — the LLM never receives the joined `C`. It receives two
+  // chat messages: a system message (voice + anti-fabrication rules)
+  // and a user message (retrieved data + question). Records written
+  // before T5.7 have neither field, so we fall back to showing `C`
+  // as one opaque blob rather than pretending the split is known.
+  const hasSplit =
+    typeof system_prompt === 'string' && typeof user_prompt === 'string';
 
   // Segments sorted by original_order_index (not grouped by type)
   const sortedSegments = [...segments].sort(
@@ -300,7 +309,7 @@ export const ContextViewer: React.FC<ContextViewerProps> = ({ messageId, onClose
                   : 'border-transparent text-slate-400 hover:text-slate-200'
               }`}
             >
-              {tab === 'segments' ? 'Theo segment' : 'Prompt gốc'}
+              {tab === 'segments' ? 'Theo segment' : 'System / User'}
             </button>
           ))}
         </div>
@@ -354,7 +363,9 @@ export const ContextViewer: React.FC<ContextViewerProps> = ({ messageId, onClose
               {/* Footer: C preview */}
               <div className="mt-4 pt-4 border-t border-slate-800">
                 <div className="text-[10px] text-slate-500 mb-1">
-                  PROMPT ĐẦY ĐỦ ({formatTokens(tokens_used)} token)
+                  {hasSplit
+                    ? `TỔNG TOKEN (${formatTokens(tokens_used)} = system ${formatTokens(system_tokens)} + user ${formatTokens(user_tokens)})`
+                    : `PROMPT ĐẦY ĐỦ (${formatTokens(tokens_used)} token)`}
                 </div>
                 <pre className="text-[10px] text-slate-400 font-mono bg-slate-950 border border-slate-800 rounded-lg p-3 overflow-x-auto whitespace-pre-wrap break-all max-h-40 overflow-y-auto leading-relaxed">
                   {C}
@@ -363,17 +374,66 @@ export const ContextViewer: React.FC<ContextViewerProps> = ({ messageId, onClose
             </div>
           )}
 
-          {/* Tab: raw C */}
+          {/* Tab: raw C — the two chat messages actually sent */}
           {activeTab === 'raw' && (
             <div className="p-5">
-              <div className="flex items-center justify-between mb-2">
-                <span className="text-xs text-slate-400">
-                  {formatTokens(tokens_used)} token · {formatTokens(tokens_used / 4)} ký tự (ước lượng)
-                </span>
-              </div>
-              <pre className="text-[11px] text-slate-300 font-mono bg-slate-950 border border-slate-800 rounded-xl p-5 whitespace-pre-wrap break-all leading-relaxed overflow-auto max-h-[60vh]">
-                {C}
-              </pre>
+              {hasSplit ? (
+                <div className="space-y-4">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs text-slate-400">
+                      {formatTokens(tokens_used)} token
+                      {' = '}
+                      <span className="text-slate-500">
+                        system {formatTokens(system_tokens)} + user {formatTokens(user_tokens)}
+                      </span>
+                    </span>
+                    <span className="text-[10px] text-slate-600">
+                      đúng thứ đã gửi cho LLM
+                    </span>
+                  </div>
+
+                  {/* System message */}
+                  <div>
+                    <div className="flex items-center gap-2 mb-1.5">
+                      <span className="px-1.5 py-0.5 rounded bg-cyan-500/20 border border-cyan-500/40 text-[10px] font-bold text-cyan-300 uppercase">
+                        system
+                      </span>
+                      <span className="text-[10px] text-slate-500">
+                        {formatTokens(system_tokens)} token · giọng nói + ràng buộc chống bịa
+                      </span>
+                    </div>
+                    <pre className="text-[11px] text-slate-300 font-mono bg-slate-950 border border-cyan-900/40 rounded-xl p-4 whitespace-pre-wrap break-all leading-relaxed overflow-auto max-h-[30vh]">
+                      {system_prompt}
+                    </pre>
+                  </div>
+
+                  {/* User message */}
+                  <div>
+                    <div className="flex items-center gap-2 mb-1.5">
+                      <span className="px-1.5 py-0.5 rounded bg-slate-700/60 border border-slate-600/50 text-[10px] font-bold text-slate-200 uppercase">
+                        user
+                      </span>
+                      <span className="text-[10px] text-slate-500">
+                        {formatTokens(user_tokens)} token · dữ liệu D/R/P/F + câu hỏi
+                      </span>
+                    </div>
+                    <pre className="text-[11px] text-slate-300 font-mono bg-slate-950 border border-slate-800 rounded-xl p-4 whitespace-pre-wrap break-all leading-relaxed overflow-auto max-h-[45vh]">
+                      {user_prompt}
+                    </pre>
+                  </div>
+                </div>
+              ) : (
+                <>
+                  <div className="flex items-center justify-between mb-2">
+                    <span className="text-xs text-slate-400">
+                      {formatTokens(tokens_used)} token · bản ghi trước T5.7 (chưa lưu riêng system/user)
+                    </span>
+                  </div>
+                  <pre className="text-[11px] text-slate-300 font-mono bg-slate-950 border border-slate-800 rounded-xl p-5 whitespace-pre-wrap break-all leading-relaxed overflow-auto max-h-[60vh]">
+                    {C}
+                  </pre>
+                </>
+              )}
             </div>
           )}
 

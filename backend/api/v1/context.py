@@ -73,6 +73,13 @@ def _build_to_response(row: dict) -> ContextBuildResponse:
         P_size=int(row.get("P_size") or 0),
         D_size=int(row.get("D_size") or 0),
         C=row.get("C") or "",
+        # T5.7 — both chat halves, as actually sent. Absent on rows
+        # written before T5.7; ``None`` means "not recorded", and
+        # the viewer falls back to showing ``C`` alone.
+        system_prompt=row.get("system_prompt"),
+        user_prompt=row.get("user_prompt"),
+        system_tokens=int(row.get("system_tokens") or 0),
+        user_tokens=int(row.get("user_tokens") or 0),
     )
 
 
@@ -124,6 +131,10 @@ async def preview_context(
         "P_size": build.P_size,
         "D_size": build.D_size,
         "C": build.C,
+        "system_prompt": build.system_prompt,
+        "user_prompt": build.user_prompt,
+        "system_tokens": build.system_tokens,
+        "user_tokens": build.user_tokens,
     }
     return _build_to_response(row)
 

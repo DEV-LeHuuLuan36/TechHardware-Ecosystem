@@ -89,14 +89,17 @@ def test_full_context_when_total_fits():
 
 def test_dos_rag_when_total_overflows():
     # 3 docs of "lorem ipsum " × 10 → 23 real BPE tokens each (70 total
-    # for D), plus a layout overhead of ~200 tokens that the budget
+    # for D), plus a layout overhead of ~100 tokens that the budget
     # reserves out of B_eff for the [CONTEXT BUILD] header, section
-    # headings, the anti-hallucination tail, and per-segment prefixes.
+    # headings, and per-segment prefixes, plus the 174-token system
+    # prompt (T5.7 — the voice + anti-fabrication rules are charged to
+    # B_eff too, because Ollama loads the system message into the same
+    # context window as the user message).
     #
     # The window where DOS_RAG fires is:
-    #     overhead + F+R+P < B_eff < overhead + F+R+P + D_total
-    #     217 < B_eff < 287
-    # We pick B_eff=250 to land squarely inside it.
+    #     system + overhead + F+R+P < B_eff < system + overhead + F+R+P + D_total
+    #     290 < B_eff < 359
+    # We pick B_eff=340 to land squarely inside it.
     plan_in = _mk_plan(
         F_tokens=5, R_tokens=5, P_tokens=5,
         D=[
@@ -105,9 +108,9 @@ def test_dos_rag_when_total_overflows():
             _mk_doc(3, 10),
         ],
     )
-    # static=15 (real BPE), D≈70, overhead≈202.
-    # B_eff=250 → 250 - 202 - 15 = 33 for D → DOS_RAG must prune.
-    bp = choose(plan_in, B_eff=250, count_tokens=_count, query="lorem")
+    # static=15 (real BPE), D≈69, overhead≈101, system=174.
+    # B_eff=340 → 340 - 174 - 101 - 15 = 50 for D → DOS_RAG must prune.
+    bp = choose(plan_in, B_eff=340, count_tokens=_count, query="lorem")
     assert bp.mode == "DOS_RAG"
     assert bp.full_D is False
     # F, R, P must NEVER be truncated.
@@ -115,7 +118,7 @@ def test_dos_rag_when_total_overflows():
     assert bp.R_tokens == 5
     assert bp.P_tokens == 5
     # Budget respected (B_eff is the hard ceiling).
-    assert bp.tokens_used <= 250
+    assert bp.tokens_used <= 340
     # Reordered by original_order_index.
     oi_seq = [s.original_order_index for s in bp.D_segments]
     assert oi_seq == sorted(oi_seq)

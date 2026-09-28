@@ -143,6 +143,20 @@ export interface ContextBuildData {
   D_size: number;
   /** Full prompt string actually sent to the LLM. */
   C: string;
+  /**
+   * T5.7 — the system half, exactly as delivered to the LLM.
+   * `null` on records written before T5.7; treat as "not recorded".
+   */
+  system_prompt: string | null;
+  /**
+   * T5.7 — the user half: retrieved data (D/R/P/F) + question.
+   * `null` on records written before T5.7.
+   */
+  user_prompt: string | null;
+  /** T5.7 — tokens in the system half. `tokens_used` is the sum. */
+  system_tokens: number;
+  /** T5.7 — tokens in the user half. */
+  user_tokens: number;
 }
 
 // ---------------------------------------------------------------------------

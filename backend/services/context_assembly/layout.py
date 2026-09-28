@@ -25,11 +25,20 @@ record traceability (BR-10).
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import List
+from typing import TYPE_CHECKING, List
 
-from services.context_assembly.budgeter import BuildPlan
 from services.context_assembly.collector import PolicyVersion, ProductRecord
 from services.context_assembly.dos_rag import DocSegment
+
+if TYPE_CHECKING:  # pragma: no cover - import-cycle guard
+    # ``budgeter`` imports :data:`SYSTEM_PROMPT` from this module so it
+    # can deduct the system half out of ``B_EFF`` *before* it picks a
+    # single D segment. A module-level import here would be circular.
+    # ``BuildPlan`` is only ever used as an annotation on
+    # :func:`compose`, and ``from __future__ import annotations`` makes
+    # the forward reference safe at runtime, so a TYPE_CHECKING-only
+    # import is enough and costs nothing.
+    from services.context_assembly.budgeter import BuildPlan
 
 
 @dataclass
@@ -203,7 +212,7 @@ def _render_F(F: str) -> tuple[str, List[SegmentMeta]]:
 
 
 def compose(
-    plan: BuildPlan,
+    plan: "BuildPlan",
     *,
     query: str,
     F_token_count: int = 0,
@@ -325,4 +334,60 @@ def split_system_and_prompt(prompt: str) -> tuple[str, str]:
     return system_part, user_part
 
 
-__all__ = ["compose", "split_system_and_prompt", "SegmentMeta"]
+#: T5.7 — the constant system half, in isolation from any prompt.
+#:
+#: ``split_system_and_prompt`` extracts this exact text from every
+#: composed prompt (it is the ``=== RÀNG BUỘC ===`` … up-to-the-
+#: question slice). The budgeter deducts its cost from ``B_EFF`` before
+#: it selects a single D segment, so the two can never drift apart:
+#: both read this one definition. If the tail is ever rewritten, the
+#: budget moves with it automatically.
+#:
+#: Measured cost: 174 tokens (real Llama-3.1 BPE). It is a fixed cost
+#: per request, not per segment, which is exactly why it has to be
+#: subtracted up front — the old code folded it into a synthetic
+#: placeholder estimate and so could not prove the subtraction
+#: happened before selection.
+SYSTEM_PROMPT = (
+    _GUARD_HEADER
+    + "\n"
+    + _ANTI_HALLUCINATION_TAIL.strip()
+)
+
+
+def split_and_count(prompt: str) -> tuple[str, str, int, int, int]:
+    """Split ``prompt`` and tokenise both halves with the real BPE.
+
+    Returns ``(system, user, n_system, n_user, n_total)`` where
+    ``n_total = n_system + n_user``.
+
+    T5.7. The pinned ``tokens_used`` used to be ``count(C)`` — the
+    token count of the *joined* blob. But the gateway never sends
+    ``C``: it sends ``system`` and ``user`` as two chat messages, and
+    Ollama's ``prompt_eval_count`` is the sum of the two. Measuring
+    the joiner string instead of the wire format happens to land within
+    ±1 token on every case measured, which is close enough to look
+    right and too loose to be *provably* right: ``count(C)`` is an
+    approximation of the wire cost, never a measurement of it.
+
+    The BR-11 invariant is stated over the wire, so it has to be
+    measured there. Both halves are counted separately and summed.
+
+    Empty system text degrades to ``n_system = 0`` (the NO_DATA path
+    never composes a guard block), and the sum is still well-defined.
+    """
+    from core.local_tokenizer import LocalLlamaTokenizer
+
+    system, user = split_system_and_prompt(prompt)
+    n_system = LocalLlamaTokenizer.count(system) if system else 0
+    n_user = LocalLlamaTokenizer.count(user) if user else 0
+    return system, user, n_system, n_user, n_system + n_user
+
+
+__all__ = [
+    "SYSTEM_PROMPT",
+    "SegmentMeta",
+    "compose",
+    "split_and_count",
+    "split_system_and_prompt",
+]

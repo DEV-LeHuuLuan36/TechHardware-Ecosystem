@@ -38,6 +38,7 @@ from services.context_assembly.dos_rag import (
     score_segments,
     select as dos_rag_select,
 )
+from services.context_assembly.layout import SYSTEM_PROMPT, _QUESTION_MARKER
 
 
 #: Section heading labels used by :func:`layout.compose`. Kept here
@@ -49,15 +50,21 @@ _LABEL_HEADINGS = {
     "F": "SỰ KIỆN ĐÃ XÁC MINH (F)",
 }
 
-#: The body of the anti-hallucination constraint tail, in sync with
-#: :data:`services.context_assembly.layout._ANTI_HALLUCINATION_TAIL`.
-_ANTI_HALLUCINATION_TAIL_BODY = (
-    "[RÀNG BUỘC BẮT BUỘC]\n"
-    "- CHỈ sử dụng số liệu và tên sản phẩm xuất hiện trong C.\n"
-    "- KHÔNG tự bịa giá, chiết khấu, hoặc thông số.\n"
-    "- Mọi con số tiền/chiết khấu phải khớp khối F ở trên.\n"
-    "- Nếu thông tin không có, trả lời: 'Hiện chưa có dữ liệu trong cơ sở tri thức.'"
-)
+#: T5.7 — cost of the system half, in real Llama-3.1 BPE tokens.
+#:
+#: This is a per-request CONSTANT (the voice + anti-fabrication rules
+#: do not vary with the query), so it is subtracted from ``B_EFF``
+#: up front, before a single D segment is chosen. The old code folded
+#: this cost into a synthetic placeholder estimate of the whole prompt
+#: (``_layout_overhead_tokens``), which made the subtraction implicit
+#: and impossible to assert on. Now the invariant is direct:
+#:
+#:     B_EFF_for_content = B_EFF - system_tokens - user_layout_overhead
+#:
+#: ``layout.SYSTEM_PROMPT`` is the single source of truth, so rewriting
+#: the tail moves this number with it.
+_SYSTEM_TOKENS = LocalLlamaTokenizer.count(SYSTEM_PROMPT)
+
 
 #: A representative per-segment prefix used to estimate the per-D-segment
 #: overhead in BPE tokens. The real prefix is ``f"[#{oi}] {title}
@@ -112,23 +119,31 @@ def _layout_overhead_tokens(
     F_text_len: int,
     n_D_segments: int,
 ) -> int:
-    """Count tokens of the layout-fixed text in ``C`` that is NOT part
-    of any D segment, R record, P record, or F block.
+    """Count tokens of the USER-side layout-fixed text in ``user``.
 
-    Layout-fixed text:
+    T5.7 — this used to estimate the overhead of the *whole* prompt
+    ``C``, system half included. That double-counted the system cost:
+    the system text was baked into the placeholder estimate here AND
+    is now deducted explicitly via ``_SYSTEM_TOKENS``. The system half
+    is subtracted from ``B_EFF`` before this function runs, so this
+    one must count only what remains in the user turn — the header,
+    the section headings, the per-D-segment prefixes, the question
+    marker, and the question itself. Nothing that lives in the system
+    turn belongs here.
+
+    Layout-fixed text counted here:
       - The ``[CONTEXT BUILD — snapshot_version=… mode=… B_eff=…]`` header.
       - Per-section ``=== LABEL ===`` headings + ``\\n\\n`` separators.
       - Per-D-segment prefix ``[#{oi}] {title} (v{version_no})\\n`` -
         this is the single largest source of overhead because DOS_RAG
         may include 100+ segments, each contributing ~20 tokens.
-      - The anti-hallucination tail body.
       - The ``=== CÂU HỎI ===`` marker and the user ``query`` itself.
 
-    We construct the EXACT prompt string the layout stage will emit
+    We construct the EXACT user string the layout stage will emit
     (with the given ``_text_len`` placeholders counted verbatim by
     the same BPE), tokenise once, then subtract the four section
     lengths. The result is the overhead the budget must reserve so
-    ``tokens(C) <= B_eff`` holds in the final ContextBuild.
+    ``token(system) + token(user) <= B_eff`` holds on the wire.
     """
     # Worst case: all four sections present (FULL_CONTEXT / DOS_RAG
     # both render D + R + P + F if they have content; the budgeter
@@ -147,12 +162,13 @@ def _layout_overhead_tokens(
         parts.append(f"=== {_LABEL_HEADINGS[label]} ===\n{txt}")
     body = "\n\n".join(parts)
     header = f"[CONTEXT BUILD — snapshot_version={snapshot_version}  mode={mode}  B_eff={B_eff}]"
+    # NOTE: the system half is NOT reconstructed here — it is charged
+    # separately via ``_SYSTEM_TOKENS`` so the two reservations cannot
+    # overlap. The user string ends at the question.
     full = "\n".join([
         header,
         body,
-        "=== RÀNG BUỘC ===",
-        _ANTI_HALLUCINATION_TAIL_BODY,
-        "=== CÂU HỎI ===",
+        _QUESTION_MARKER,
         (query or "").strip(),
     ])
     full_tokens = LocalLlamaTokenizer.count(full)
@@ -208,6 +224,23 @@ def choose(
     """
     static_cost = _sum_F_R_P(plan_in)
 
+    # T5.7 — charge the system half FIRST, before anything else.
+    #
+    # The gateway sends two chat messages: ``system`` (voice +
+    # anti-fabrication rules, 174 tokens) and ``user`` (D/R/P/F +
+    # question). Both occupy the same 16384-token context window, and
+    # Ollama's ``prompt_eval_count`` is their SUM. So the system half is
+    # a real, non-optional cost that must be paid before a single
+    # retrieved segment is considered.
+    #
+    # Previously this cost was hidden inside a synthetic placeholder
+    # estimate of the whole prompt, so nothing in the code could assert
+    # that it had been subtracted before selection — the invariant was
+    # "we hope the estimate covered it". Now it is explicit and
+    # testable: system is subtracted here, the user-side layout
+    # overhead below, and only what is left may go to content.
+    system_cost = _SYSTEM_TOKENS
+
     # Reserve layout overhead so the FULL_CONTEXT / DOS_RAG path
     # never lands above B_eff. We use the same BPE that
     # :class:`LocalLlamaTokenizer` uses downstream, so the reserve
@@ -233,18 +266,21 @@ def choose(
         F_text_len=F_text_len,
         n_D_segments=n_D_segments,
     )
-    effective_budget = B_eff - overhead
+    # B_eff is the ceiling for system + user together. Charge the
+    # system half explicitly, then the user-side layout overhead.
+    effective_budget = B_eff - system_cost - overhead
     if effective_budget < 1:
         raise ContextBudgetExceeded(
-            f"Layout overhead ({overhead}) and F+R+P ({static_cost}) leave "
-            f"no room for D in B_EFF={B_eff}. Reduce query length or corpus."
+            f"System prompt ({system_cost}), layout overhead ({overhead}) and "
+            f"F+R+P ({static_cost}) leave no room for D in B_EFF={B_eff}. "
+            "Reduce query length or corpus."
         )
 
     if static_cost > effective_budget:
         raise ContextBudgetExceeded(
             f"F+R+P alone use {static_cost} tokens; after reserving "
-            f"{overhead} for layout overhead only "
-            f"{effective_budget} tokens remain for content. "
+            f"{system_cost} for the system prompt and {overhead} for layout "
+            f"overhead only {effective_budget} tokens remain for content. "
             "Snapshot is too large to ever fit — configuration problem."
         )
 

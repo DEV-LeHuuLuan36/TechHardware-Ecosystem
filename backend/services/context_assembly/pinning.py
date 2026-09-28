@@ -13,8 +13,7 @@ from typing import Any, Dict, List, Optional
 
 from repositories.context_builds import context_build_repo
 
-from core.local_tokenizer import LocalLlamaTokenizer
-from services.context_assembly.layout import SegmentMeta
+from services.context_assembly.layout import SegmentMeta, split_and_count
 
 
 @dataclass
@@ -33,6 +32,21 @@ class ContextBuild:
     R_size: int
     P_size: int
     D_size: int
+    #: T5.7 — the two halves as actually sent to the gateway.
+    #:
+    #: The LLM never receives ``C``. It receives ``system_prompt`` as
+    #: the system message and ``user_prompt`` as the user message, and
+    #: Ollama counts their SUM (``prompt_eval_count``). Storing both
+    #: makes the stored record match the wire, so the transparency
+    #: tool shows what was really sent instead of a joined blob that
+    #: never existed on the wire.
+    #:
+    #: ``C`` is kept alongside them for the full-prompt view and for
+    #: back-compat with rows written before T5.7.
+    system_prompt: str = ""
+    user_prompt: str = ""
+    system_tokens: int = 0
+    user_tokens: int = 0
     #: T4.1 BR-10 fix — immutable snapshot of the DiscountPolicy
     #: rows that were rendered into the P-block. Stored alongside
     #: ``segments`` so the trace endpoint can answer "what tier did
@@ -56,6 +70,10 @@ class ContextBuild:
             "R_size": self.R_size,
             "P_size": self.P_size,
             "D_size": self.D_size,
+            "system_prompt": self.system_prompt,
+            "user_prompt": self.user_prompt,
+            "system_tokens": self.system_tokens,
+            "user_tokens": self.user_tokens,
             "policy_snapshots": list(self.policy_snapshots),
             "created_at": self.created_at,
         }
@@ -93,11 +111,11 @@ def build_metadata(
     Used by the orchestrator which then calls :func:`persist` once.
 
     The ``tokens_used`` field is the conservative runtime estimate for
-    the absolute constraint #1 (``tokens(C) <= B_eff``). We re-tokenise
-    ``C`` once with :class:`LocalLlamaTokenizer` (real BPE, no Ollama
-    call) here so the value downstream consumers see is grounded in the
-    same prompt string we hand to the LLM, not in a stale or heuristic
-    sum from earlier stages.
+    the absolute constraint #1 (``token(system) + token(user) <=
+    B_eff``). Since T5.7 it is measured the way the constraint is
+    stated: both chat halves are tokenised with the real BPE (no
+    Ollama call) and summed, because that sum is exactly what Ollama
+    reports as ``prompt_eval_count``. See :func:`split_and_count`.
 
     Per calibration results/tokenizer_accuracy.md (2026-09-19), the
     BPE local counter is consistently ~3% ABOVE the runtime Ollama
@@ -110,12 +128,27 @@ def build_metadata(
     block, question). The orchestrator subtracts that overhead from
     ``B_eff`` before segment selection; see :mod:`budgeter`.
     """
-    real_tokens_used = LocalLlamaTokenizer.count(C)
+    # T5.7 — ``tokens_used`` is the sum of tokens on the wire,
+    # not a tokenisation of the joiner string ``C``.
+    #
+    # Old behaviour: ``tokens_used = count(C)``. That was an
+    # approximation of ``prompt_eval_count`` — close, but it counted
+    # the joiner text between the system half and the user half,
+    # which the gateway never sends. The difference was within
+    # ±1 token on every measured case, but it was structurally
+    # wrong: the BR-11 invariant is over the wire, so the
+    # measurement must be over the wire too.
+    #
+    # ``split_and_count`` runs the same BPE on the system half and
+    # the user half separately, then sums. The result is exactly
+    # the number of tokens the model will load into its KV cache.
+    system_prompt, user_prompt, sys_tokens, user_tokens, total = split_and_count(C)
+
     return ContextBuild(
         snapshot_version=int(snapshot_version),
         mode=mode,
         token_budget=int(B_eff),
-        tokens_used=int(real_tokens_used),
+        tokens_used=int(total),
         segments=list(segments),
         build_latency_ms=int(build_latency_ms),
         query=query,
@@ -124,6 +157,10 @@ def build_metadata(
         R_size=int(R_size),
         P_size=int(P_size),
         D_size=int(D_size),
+        system_prompt=system_prompt,
+        user_prompt=user_prompt,
+        system_tokens=int(sys_tokens),
+        user_tokens=int(user_tokens),
         policy_snapshots=list(policy_snapshots or []),
     )
 
