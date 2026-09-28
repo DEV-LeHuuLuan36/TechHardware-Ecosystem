@@ -328,3 +328,100 @@ async def test_client_disconnect_removes_waiter_from_queue():
     # Bob never got "generating" — he disconnected before the lock
     # was granted.
     assert "generating" not in [e.get("type") for e in second_events]
+
+
+# ---------------------------------------------------------------------------
+# Production bug: client disconnect mid-generation must release the lock
+# ---------------------------------------------------------------------------
+
+
+async def test_client_disconnect_during_generation_releases_lock(monkeypatch):
+    """T5.4 production fix — if the client goes away WHILE Ollama is
+    generating the answer, the lock MUST be released promptly so the
+    next caller does not queue forever.
+
+    Pre-fix behaviour: ``stream()`` parked in
+    ``async for event in stream:`` until the model produced the next
+    chunk. A client disconnect flipped ``waiter.cancelled = True``
+    but nothing read it, so the lock stayed held for the entire
+    upstream generation (up to ~30 s on the RTX 3050). Every
+    subsequent caller queued behind a phantom holder — exactly the
+    failure mode that hung the whole test suite for an hour the
+    night we hit it.
+
+    Post-fix behaviour: the queue polls ``waiter.cancelled`` between
+    upstream yields and closes the generator, which trips the
+    ``finally`` block that releases the lock + clears ``_active``.
+    The next call MUST run immediately, not wait for the in-flight
+    generation to finish.
+    """
+    q = AssistantQueue()
+    # Tighten the heartbeat so a heartbeat would have fired during
+    # the upstream sleep if cancellation were NOT being honoured.
+    monkeypatch.setattr(AssistantQueue, "HEARTBEAT_SECONDS", 0.1)
+
+    started = asyncio.Event()
+    release = asyncio.Event()
+    disconnect = _DisconnectNow()
+
+    async def slow_upstream():
+        started.set()
+        # Hold the upstream open until the test signals release. If
+        # cancellation does not interrupt this, the test will hang
+        # at ``release.wait()`` forever.
+        await release.wait()
+        yield {"type": "text", "content": "should not be emitted"}
+        yield {"type": "done"}
+
+    # Kick off the first call. It will park at the upstream await.
+    first_task = asyncio.create_task(
+        _collect(q.stream(user_id="alice", upstream=slow_upstream,
+                          receive=disconnect))
+    )
+    await started.wait()
+
+    # The watcher will flip ``waiter.cancelled = True`` on its next
+    # ``receive()`` poll (which fires immediately because
+    # ``_DisconnectNow`` returns the disconnect message on the
+    # first call). Give the queue a beat to observe and react.
+    await asyncio.sleep(0.2)
+
+    # Lock MUST be free even though ``release`` was never set.
+    assert not q._lock.locked(), (
+        "Ollama lock is still held after client disconnected mid-"
+        "generation — the next caller would queue forever."
+    )
+    assert q.active_user_id is None, (
+        "active_user_id is still set after client disconnected mid-"
+        "generation — the queue thinks a request is in flight."
+    )
+    assert q.queue_size == 0
+
+    # The next caller MUST run immediately. We do not care about
+    # its events, only that it acquires the lock without waiting.
+    next_started = asyncio.Event()
+
+    async def quick_upstream():
+        next_started.set()
+        yield {"type": "text", "content": "next"}
+        yield {"type": "done"}
+
+    next_task = asyncio.create_task(
+        _collect(q.stream(user_id="bob", upstream=quick_upstream,
+                          receive=_NeverDisconnect()))
+    )
+    await next_started.wait()
+    next_events = await next_task
+    assert any(e.get("type") == "text" for e in next_events)
+
+    # Cleanup: let the slow upstream finish so its task is awaited.
+    release.set()
+    first_events = await first_task
+    # The cancelled upstream must NOT have surfaced its ``text``
+    # event to the caller (we closed the generator before the
+    # upstream yielded).
+    types = [e.get("type") for e in first_events]
+    assert "text" not in types, (
+        "Disconnected caller received a content chunk; the "
+        f"generator was not closed cleanly. events={first_events}"
+    )

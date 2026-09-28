@@ -259,7 +259,20 @@ class AssistantQueue:
             # still surfaced.
             yield {"type": "generating"}
 
-            stream = upstream()
+            # Wrap the upstream async generator in a dedicated
+            # pump Task so we can ``cancel()`` it from the
+            # outside when the client disconnects mid-generation.
+            # Generator ``aclose()`` only injects ``GeneratorExit``
+            # which does not interrupt a coroutine parked on an
+            # unrelated ``await`` — the test exercises exactly
+            # that scenario with a slow upstream parked on
+            # ``release.wait()``. A dedicated Task lets the
+            # runner raise ``CancelledError`` directly into the
+            # upstream coroutine, which unwinds promptly and
+            # lets the ``finally`` below release the Ollama lock
+            # without waiting for the slow generation to finish.
+            pump = _UpstreamPump(upstream())
+            pump_task = pump.start()
             hb_queue: asyncio.Queue = asyncio.Queue()
 
             async def _heartbeat_loop():
@@ -273,24 +286,80 @@ class AssistantQueue:
             hb_task = asyncio.create_task(_heartbeat_loop())
             first_chunk_seen = False
             try:
-                async for event in stream:
-                    if not first_chunk_seen:
-                        first_chunk_seen = True
-                        # Drain any heartbeat events that arrived
-                        # before the first content chunk; we still
-                        # emit them so the client sees a complete
-                        # timeline.
-                        while not hb_queue.empty():
-                            yield hb_queue.get_nowait()
-                        hb_task.cancel()
-                    yield event
-                    if event.get("type") in {"done", "error"}:
-                        break
+                # Race the next-event wait against a cancellation
+                # watcher. When the watcher wins, cancel ``pump_task``
+                # so the upstream coroutine unwinds NOW and the
+                # ``finally`` releases the lock.
+                async def _await_cancel() -> None:
+                    while not waiter.cancelled:
+                        await asyncio.sleep(self.HEARTBEAT_SECONDS)
+
+                while True:
+                    if waiter.cancelled:
+                        pump_task.cancel()
+                        try:
+                            await pump_task
+                        except (asyncio.CancelledError, Exception):
+                            pass
+                        return
+
+                    cancel_task = asyncio.create_task(_await_cancel())
+                    done, pending = await asyncio.wait(
+                        {pump_task, cancel_task},
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+                    if pump_task in done:
+                        # Cancel the watcher — the pump is gone.
+                        cancel_task.cancel()
+                        try:
+                            await cancel_task
+                        except (asyncio.CancelledError, Exception):
+                            pass
+                        # Drain any remaining events from the
+                        # pump's queue. ``pump.next_event``
+                        # returns ``None`` when the generator is
+                        # exhausted and propagates exceptions
+                        # from the upstream coroutine.
+                        try:
+                            event = await pump.next_event()
+                        except (asyncio.CancelledError, Exception):
+                            # Upstream raised — propagate so the
+                            # caller's ``with pytest.raises(...)``
+                            # / error-handling path fires.
+                            raise
+                        if event is None:
+                            break
+                        if not first_chunk_seen:
+                            first_chunk_seen = True
+                            while not hb_queue.empty():
+                                yield hb_queue.get_nowait()
+                            hb_task.cancel()
+                        yield event
+                        if event.get("type") in {"done", "error"}:
+                            break
+                    else:
+                        # Cancellation won the race. Force-cancel
+                        # the pump task so the slow LLM
+                        # coroutine unwinds NOW.
+                        pump_task.cancel()
+                        try:
+                            await pump_task
+                        except (asyncio.CancelledError, Exception):
+                            pass
+                        return
             finally:
                 if not first_chunk_seen:
                     hb_task.cancel()
                     try:
                         await hb_task
+                    except (asyncio.CancelledError, Exception):
+                        pass
+                # Make sure the pump does not leak if the caller
+                # raised between yields.
+                if not pump_task.done():
+                    pump_task.cancel()
+                    try:
+                        await pump_task
                     except (asyncio.CancelledError, Exception):
                         pass
                 self._active = None
@@ -357,6 +426,73 @@ class AssistantQueue:
             # torn down. Treat that as a disconnect.
             waiter.cancelled = True
             return
+
+
+class _UpstreamPump:
+    """Pump the upstream async generator events into an asyncio.Queue.
+
+    The queue runner needs to await the next upstream event so that
+    a cancellation watcher can short-circuit a slow ``await`` (e.g.
+    the LLM spending seconds thinking before its first yield).
+    Awaiting ``gen.__anext__()`` directly works for happy-path, but
+    a long-blocking ``__anext__()`` cannot be interrupted from the
+    outside — the runner would have to cancel whichever task is
+    awaiting it, which is itself.
+
+    This pump runs the upstream ``async for`` in a dedicated Task
+    that pushes events into an ``asyncio.Queue``. The runner's
+    "wait for next event" path is then ``await queue.get()``, which
+    is trivially cancellable. When the watcher wins the race, we
+    cancel the pump task; ``Task.cancel()`` raises
+    ``CancelledError`` into the upstream's currently-running
+    coroutine, which unwinds promptly and lets the queue
+    ``finally`` release the Ollama lock.
+    """
+
+    _SENTINEL_DONE = object()
+
+    def __init__(self, gen: AsyncIterator[dict]) -> None:
+        self._gen = gen
+        self._queue: asyncio.Queue = asyncio.Queue()
+        self._task: Optional[asyncio.Task] = None
+
+    def start(self) -> "asyncio.Task[None]":
+        self._task = asyncio.create_task(self._run())
+        return self._task
+
+    async def _run(self) -> None:
+        try:
+            async for event in self._gen:
+                await self._queue.put(event)
+        except asyncio.CancelledError:
+            try:
+                await self._gen.aclose()
+            except Exception:
+                pass
+            raise
+        finally:
+            # Always drop a sentinel so the runner unblocks even
+            # if the generator raised before yielding.
+            await self._queue.put(self._SENTINEL_DONE)
+
+    async def next_event(self) -> Optional[dict]:
+        """Return the next upstream event, or ``None`` at end-of-stream.
+
+        A ``None`` return means the pump exited cleanly. The
+        runner MUST treat that as a normal termination. If the
+        upstream raised, ``next_event`` propagates the exception
+        via the task (``task.result()`` inside the runner).
+        """
+        item = await self._queue.get()
+        if item is self._SENTINEL_DONE:
+            # Drain the exception, if any.
+            assert self._task is not None
+            try:
+                await self._task
+            except (asyncio.CancelledError, Exception):
+                raise
+            return None
+        return item
 
 
 __all__ = ["AssistantQueue", "ActiveRequest"]

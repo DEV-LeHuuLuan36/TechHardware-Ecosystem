@@ -49,6 +49,14 @@ import pytest
 import pytest_asyncio
 from motor.motor_asyncio import AsyncIOMotorClient
 
+# T5.4 — ``tests/manual_evidence/`` contains operator scripts that
+# collect real HTTP traffic by hand (curl transcripts, screenshot
+# checklists, etc). They are not pytest tests — they live under
+# ``tests/`` only so they ship next to the test fixtures they
+# reproduce. Without this guard pytest would try to import them
+# and fail on the first ``print("paste curl here")`` line.
+collect_ignore_glob = ["manual_evidence/*"]
+
 # Ensure backend root is on sys.path.
 backend_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if backend_dir not in sys.path:
@@ -276,12 +284,50 @@ async def _reset_rate_limiters() -> AsyncIterator[None]:
     login_fail_limiter._buckets.clear()
     assistant_call_limiter._buckets.clear()
     assistant_local_limiter._buckets.clear()
-    # NOTE: ``AssistantQueue`` does not expose a module-level
-    # singleton (it is instantiated inside the FastAPI app
-    # lifespan), so we do not need to reset it here. Test files
-    # that exercise the queue create their own instance via the
-    # ``real_queue`` fixture.
+    # T5.4: the AssistantQueue singleton is reset by the
+    # ``_reset_assistant_queue`` autouse fixture below — not here,
+    # because rebuilding the queue requires touching the assistant
+    # module's lazy attribute, which is a different concern from
+    # the in-memory limiter buckets.
     yield
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def _reset_assistant_queue() -> AsyncIterator[None]:
+    """Rebuild the AssistantQueue before each test.
+
+    T5.4 — the lazy module-level ``_queue`` in ``api.v1.assistant``
+    creates an ``asyncio.Lock`` bound to whichever event loop
+    happens to run first. With pytest-asyncio's
+    ``asyncio_mode = auto`` and ``asyncio_default_fixture_loop_scope
+    = function``, every test gets a fresh loop. The cached lock
+    from test #1 then raises ``asyncio.Lock [locked] is bound to a
+    different event loop`` on test #2 — and the previous test's
+    queue (if it was cancelled mid-generation) also leaks a held
+    lock, hence the ``[locked]`` modifier on top of the loop
+    mismatch.
+
+    Forcing a fresh ``AssistantQueue`` instance here means each
+    test gets a lock bound to its own loop and starts with empty
+    ``_waiters`` / ``_active`` state. The fixture is autouse so
+    every test that touches the assistant endpoint (or imports
+    ``api.v1.assistant`` which lazily calls
+    ``get_assistant_queue()``) gets a clean slate without having
+    to remember to opt in.
+    """
+    try:
+        from api.v1 import assistant as _assistant_module
+    except Exception:
+        # If the module failed to import (e.g. running this
+        # conftest standalone), nothing to do.
+        yield
+        return
+
+    _assistant_module._queue = None
+    yield
+    # Drop the reference again on teardown so the next test does
+    # not accidentally inherit it.
+    _assistant_module._queue = None
 
 
 @pytest_asyncio.fixture
