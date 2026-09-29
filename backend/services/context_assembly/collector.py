@@ -168,13 +168,30 @@ def _resolve_variant_sku(
     Normalisation:
       - storage tokens are matched case-insensitively against
         ``variant["storage"]``; "256GB" matches "256GB" or "256gb".
-      - color tokens are matched case-insensitively against
-        ``variant["color"]``; "Xám" matches "xám", "Xám", etc.
+      - colour tokens are matched DIACRITIC-INSENSITIVELY against
+        ``variant["color"]``; "bac" matches "Bạc", "xam" matches
+        "Xám". The strip happens once here so callers don't have
+        to.
+
+    Preference rules (T5.11):
+      - When the user names a STORAGE value (e.g. "512GB") and the
+        product has exactly one variant carrying that storage, pick
+        that variant regardless of whether the user's colour token
+        matches the variant's colour. Storage match is the strong
+        signal; colour is only used to disambiguate when storage
+        alone picks more than one variant at different prices.
+      - A colour that does NOT match any known variant is ignored
+        entirely (sales staff often mistype colours on mobile,
+        and a non-existent colour must not invalidate a real
+        storage match).
     """
     if not storage and not colors:
         return None
     storage_norm = [s.strip().upper() for s in storage if s.strip()]
-    color_norm = [c.strip().lower() for c in colors if c.strip()]
+    # Diacritic-insensitive colour tokens: "bac" -> "bac" so it can
+    # match the variant's "Bạc" which we also strip below.
+    color_norm = [_strip_diacritics(c.strip().lower()) for c in colors if c.strip()]
+    color_norm = [c for c in color_norm if c]
     if not storage_norm and not color_norm:
         return None
 
@@ -184,10 +201,33 @@ def _resolve_variant_sku(
             continue
         v_storage = str(v.get("storage") or "").strip().upper()
         v_color = str(v.get("color") or "").strip().lower()
+        v_color_norm = _strip_diacritics(v_color)
         storage_ok = not storage_norm or v_storage in storage_norm
-        color_ok = not color_norm or v_color in color_norm
+        # Colour: if the user gave a colour token, only match when
+        # the variant's colour normalises to that token. A colour
+        # mismatch does NOT block storage match (see preference
+        # rules above) — it only narrows among storage matches.
+        color_ok = (
+            not color_norm
+            or v_color_norm in color_norm
+        )
         if storage_ok and color_ok:
             candidates.append(v)
+
+    # T5.11 — storage-first preference. If exactly one variant
+    # matches the user's storage token, take it regardless of colour
+    # alignment. This makes "30 chiec iphone 18 pro 512GB bac" pin
+    # to the 512GB variant even if the colour token is unknown.
+    storage_only: List[Dict[str, Any]] = []
+    for v in product.get("variants") or []:
+        if not isinstance(v, dict):
+            continue
+        v_storage = str(v.get("storage") or "").strip().upper()
+        if v_storage in storage_norm:
+            storage_only.append(v)
+    if len(storage_only) == 1 and storage_norm:
+        sku = storage_only[0].get("variant_sku")
+        return str(sku) if sku else None
 
     if not candidates:
         return None
@@ -210,6 +250,17 @@ def _resolve_variant_sku(
         sku = candidates[0].get("variant_sku")
         return str(sku) if sku else None
     return None
+
+
+def _strip_diacritics(s: str) -> str:
+    """T5.11 — drop Vietnamese diacritics for fuzzy colour matching.
+
+    ``Bạc`` -> ``bac``, ``Xám`` -> ``xam``. Uses ``unicodedata`` only
+    (no third-party dep) so it stays light and stable.
+    """
+    import unicodedata
+    nfkd = unicodedata.normalize("NFKD", s)
+    return "".join(ch for ch in nfkd if not unicodedata.combining(ch))
 
 
 def _render_product_record(product: Dict[str, Any]) -> ProductRecord:
