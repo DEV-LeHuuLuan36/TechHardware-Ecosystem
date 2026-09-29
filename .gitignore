@@ -56,6 +56,14 @@ mongo-data/
 dump/
 *.bson
 
+# ---------- Temp / draft files ----------
+_tmp*
+_t5*
+_probe*
+_check*
+# Also catch agent-tool output spills
+agent-tools/
+
 # ---------- Dev-tool captures (results/) ----------
 # Stdout/stderr companions from PowerShell ``Start-Process -Redirect*``
 # flags and uvicorn ``*.log.err`` files. These are transient debug
@@ -64,6 +72,7 @@ dump/
 results/*_stdout.txt
 results/*_stderr.txt
 results/*.err
+results/*.log
 
 # ---------- Dữ liệu chạy máy ----------
 uploads/
