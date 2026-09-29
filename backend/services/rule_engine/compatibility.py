@@ -81,7 +81,8 @@ def _parse_watt(value: Optional[str]) -> Optional[int]:
 def check_discontinued(
     product: Optional[Dict[str, Any]],
 ) -> Optional[CompatibilityIssue]:
-    """BR-05 — unchanged from T2.1."""
+    """Emit a blocker fact for Discontinued products so the Rule Engine
+    suppresses pricing facts and the post-validator cannot quote them."""
     if not product:
         return None
     status = product.get("status")
@@ -92,8 +93,8 @@ def check_discontinued(
             component_a=name,
             component_b="—",
             message=(
-                f"BR-05: sản phẩm {name} đã ngừng kinh doanh, "
-                f"không đề xuất cho đơn mới."
+                f"Sản phẩm {name} đã ngừng kinh doanh, "
+                "không đề xuất cho đơn mới."
             ),
         )
     return None

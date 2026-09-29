@@ -1,9 +1,16 @@
 import React, { useEffect, useState } from 'react';
-import { Wrench, Layers, Zap, Cpu, CheckCircle2, ShieldAlert } from 'lucide-react';
+import { Wrench, Zap, Watch, Cable } from 'lucide-react';
 import { specificationsAPI } from '../services/api';
 
+interface SpecStandards {
+  charger_wattage?: Array<{ wattage: number; label: string; description: string }>;
+  watch_band_sizes?: Array<{ size_mm: number; label: string; compatible_watch_cases: string[] }>;
+  cable_types?: Array<{ connector: string; description: string }>;
+  warranty_types?: Array<{ type: string; label: string; description: string }>;
+}
+
 export const Compatibility: React.FC = () => {
-  const [standards, setStandards] = useState<any>(null);
+  const [standards, setStandards] = useState<SpecStandards | null>(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -12,7 +19,7 @@ export const Compatibility: React.FC = () => {
         const res = await specificationsAPI.getStandards();
         setStandards(res.data);
       } catch (err) {
-        console.error('Failed to load specs standards', err);
+        console.error('Failed to load compatibility standards', err);
       } finally {
         setLoading(false);
       }
@@ -23,93 +30,94 @@ export const Compatibility: React.FC = () => {
   return (
     <div className="space-y-8">
       <div>
-        <h1 className="text-2xl font-extrabold text-white tracking-tight">Technical Specifications & Compatibility Engine</h1>
+        <h1 className="text-2xl font-extrabold text-white tracking-tight">
+          Thông số & Tương thích Phụ kiện
+        </h1>
         <p className="text-xs text-slate-400 mt-1">
-          Industry architecture standards, socket definitions, and automated verification rules
+          Tham chiếu nhanh cho nhân viên bán hàng — quy tắc tương thích runtime
+          nằm trong Rule Engine
         </p>
       </div>
 
-      {/* Rules Summary Banner */}
-      <div className="p-5 rounded-2xl bg-gradient-to-r from-blue-950/40 via-slate-900 to-cyan-950/40 border border-blue-500/30 space-y-3">
-        <div className="flex items-center gap-2">
-          <Wrench className="w-5 h-5 text-cyan-400" />
-          <h2 className="text-sm font-bold text-white">Active Compatibility Matrix Rules</h2>
-        </div>
-        <p className="text-xs text-slate-300 leading-relaxed max-w-3xl">
-          The PC Builder and AI Hardware Advisor evaluate multi-component orders using these hard constraints:
-          CPU Socket matching, Motherboard memory generation (DDR5 / DDR4), Total estimated TDP calculations, and 135% PSU headroom rule.
-        </p>
-      </div>
-
-      {/* Standards Cards */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-        {/* Socket Standards */}
-        <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 space-y-4 shadow-xl">
-          <div className="flex items-center gap-2 text-blue-400 pb-2 border-b border-slate-800">
-            <Cpu className="w-5 h-5" />
-            <h3 className="font-bold text-white text-sm">Processor Socket Standards</h3>
-          </div>
-
-          <div className="space-y-2.5 text-xs">
-            <div className="p-3 bg-slate-950 rounded-xl border border-slate-800/80 flex items-center justify-between">
-              <div>
-                <span className="font-bold text-white">AMD AM5 (LGA 1718)</span>
-                <p className="text-[11px] text-slate-400">Ryzen 7000 / 8000 / 9000 Series (DDR5 Only, PCIe 5.0)</p>
-              </div>
-              <span className="bg-emerald-500/10 text-emerald-400 text-[10px] font-bold px-2 py-0.5 rounded">
-                CURRENT GEN
-              </span>
-            </div>
-
-            <div className="p-3 bg-slate-950 rounded-xl border border-slate-800/80 flex items-center justify-between">
-              <div>
-                <span className="font-bold text-white">Intel LGA 1700</span>
-                <p className="text-[11px] text-slate-400">12th, 13th, and 14th Gen Core i5/i7/i9 (DDR4 & DDR5)</p>
-              </div>
-              <span className="bg-blue-500/10 text-blue-400 text-[10px] font-bold px-2 py-0.5 rounded">
-                COMPATIBLE
-              </span>
-            </div>
-
-            <div className="p-3 bg-slate-950 rounded-xl border border-slate-800/80 flex items-center justify-between">
-              <div>
-                <span className="font-bold text-white">AMD AM4 (PGA 1331)</span>
-                <p className="text-[11px] text-slate-400">Ryzen 1000 - 5000 Series (DDR4 Only)</p>
-              </div>
-              <span className="bg-slate-800 text-slate-400 text-[10px] font-bold px-2 py-0.5 rounded">
-                LEGACY
-              </span>
-            </div>
-          </div>
-        </div>
-
-        {/* Memory & Power Rules */}
+      {/* Charger Wattage */}
+      {standards?.charger_wattage && (
         <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 space-y-4 shadow-xl">
           <div className="flex items-center gap-2 text-cyan-400 pb-2 border-b border-slate-800">
             <Zap className="w-5 h-5" />
-            <h3 className="font-bold text-white text-sm">Power & Thermal Formulas</h3>
+            <h3 className="font-bold text-white text-sm">Công suất sạc (Watt)</h3>
           </div>
-
-          <div className="space-y-3 text-xs">
-            <div className="p-3 bg-slate-950 rounded-xl border border-slate-800/80 space-y-1">
-              <div className="font-semibold text-slate-200">System TDP Calculation:</div>
-              <div className="font-mono text-cyan-400 text-[11px] bg-slate-900 p-2 rounded">
-                Total_TDP = CPU_TDP + GPU_TDP + System_Buffer (100W)
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+            {standards.charger_wattage.map((item) => (
+              <div key={item.wattage} className="p-3 bg-slate-950 rounded-xl border border-slate-800/80">
+                <div className="flex items-center gap-2 mb-1">
+                  <span className="font-bold text-cyan-400">{item.label}</span>
+                </div>
+                <p className="text-[11px] text-slate-400">{item.description}</p>
               </div>
-            </div>
-
-            <div className="p-3 bg-slate-950 rounded-xl border border-slate-800/80 space-y-1">
-              <div className="font-semibold text-slate-200">Recommended PSU Headroom:</div>
-              <div className="font-mono text-purple-400 text-[11px] bg-slate-900 p-2 rounded">
-                Recommended_PSU = Total_TDP * 1.35 (rounded to nearest 50W)
-              </div>
-              <p className="text-[11px] text-slate-400 pt-1">
-                Guarantees ATX 3.0 transient power excursion safety and 80 Plus Gold operational efficiency.
-              </p>
-            </div>
+            ))}
           </div>
         </div>
-      </div>
+      )}
+
+      {/* Watch Band Sizes */}
+      {standards?.watch_band_sizes && (
+        <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 space-y-4 shadow-xl">
+          <div className="flex items-center gap-2 text-purple-400 pb-2 border-b border-slate-800">
+            <Watch className="w-5 h-5" />
+            <h3 className="font-bold text-white text-sm">Kích thước dây đồng hồ</h3>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {standards.watch_band_sizes.map((item) => (
+              <div key={item.size_mm} className="p-3 bg-slate-950 rounded-xl border border-slate-800/80">
+                <div className="font-bold text-purple-400 text-sm mb-1">{item.label}</div>
+                <p className="text-[11px] text-slate-400">
+                  Tương thích: {item.compatible_watch_cases.join(', ')}
+                </p>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Cable Types */}
+      {standards?.cable_types && (
+        <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 space-y-4 shadow-xl">
+          <div className="flex items-center gap-2 text-emerald-400 pb-2 border-b border-slate-800">
+            <Cable className="w-5 h-5" />
+            <h3 className="font-bold text-white text-sm">Loại cáp / đầu kết nối</h3>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
+            {standards.cable_types.map((item) => (
+              <div key={item.connector} className="p-3 bg-slate-950 rounded-xl border border-slate-800/80">
+                <div className="font-bold text-emerald-400 text-sm mb-1">{item.connector}</div>
+                <p className="text-[11px] text-slate-400">{item.description}</p>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Warranty Types */}
+      {standards?.warranty_types && (
+        <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 space-y-4 shadow-xl">
+          <div className="flex items-center gap-2 text-amber-400 pb-2 border-b border-slate-800">
+            <Wrench className="w-5 h-5" />
+            <h3 className="font-bold text-white text-sm">Loại bảo hành</h3>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {standards.warranty_types.map((item) => (
+              <div key={item.type} className="p-3 bg-slate-950 rounded-xl border border-slate-800/80">
+                <div className="font-bold text-amber-400 text-sm mb-1">{item.label}</div>
+                <p className="text-[11px] text-slate-400">{item.description}</p>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {loading && (
+        <p className="text-slate-500 text-sm">Đang tải dữ liệu...</p>
+      )}
     </div>
   );
 };

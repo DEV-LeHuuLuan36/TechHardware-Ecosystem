@@ -300,11 +300,21 @@ class DocumentLifecycleService:
             raise HTTPException(404, "Document version not found")
         _validate_status(version["status"], allowed=("PendingApproval",))
 
-        # BR-02: approver must differ from creator.
+        # Self-approval is forbidden: the person who wrote the version
+        # cannot be the one to approve it. We surface this as a 409.
         if version["created_by"] == actor.get("username"):
             raise HTTPException(
                 409,
-                "BR-02: approver must differ from version creator",
+                {
+                    "error": {
+                        "code": "SELF_APPROVAL_FORBIDDEN",
+                        "message": (
+                            "Bạn không thể tự duyệt phiên bản do chính mình tạo. "
+                            "Vui lòng nhờ người khác duyệt."
+                        ),
+                        "detail": None,
+                    }
+                },
             )
 
         if decision == "approve":

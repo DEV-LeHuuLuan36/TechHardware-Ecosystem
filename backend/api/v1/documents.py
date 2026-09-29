@@ -300,15 +300,24 @@ async def delete_document(
     """
     doc = await document_repo.get_by_id(doc_id)
     if not doc:
-        raise HTTPException(404, "Document not found")
+        raise HTTPException(404, "Không tìm thấy tài liệu")
 
     versions = await document_version_repo.list_for_document(doc_id)
     approved = [v for v in versions if v["status"] == "Approved"]
     if approved:
         raise HTTPException(
             409,
-            f"BR-09: cannot delete document with {len(approved)} approved "
-            f"version(s); expire them first (highest version_no={approved[0]['version_no']})",
+            {
+                "error": {
+                    "code": "DOC_HAS_APPROVED_VERSION",
+                    "message": (
+                        f"Không thể xoá tài liệu đang có {len(approved)} phiên bản "
+                        f"đã được duyệt. Vui lòng hết hạn các phiên bản trước "
+                        f"(phiên bản mới nhất: {approved[0]['version_no']})."
+                    ),
+                    "detail": {"approved_version_count": len(approved)},
+                }
+            },
         )
 
     # RBAC: SYSTEM_ADMIN, or creator of any non-Approved version.

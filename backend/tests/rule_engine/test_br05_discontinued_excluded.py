@@ -79,7 +79,7 @@ async def test_real_discontinued_product_is_blocked(db):
     issue = check_discontinued(sample)
     assert issue is not None
     assert issue.level == BLOCKER
-    assert "BR-05" in issue.message
+    assert "ngừng kinh doanh" in issue.message
 
 
 async def test_real_active_product_passes_check(db):
@@ -106,15 +106,14 @@ async def test_facts_block_discontinued_no_price_line(db):
         qty=1,
         snapshot_version=1,
     )
-    assert "BR-05" in text
+    assert "ngừng kinh doanh" in text
     # The Discontinued product must NOT trigger pricing facts.
     assert "Bậc chiết khấu" not in text
     assert "Thành tiền" not in text
 
 
 async def test_compute_pricing_returns_discontinued_for_real_db_row(db):
-    """End-to-end: call compute_pricing on a real Discontinued product and
-    assert BR-05 markers in the returned PricingResult."""
+    """End-to-end: call compute_pricing on a real Discontinued product."""
     from services.rule_engine.pricing import compute_pricing
     sample = await db["products"].find_one({"status": "Discontinued"})
     if sample is None:

@@ -89,10 +89,9 @@ async def test_403_forbidden_envelope():
         )
     assert res.status_code == 403, res.text
     err = _envelope(res)
-    assert err["code"] == "HTTP_403"
-    # The RBAC helper bakes BR-01 into the message — verify it survived
-    # the rewrite (this is the rule "không nới lỏng test").
-    assert "BR-01" in err["message"]
+    assert err["code"] == "INSUFFICIENT_ROLE"
+    # The friendly Vietnamese message must be present and contain no BR code.
+    assert err["message"] == "Bạn không có quyền thực hiện thao tác này."
 
 
 @pytest.mark.asyncio

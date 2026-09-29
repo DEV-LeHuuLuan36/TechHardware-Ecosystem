@@ -455,9 +455,9 @@ def _normalize_answer_numeric_consistency(
                     original_value=s_text[m.start():m.end() + len(unit)].strip(),
                     replaced_with=repl_full,
                     reason=(
-                        "answer quoted a VND value not present in the "
-                        "F-block; rewrote to the closest Rule-Engine number "
-                        "(BR-07)" + reason_extra
+                        "Số tiền trong câu trả lời không khớp dữ liệu hệ thống; "
+                        "đã thay bằng con số đúng từ kho tri thức."
+                        + reason_extra
                     ),
                     snippet=s_text,
                 ),
@@ -489,9 +489,9 @@ def _normalize_answer_numeric_consistency(
                     original_value=s_text[m.start():m.end()].strip(),
                     replaced_with=replacement,
                     reason=(
-                        "answer quoted a % value not present in the F-block; "
-                        "rewrote to the closest Rule-Engine percentage "
-                        "(BR-07)" + reason_extra
+                        "Tỷ lệ phần trăm trong câu trả lời không khớp dữ liệu "
+                        "hệ thống; đã thay bằng con số đúng từ kho tri thức."
+                        + reason_extra
                     ),
                     snippet=s_text,
                 ),
@@ -1370,7 +1370,7 @@ def _detect_hallucinated_specs(
             replaced_with=replacement if scrub else None,
             reason=(
                 f"thông số «{tok['raw']}» không có trong thông số kỹ thuật "
-                f"của sản phẩm đích (BR-09)"
+                "của sản phẩm đích nên đã được lược bỏ."
             ),
             snippet=None,
         ))

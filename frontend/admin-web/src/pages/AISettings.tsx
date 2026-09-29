@@ -27,7 +27,7 @@ export const AISettings: React.FC = () => {
   // Diagnostic test state
   const [selectedMode, setSelectedMode] = useState<CopilotMode>('qa');
   const [testMessage, setTestMessage] = useState(
-    'Nguồn Corsair 550W cũ có chạy an toàn với ASUS TUF RTX 4080 Super không?'
+    'Hỏi về iPhone 18 Pro 512GB: pin bao lâu, sạc 20W có đủ nhanh không?'
   );
   const [testResult, setTestResult] = useState<{
     reply: string;
@@ -92,19 +92,19 @@ export const AISettings: React.FC = () => {
     setSelectedMode(mode);
     if (mode === 'qa') {
       setTestMessage(
-        'Nguồn Corsair 550W cũ có chạy an toàn với ASUS TUF RTX 4080 Super không?'
+        'Hỏi về iPhone 18 Pro 512GB: pin bao lâu, sạc 20W có đủ nhanh không?'
       );
     } else if (mode === 'customer_reply') {
       setTestMessage(
-        'Khách hỏi: "Tư vấn cấu hình PC gaming 4K Ryzen 7 7800X3D và RTX 4080 Super, có được giảm giá gì không?"'
+        'Khách hỏi: "Báo giá sỉ 30 chiếc iPhone 18 Pro 256GB, có kèm ốp chính hãng không?"'
       );
     } else if (mode === 'sales_script') {
       setTestMessage(
-        'Khách muốn giữ lại nguồn 550W cũ để tiết kiệm khi mua card RTX 4080 Super. Hãy lập kịch bản xử lý từ chối và chốt nguồn RM850x.'
+        'Khách muốn mua iPhone 18 Pro kèm ốp và sạc, hãy lập kịch bản tư vấn và chốt deal.'
       );
     } else if (mode === 'marketing_content') {
       setTestMessage(
-        'Viết bài đăng Facebook giới thiệu combo CPU AMD Ryzen 7 7800X3D & VGA ASUS TUF RTX 4080 Super kèm mã giảm giá TECH10.'
+        'Viết bài đăng Facebook giới thiệu iPhone 18 Pro 256GB kèm phụ kiện Apple chính hãng.'
       );
     }
   };

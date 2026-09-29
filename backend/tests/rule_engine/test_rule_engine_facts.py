@@ -151,10 +151,10 @@ class TestRenderFactsSections:
             snapshot_version=1,
             pricing_lookup=_stub_pricing_lookup(pricing_result),
         )
-        assert "BR-05" in text
-        # BR-05 suppresses price line
+        assert "ngừng kinh doanh" in text
+        # Discontinued suppresses price line
         assert "Bậc chiết khấu" not in text
-        # BR-05 suppresses stock line
+        # Discontinued suppresses stock line
         assert "TỒN KHO" not in text
 
 
@@ -167,7 +167,7 @@ class TestCompatibilityFacts:
             build_items=[BuildItem(category="phone", product_id="P1")],
             products=[product],
         )
-        assert any("BR-05" in f.text for f in facts)
+        assert any("ngừng kinh doanh" in f.text for f in facts)
 
     def test_active_emits_no_blocker(self):
         product = {"id": "P1", "name": "Phone", "status": "Active"}
@@ -175,7 +175,7 @@ class TestCompatibilityFacts:
             build_items=[BuildItem(category="phone", product_id="P1")],
             products=[product],
         )
-        assert not any("BR-05" in f.text for f in facts)
+        assert not any("ngừng kinh doanh" in f.text for f in facts)
 
     def test_accessory_fits_emits_facts(self):
         accessory = {

@@ -144,8 +144,9 @@ def _NO_DATA_build(query: str) -> ContextBuild:
     """Build the BR-08 stub when no entities can be extracted."""
     body = (
         "Không trích xuất được thực thể nào từ câu hỏi.\n"
-        "Hệ thống sẽ không gọi LLM (BR-08). Vui lòng diễn đạt rõ hơn "
-        "tên sản phẩm, mã SKU, hoặc ý định (tương thích / giá / bảo hành / tồn kho)."
+        "Hệ thống không gọi trợ lý trong trường hợp này. "
+        "Vui lòng diễn đạt rõ hơn tên sản phẩm, mã SKU, "
+        "hoặc ý định (tương thích / giá / bảo hành / tồn kho)."
     )
     seg = SegmentMeta(
         source_type="fact",

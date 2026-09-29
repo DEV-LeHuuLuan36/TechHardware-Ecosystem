@@ -234,7 +234,7 @@ class AIService:
             return self._cached_context
 
         context_parts = []
-        context_parts.append("=== [KNOWLEDGE CONTEXT: HỆ THỐNG QUẢN LÝ TRI THỨC PHẦN CỨNG & BÁN HÀNG SME] ===")
+        context_parts.append("=== [KNOWLEDGE CONTEXT: HỆ THỐNG TRI THỨC SẢN PHẨM CÔNG NGHỆ] ===")
 
         # 1. Read files from knowledge/ directory
         knowledge_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "knowledge"))
@@ -256,11 +256,11 @@ class AIService:
                 context_parts.append("\n--- DANH MỤC SẢN PHẨM KHẢ DỤNG TRONG HỆ THỐNG ---")
                 for p in products:
                     compat = p.get("compatibility_tags", {})
+                    wattage = compat.get("wattage", "N/A") if isinstance(compat.get("wattage"), (int, float)) else compat.get("wattage", "N/A")
                     context_parts.append(
-                        f"- Sản phẩm: {p.get('name')} | Hãng: {p.get('brand')} | Giá: ${p.get('price')} | "
-                        f"Giá gốc: ${p.get('original_price', p.get('price'))} | Kho: {p.get('stock')} | "
-                        f"Bảo hành: {p.get('warranty_months')} tháng | Socket: {compat.get('socket', 'N/A')} | "
-                        f"RAM: {compat.get('memory', 'N/A')} | TDP: {compat.get('tdp_watts', compat.get('wattage', 'N/A'))}W"
+                        f"- Sản phẩm: {p.get('name')} | Hãng: {p.get('brand')} | "
+                        f"Kho: {p.get('stock')} | Bảo hành: {p.get('warranty_months', 'N/A')} tháng"
+                        + (f" | Công suất sạc: {wattage}W" if wattage != "N/A" else "")
                     )
 
             # 3. Add active discount policies from MongoDB
@@ -308,17 +308,13 @@ class AIService:
 
         # Strict anti-hallucination system prompt
         system_instruction = (
-            "BẠN LÀ: 'SME Sales & Product Knowledge Copilot' - Trợ lý AI chuyên gia tư vấn kỹ thuật phần cứng, "
-            "hỗ trợ báo giá và tự động hóa bán hàng cho doanh nghiệp máy tính TechHardware.\n\n"
+            "BẠN LÀ: Trợ lý tư vấn sản phẩm công nghệ nguyên bộ cho cửa hàng TechHardware.\n\n"
             "NGUYÊN TẮC BẮT BUỘC (CRITICAL ANTI-HALLUCINATION RULES):\n"
             "1. BẠN CHỈ ĐƯỢC PHÉP TRẢ LỜI DỰA TRÊN DỮ LIỆU ĐƯỢC CUNG CẤP TRONG [KNOWLEDGE CONTEXT] DƯỚI ĐÂY.\n"
             "2. TUYỆT ĐỐI KHÔNG TỰ BỊA ĐẶT THÔNG SỐ KỸ THUẬT, TÊN SẢN PHẨM, GIÁ TIỀN, MÃ KHUYẾN MÃI HOẶC TÍNH TƯƠNG THÍCH KHÔNG CÓ TRONG NGUỒN.\n"
             "3. NẾU THÔNG TIN ĐƯỢC HỎI KHÔNG TỒN TẠI TRONG [KNOWLEDGE CONTEXT] (ví dụ: sản phẩm không có trong danh mục, thông số chưa ghi nhận), "
-            "BẠN BẮT BUỘC PHẢI TRẢ LỜI CHÍNH XÁC: 'Hiện tại trong cơ sở dữ liệu tri thức của hệ thống TechHardware chưa có thông tin về [mục được hỏi]. "
-            "Xin vui lòng kiểm tra lại với bộ phận kỹ thuật hoặc cập nhật tài liệu sản phẩm.'\n"
-            "4. MỌI TÍNH TOÁN CÔNG SUẤT NGUỒN (PSU) PHẢI TUÂN THEO CÔNG THỨC: Total_TDP = TDP_CPU + TDP_GPU + 100W buffer; Khuyến nghị PSU = Total_TDP * 1.35.\n"
-            "5. CHỈ ÁP DỤNG CÁC MÃ KHUYẾN MÃI ĐÃ QUY ĐỊNH: TECH10 (10% từ $300), BUILD5 (5% cho 5 linh kiện), SMEVIP (12% từ $3000 hoặc 3 bộ).\n"
-            "6. QUY TẮC TƯƠNG THÍCH BẮT BUỘC: NỀN TẢNG SOCKET AMD AM5 (BAO GỒM RYZEN 7 7800X3D, RYZEN 5 7600) BẮT BUỘC 100% SỬ DỤNG RAM DDR5, HOÀN TOÀN KHÔNG TƯƠNG THÍCH VỚI RAM DDR4. TUYỆT ĐỐI KHÔNG ĐƯỢC NÓI LÀ CÓ THỂ CHẠY DDR4.\n\n"
+            "BẠN BẮT BUỘC PHẢI TRẢ LỜI: 'Hiện tại hệ thống chưa có thông tin về [mục được hỏi]. "
+            "Vui lòng kiểm tra lại với bộ phận kỹ thuật hoặc cập nhật tài liệu sản phẩm.'\n\n"
         )
 
         # Mode specific modifiers
@@ -336,12 +332,12 @@ class AIService:
         elif mode == "marketing_content":
             system_instruction += (
                 "CHẾ ĐỘ HOẠT ĐỘNG: TẠO NỘI DUNG MARKETING & QUẢNG CÁO (MARKETING CONTENT GENERATOR).\n"
-                "- Tạo tiêu đề thu hút có emoji, nêu bật các tính năng phần cứng độc quyền, gói ưu đãi mã giảm giá và kêu gọi hành động (Call To Action).\n\n"
+                "- Tạo tiêu đề thu hút có emoji, nêu bật tính năng sản phẩm nổi bật, gói ưu đãi và kêu gọi hành động.\n\n"
             )
         else:
             system_instruction += (
-                "CHẾ ĐỘ HOẠT ĐỘNG: TƯ VẤN KỸ THUẬT & ĐỐI SOÁT TƯƠNG THÍCH (TECHNICAL Q&A).\n"
-                "- Trả lời chính xác, rõ ràng thông số, giải thích cặn kẽ tính tương thích socket và nguồn điện.\n\n"
+                "CHẾ ĐỘ HOẠT ĐỘNG: TƯ VẤN SẢN PHẨM VÀ ĐỐI SOÁT TƯƠNG THÍCH (TECHNICAL Q&A).\n"
+                "- Trả lời chính xác, rõ ràng thông số kỹ thuật và tương thích phụ kiện.\n\n"
             )
 
         # Prepare message history for Ollama
@@ -408,16 +404,9 @@ class AIService:
             )
 
         # T5.11 — recommended_products used to be filled by a hard-coded
-        # PC-component keyword switch (7600 / 7800X3D / 14900K / 4080 /
-        # OLED / Zephyrus). That logic is from the legacy PC-build domain
-        # and is silently wrong for the current phone/tablet/watch/
-        # accessory catalog — there is no iPhone 18 Pro in a 7800X3D
-        # regex. Replace it with an empty list until the Rule Engine
-        # exposes an "accessories compatible with the asked product"
-        # surface (out of scope for this commit). The QuickPreview card
-        # on the FE will simply not appear; it does not block the
-        # answer, which still cites the right product via the
-        # Rule-Engine F-block.
+        # keyword switch that is silently wrong for the current catalog.
+        # Replaced with an empty list until the Rule Engine exposes a
+        # compatible-accessories surface (out of scope for this commit).
         recommended_products: List[ProductResponse] = []
 
         return AIChatResponse(

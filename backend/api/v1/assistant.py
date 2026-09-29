@@ -102,7 +102,7 @@ _RULE_ENGINE_FALLBACK_BODY = (
 #: so the FE has a single UX for "we cannot rewind history".
 _POLICY_SNAPSHOT_MISSING_EXCERPT = (
     "Ảnh chụp chính sách chưa được lưu cho câu trả lời này "
-    "(bản ghi được tạo trước bản sửa BR-10)."
+    "(bản ghi được tạo trước khi tính năng này được bật)."
 )
 
 
@@ -549,10 +549,7 @@ async def _enrich_citations(
                 if snapshot_missing:
                     enriched.excerpt = _POLICY_SNAPSHOT_MISSING_EXCERPT
                 else:
-                    enriched.excerpt = (
-                        "Ảnh chụp chính sách chưa được lưu cho câu trả lời này "
-                        "(bản ghi được tạo trước bản sửa BR-10)."
-                    )
+                    enriched.excerpt = _POLICY_SNAPSHOT_MISSING_EXCERPT
 
         enriched.title = title
         if c.source_type == "policy":

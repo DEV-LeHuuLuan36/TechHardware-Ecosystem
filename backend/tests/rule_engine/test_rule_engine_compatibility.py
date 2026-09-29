@@ -54,7 +54,7 @@ class TestDiscontinued:
         issue = check_discontinued({"status": "Discontinued", "name": "X"})
         assert issue is not None
         assert issue.level == BLOCKER
-        assert "BR-05" in issue.message
+        assert "ngừng kinh doanh" in issue.message
 
     def test_none_passes(self):
         assert check_discontinued(None) is None

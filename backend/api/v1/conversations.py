@@ -127,8 +127,19 @@ async def get_message_trace_endpoint(
     if not (current_user.get("role") in (Role.SALES_MANAGER.value, Role.SYSTEM_ADMIN.value)):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail=f"BR-01: role required: ['{Role.SALES_MANAGER.value}', "
-                   f"'{Role.SYSTEM_ADMIN.value}']; current role: {current_user.get('role')!r}",
+            detail={
+                "error": {
+                    "code": "INSUFFICIENT_ROLE",
+                    "message": "Bạn không có quyền xem lịch sử này.",
+                    "detail": {
+                        "required_roles": [
+                            Role.SALES_MANAGER.value,
+                            Role.SYSTEM_ADMIN.value,
+                        ],
+                        "current_role": current_user.get("role"),
+                    },
+                }
+            },
         )
 
     trace = await get_message_trace(
@@ -138,7 +149,7 @@ async def get_message_trace_endpoint(
     if trace is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail="message_not_found",
+            detail="Không tìm thấy câu trả lời này.",
         )
 
     # Serialize policy_snapshots → TracePolicySnapshot

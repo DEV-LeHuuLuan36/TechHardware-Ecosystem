@@ -221,7 +221,7 @@ def test_split_and_count_handles_a_prompt_with_no_system_half():
     ``split_system_and_prompt`` degrades to ``("", prompt)``; the token
     accounting must not blow up on the empty half.
     """
-    stub = "Khong trich xuat duoc thuc the nao. He thong se khong goi LLM (BR-08)."
+    stub = "Khong trich xuat duoc thuc the nao. He thong se khong goi AI trong truong hop nay."
     system, user, n_sys, n_user, total = split_and_count(stub)
     assert system == ""
     assert user == stub

@@ -93,8 +93,16 @@ def check_role(user: Dict[str, Any], allowed: Sequence[Role]) -> Dict[str, Any]:
     if user_role not in allowed_values:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail=f"BR-01: role required: {sorted(allowed_values)}; "
-                   f"current role: {user_role!r}",
+            detail={
+                "error": {
+                    "code": "INSUFFICIENT_ROLE",
+                    "message": "Bạn không có quyền thực hiện thao tác này.",
+                    "detail": {
+                        "required_roles": sorted(allowed_values),
+                        "current_role": user_role,
+                    },
+                }
+            },
         )
     return user
 

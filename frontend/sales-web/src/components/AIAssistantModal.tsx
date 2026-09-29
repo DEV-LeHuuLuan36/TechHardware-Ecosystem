@@ -63,10 +63,10 @@ const MODE_CONFIGS: Record<
     welcomeMessage:
       'Chế độ **Soạn câu trả lời gửi khách hàng** (Customer Reply Generator).\n\nHãy dán câu hỏi hoặc nhu cầu của khách vào khung bên dưới, AI sẽ tự động tạo thư/tin nhắn tư vấn lịch sự, chuẩn kỹ thuật, báo giá ưu đãi và cam kết bảo hành 1 đổi 1 để bạn gửi ngay cho khách hàng!',
     quickPrompts: [
-      'Khách hỏi: "Tư vấn cấu hình PC chơi game 4K dùng Ryzen 7 7800X3D và RTX 4080 Super"',
-      'Khách hỏi: "Tôi có nguồn 550W cũ, có gắn được card RTX 4080 Super không?"',
-      'Khách hỏi: "Công ty tôi cần mua 3 bộ máy tính đồ họa, có chiết khấu gì không?"',
-      'Khách hỏi: "Bảo hành màn hình ASUS ROG OLED thế nào nếu có điểm chết?"',
+      'Khách hỏi: "Báo giá sỉ 30 chiếc iPhone 18 Pro 256GB, có kèm ốp chính hãng không?"',
+      'Khách hỏi: "Củ sạc 20W có sạc nhanh được cho iPhone 18 Pro không?"',
+      'Khách hỏi: "Công ty tôi cần mua 3 bộ MacBook cho phòng kế toán, có chiết khấu gì không?"',
+      'Khách hỏi: "Bảo hành màn hình Apple Studio Display thế nào nếu có điểm chết?"',
     ],
   },
   sales_script: {
@@ -75,12 +75,12 @@ const MODE_CONFIGS: Record<
     description: 'Khai thác nhu cầu, kỹ thuật xử lý từ chối (Objection Handling) và chiến thuật chốt deal',
     placeholder: 'Nhập tình huống bán hàng hoặc băn khoăn của khách hàng...',
     welcomeMessage:
-      'Chế độ **Kịch bản Bán hàng & Xử lý từ chối** (Sales Script Generator).\n\nCung cấp các bước: Khai thác nhu cầu, Đề xuất cấu hình chuẩn, Kỹ thuật xử lý từ chối thuyết phục (VD: giải thích vì sao không nên dùng nguồn yếu) và Kỹ thuật chốt sale kèm mã giảm giá.',
+      'Chế độ **Kịch bản Bán hàng & Xử lý từ chối** (Sales Script Generator).\n\nCung cấp các bước: Khai thác nhu cầu, Đề xuất cấu hình phù hợp, Kỹ thuật xử lý từ chối thuyết phục (ví dụ: vì sao nên mua phụ kiện chính hãng) và Kỹ thuật chốt sale kèm mã giảm giá.',
     quickPrompts: [
-      'Khách muốn giữ lại nguồn 550W cũ cho card RTX 4080 Super để tiết kiệm',
-      'Khách phân vân giữa AMD Ryzen 7 7800X3D (chuyên game) và Intel i9-14900K',
-      'Khách chê giá linh kiện cao so với ngân sách dự kiến',
-      'Kịch bản chốt sale trọn bộ cấu hình 5 linh kiện nhận ưu đãi BUILD5',
+      'Khách muốn giữ lại sạc cũ để tiết kiệm khi mua iPhone 18 Pro',
+      'Khách phân vân giữa iPhone 18 Pro và Galaxy S26 Ultra',
+      'Khách chê giá phụ kiện chính hãng cao so với ngân sách dự kiến',
+      'Kịch bản chốt sale trọn bộ 5 phụ kiện Apple nhận ưu đãi COMBO5',
     ],
   },
   marketing_content: {
@@ -89,12 +89,12 @@ const MODE_CONFIGS: Record<
     description: 'Tạo bài đăng Fanpage, Website hấp dẫn, làm nổi bật thông số độc quyền và ưu đãi',
     placeholder: 'Nhập sản phẩm hoặc chương trình khuyến mãi cần viết bài quảng cáo...',
     welcomeMessage:
-      'Chế độ **Tạo nội dung Marketing & Quảng cáo** (Marketing Content Generator).\n\nTạo bài viết truyền thông mạng xã hội lôi cuốn, có tiêu đề giật tít, làm nổi bật thông số công nghệ phần cứng, gói ưu đãi giảm giá và lời kêu gọi hành động (CTA) chuyển đổi cao.',
+      'Chế độ **Tạo nội dung Marketing & Quảng cáo** (Marketing Content Generator).\n\nTạo bài viết truyền thông mạng xã hội lôi cuốn, có tiêu đề giật tít, làm nổi bật thông số sản phẩm, gói ưu đãi giảm giá và lời kêu gọi hành động (CTA) chuyển đổi cao.',
     quickPrompts: [
-      'Bài đăng Facebook giới thiệu quái vật gaming: AMD Ryzen 7 7800X3D & RTX 4080 Super',
-      'Post ưu đãi mã TECH10 giảm 10% cho đơn hàng linh kiện cuối tuần',
-      'Bài viết so sánh màn hình ASUS ROG Swift OLED 240Hz dành cho Esports',
-      'Giới thiệu laptop ASUS ROG Zephyrus G16 cho kỹ sư và lập trình viên AI',
+      'Bài đăng Facebook giới thiệu iPhone 18 Pro 256GB kèm ốp chính hãng',
+      'Post ưu đãi mã COMBO5 giảm 10% cho đơn hàng phụ kiện cuối tuần',
+      'Bài viết so sánh Apple Watch Series 11 và Galaxy Watch 7 dành cho người chạy bộ',
+      'Giới thiệu laptop MacBook Air M4 cho sinh viên và lập trình viên',
     ],
   },
 };

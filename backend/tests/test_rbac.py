@@ -99,9 +99,8 @@ async def test_sales_cannot_create_user():
             headers=await _auth_headers(token),
         )
         assert res.status_code == 403, res.text
-        # BR-01 message in response body (we leak allowed roles which is fine
-        # because it's a 403, not a security boundary).
-        assert "BR-01" in res.json().get("error", {}).get("message", "")
+        # Assert on the structured code, not the human-readable message.
+        assert res.json().get("error", {}).get("code") == "INSUFFICIENT_ROLE"
 
 
 @pytest.mark.asyncio
