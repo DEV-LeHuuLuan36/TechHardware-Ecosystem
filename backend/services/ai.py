@@ -178,144 +178,37 @@ class OllamaProvider(BaseLLMProvider):
             return None
 
 class HardwareAdvisoryFallbackProvider(BaseLLMProvider):
-    """
-    Deterministic Grounded Fallback Engine that ensures 100% service uptime.
-
-    This provider is NOT a remote LLM and does NOT call any cloud AI
-    service. It strictly follows the hardware rules, formulas, and catalog
-    specifications baked into this module — it is therefore safe to use
-    on-air-gapped deployments.
+    """Neutral fallback used ONLY when the local LLM (Ollama) is down.
 
     Activation conditions (mirrored by ``AIService.chat``):
         * Ollama connection refused / unreachable.
         * Ollama request timed out (>180s).
-        * Ollama HTTP error (5xx / 4xx other than model 404 with helpful
-          guidance already logged).
+        * Ollama HTTP error (5xx / 4xx other than model 404 with
+          helpful guidance already logged).
         * Ollama model not pulled locally (404).
         * Ollama returned an empty body.
+
+    T5.11-freeze: this provider must NEVER name a specific product,
+    CPU/GPU/SKU, promo code, compatibility rule, or any other fact
+    that lives only in the legacy PC-build knowledge base. When
+    Ollama is unavailable the system cannot guarantee those facts
+    are current, so we surface a single neutral sentence and rely
+    on the Rule-Engine F-block (rendered by ``answer_validator``
+    and ``_format_fblock_as_answer``) to give the user the only
+    numbers we trust.
 
     The surfaced provider label is :data:`FALLBACK_PROVIDER_LABEL`.
     """
     async def generate(self, messages: List[Dict[str, str]]) -> str:
-        last_msg = messages[-1]["content"].lower() if messages else ""
-
-        # 1. Anti-hallucination check for non-existent items
-        non_existent_keywords = [
-            "rtx 5090", "rtx 5080", "rx 8900", "core i11", "ryzen 11",
-            "gtx 2090", "ddr6", "xeon 9900", "am6", "lga 1800", "playstation 6"
-        ]
-        for nek in non_existent_keywords:
-            if nek in last_msg:
-                return (
-                    f"Hiện tại trong cơ sở dữ liệu tri thức của hệ thống TechHardware chưa có thông tin về '{nek.upper()}'. "
-                    f"Xin vui lòng kiểm tra lại tên sản phẩm với bộ phận kỹ thuật hoặc cập nhật tài liệu sản phẩm."
-                )
-
-        # 2. Check discounts & promo codes
-        if any(kw in last_msg for kw in ["discount", "khuyến mãi", "mã", "voucher", "tech10", "build5", "smevip"]):
-            return (
-                "Chính sách khuyến mãi hiện có tại TechHardware gồm:\n\n"
-                "1. **Mã TECH10**: Giảm ngay **10%** tổng giá trị hóa đơn cho mọi đơn hàng linh kiện từ **$300.00** trở lên.\n"
-                "2. **Mã BUILD5**: Giảm thêm **5%** toàn bộ cấu hình PC khi mua từ **5 linh kiện chính** trở lên (tặng kèm công lắp ráp và kiểm tra 24h).\n"
-                "3. **Mã SMEVIP**: Chiết khấu **12%** cho khách hàng doanh nghiệp / Studio mua từ **3 bộ máy** hoặc tổng hóa đơn trên **$3,000.00**.\n\n"
-                "Cam kết: 100% hàng chính hãng và bảo hành 1 đổi 1 trong 30 ngày đầu tiên."
-            )
-
-        # 3. Customer reply generator requests
-        if any(kw in last_msg for kw in ["viết câu trả lời", "soạn câu trả lời", "gửi khách", "customer reply"]):
-            return (
-                "Kính chào Quý khách,\n\n"
-                "Cảm ơn Quý khách đã liên hệ với bộ phận kỹ thuật TechHardware. Về thông tin Quý khách quan tâm:\n\n"
-                "1. **Tư vấn thông số & Tính tương thích**:\n"
-                "- Vi xử lý AMD Ryzen 7 7800X3D (Socket AM5, 8 nhân 16 luồng, 104MB Cache, 120W TDP) tương thích hoàn hảo với bo mạch chủ ASUS ROG STRIX B650E-F GAMING WIFI và bắt buộc sử dụng chuẩn RAM DDR5 (khuyến nghị Corsair Vengeance 32GB DDR5-6000MHz CL30).\n"
-                "- Đối với card đồ họa ASUS TUF RTX 4080 Super (320W TDP), tổng công suất hệ thống ước tính đạt 540W. Quý khách nên sử dụng nguồn từ 750W trở lên (khuyến nghị nguồn Corsair RM850x 850W Gold chuẩn ATX 3.0).\n\n"
-                "2. **Báo giá & Khuyến mãi**:\n"
-                "- Quý khách có thể nhập mã ưu đãi **TECH10** để được giảm ngay 10% trực tiếp trên tổng hóa đơn từ $300.\n\n"
-                "3. **Chính sách bảo hành đặc quyền**:\n"
-                "- Bảo hành 36 tháng chính hãng, cam kết 1 ĐỔI 1 ngay trong 30 ngày đầu tiên nếu có lỗi kỹ thuật từ nhà sản xuất.\n\n"
-                "Quý khách có thể đặt hàng trực tuyến hoặc liên hệ hotline để kỹ thuật viên hỗ trợ lắp ráp tận nơi.\n\n"
-                "Trân trọng,\n"
-                "Đội ngũ Hỗ trợ Kỹ thuật & Bán hàng TechHardware."
-            )
-
-        # 4. Marketing content generator requests
-        if any(kw in last_msg for kw in ["viết bài", "marketing", "quảng cáo", "post"]):
-            return (
-                "🔥 **CHIẾN MỌI TỰA GAME 4K ULTRA VỚI BỘ ĐÔI FLAGSHIP: AMD RYZEN 7 7800X3D & ASUS TUF RTX 4080 SUPER!**\n\n"
-                "Bạn đang tìm kiếm cỗ máy chiến game đỉnh cao với FPS cực đại và nhiệt độ luôn mát mẻ? Cấu hình chuẩn chuyên gia tại TechHardware chính là lựa chọn số 1:\n\n"
-                "⚡ **Điểm sáng cấu hình**:\n"
-                "▫️ **CPU AMD Ryzen 7 7800X3D**: Công nghệ 3D V-Cache 104MB độc quyền, thống trị bảng xếp hạng gaming, tiêu thụ chỉ 120W TDP.\n"
-                "▫️ **VGA ASUS TUF RTX 4080 Super 16GB**: Công nghệ DLSS 3.5 và Ray Tracing chân thực, chuẩn quân đội.\n"
-                "▫️ **Bo mạch chủ ASUS ROG B650E-F**: Dàn nguồn VRM 12+2 pha bền bỉ, hỗ trợ PCIe 5.0.\n"
-                "▫️ **RAM Corsair Vengeance 32GB DDR5-6000MHz CL30**: Băng thông cực đại cho kiến trúc Zen 4.\n"
-                "▫️ **Nguồn Corsair RM850x 850W Gold ATX 3.0**: Cáp 12V-2x6 chịu tải an toàn, bảo hành 10 năm.\n\n"
-                "🎁 **ƯU ĐÃI ĐẶC QUYỀN HÔM NAY**:\n"
-                "- Nhập mã `TECH10` giảm ngay 10% tổng hóa đơn linh kiện!\n"
-                "- Bảo hành 1 ĐỔI 1 trong 30 ngày đầu tiên.\n"
-                "- Miễn phí công lắp ráp và kiểm tra 24h.\n\n"
-                "👉 Trải nghiệm PC Builder và đặt hàng ngay: http://127.0.0.1:5173/builder"
-            )
-
-        # 5. Sales script requests
-        if any(kw in last_msg for kw in ["kịch bản", "sales script", "tư vấn khách"]):
-            return (
-                "📋 **KỊCH BẢN TƯ VẤN BÁN HÀNG VÀ CHỐT SALE (CHUYÊN MÁY TÍNH GAMING & ĐỒ HỌA)**\n\n"
-                "1. **Khai thác nhu cầu**:\n"
-                "- 'Dạ chào anh, anh dự định dùng máy chủ yếu để chơi game giải trí (Esports/AAA) hay kết hợp làm đồ họa, dựng phim 4K và lập trình AI ạ?'\n\n"
-                "2. **Định hướng cấu hình chuẩn**:\n"
-                "- *Nếu chuyên game*: Hướng khách hàng chọn **AMD Ryzen 7 7800X3D** (vua gaming, 104MB Cache, mát chỉ 120W TDP) + **RTX 4070/4080 Super** + **32GB RAM DDR5-6000MHz CL30**.\n"
-                "- *Nếu đồ họa đa nhiệm*: Hướng khách chọn **Intel Core i9-14900K** (24 nhân 32 luồng) + **64GB DDR5** + **SSD Samsung 990 PRO 2TB**.\n\n"
-                "3. **Xử lý từ chối (Objection Handling - Nguồn cũ 550W)**:\n"
-                "- 'Em hiểu anh muốn tận dụng nguồn cũ để tiết kiệm. Tuy nhiên RTX 4080 Super có mức tải 320W và spike áp tức thời lên trên 450W. Nguồn 550W sẽ dễ ngắt bảo vệ sập nguồn khi vào combat, lâu dài gây hại cho linh kiện. Anh nên chọn nguồn Corsair RM850x Gold ATX 3.0 có bảo hành 10 năm để an tâm tuyệt đối ạ.'\n\n"
-                "4. **Kỹ thuật chốt sale**:\n"
-                "- Nhắc khách mã giảm giá **TECH10** (giảm 10% từ $300) hoặc **BUILD5** (giảm thêm 5% trọn bộ 5 món kèm miễn phí lắp đặt)."
-            )
-
-        # 6. Specific CPU / GPU / Compatibility queries
-        if "7600" in last_msg or ("ryzen" in last_msg and "6 nhân" in last_msg):
-            return (
-                "**AMD Ryzen 5 7600**: Vi xử lý 6 nhân 12 luồng, kiến trúc Zen 4, xung nhịp 3.8 GHz - 5.1 GHz Boost, "
-                "bộ nhớ đệm 38MB Cache, chuẩn Socket AM5, công suất tiêu thụ TDP 65W, bắt buộc sử dụng chuẩn RAM DDR5. "
-                "Tương thích hoàn hảo với các bo mạch chủ chipset AMD B650/A620/X670."
-            )
-
-        if "7800x3d" in last_msg or "ddr4" in last_msg or "am5" in last_msg:
-            if "ddr4" in last_msg:
-                return (
-                    "**Đánh giá tương thích**: AMD Ryzen 7 7800X3D (Socket AM5) **KHÔNG TƯƠNG THÍCH VỚI RAM DDR4**.\n\n"
-                    "- Nền tảng Socket AM5 của AMD bắt buộc 100% phải sử dụng bộ nhớ **RAM DDR5** (tối ưu nhất ở mức DDR5-6000MHz CL30 hỗ trợ AMD EXPO).\n"
-                    "- Quý khách nên lựa chọn kit RAM DDR5 như **Corsair Vengeance RGB 32GB (2x16GB) DDR5-6000MHz** (Giá $124.99, bảo hành 60 tháng) để đạt hiệu năng tốt nhất."
-                )
-            return (
-                "**AMD Ryzen 7 7800X3D**: Vi xử lý gaming hàng đầu sử dụng kiến trúc Zen 4 với 8 nhân 16 luồng, xung nhịp 4.2 - 5.0 GHz, "
-                "bộ nhớ đệm 3D V-Cache lên tới 104MB, TDP 120W, chuẩn Socket AM5, yêu cầu RAM DDR5. Giá niêm yết $449.99, bảo hành 36 tháng."
-            )
-
-        if "14900k" in last_msg:
-            return (
-                "**Intel Core i9-14900K**: Vi xử lý máy trạm cao cấp thế hệ 14 của Intel với 24 nhân (8 nhân P + 16 nhân E), 32 luồng, "
-                "xung nhịp tối đa 6.0 GHz với Intel Thermal Velocity Boost, bộ nhớ đệm 36MB Smart Cache, chuẩn Socket LGA 1700, "
-                "công suất TDP cơ bản 125W (Max Turbo Power 253W), hỗ trợ cả DDR5 và DDR4 tùy theo bo mạch chủ. Giá $549.99, bảo hành 36 tháng."
-            )
-
-        if "4080" in last_msg and any(kw in last_msg for kw in ["nguồn", "psu", "watt", "750"]):
-            return (
-                "**Khuyến nghị công suất nguồn cho ASUS TUF RTX 4080 Super**:\n\n"
-                "- Card màn hình ASUS TUF RTX 4080 Super có mức tiêu thụ điện (TDP) là **320W**.\n"
-                "- Công thức tính toán: Tổng TDP hệ thống (CPU ~120W-253W + GPU 320W + Buffer 100W) = 540W - 673W.\n"
-                "- Công suất nguồn khuyến nghị (hệ số an toàn 1.35x): Tối thiểu **750W**, và khuyến nghị tối ưu là **850W chuẩn ATX 3.0** "
-                "(ví dụ: Corsair RM850x Shift 850W Gold có sẵn cáp 12V-2x6 16-pin) để đảm bảo an toàn tuyệt đối khi card tăng áp đột ngột."
-            )
-
+        # T5.11-freeze: single neutral sentence. No keyword switch,
+        # no product name, no domain-specific content. Numeric facts
+        # are delivered by the Rule Engine F-block further down the
+        # pipeline; this string only signals "we could not draft a
+        # narrative answer right now, the figures below are the
+        # ground truth".
         return (
-            "Chào bạn! Tôi là **SME Sales & Product Knowledge Copilot** chuyên gia tư vấn thiết bị và linh kiện máy tính.\n\n"
-            "Tôi có thể hỗ trợ bạn:\n"
-            "1. Tra cứu thông số kỹ thuật chi tiết các dòng CPU, GPU, RAM, Mainboard, SSD, HDD, PSU, Case, Cooler, Monitor, Laptop.\n"
-            "2. Kiểm tra tính tương thích socket, chuẩn RAM và tính toán công suất nguồn (PSU) theo công thức chuẩn.\n"
-            "3. Soạn câu trả lời chuyên nghiệp gửi khách hàng (Customer Reply).\n"
-            "4. Tạo kịch bản tư vấn chốt sale và xử lý từ chối (Sales Scripts).\n"
-            "5. Viết bài marketing, bài đăng giới thiệu sản phẩm và chương trình khuyến mãi.\n\n"
-            "Tôi có thể giúp bạn thông tin về linh kiện nào hôm nay?"
+            "Hệ thống tạm thời chưa soạn được câu trả lời. "
+            "Dữ liệu đã tra cứu được hiển thị bên dưới."
         )
 
 class AIService:

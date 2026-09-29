@@ -84,11 +84,13 @@ router = APIRouter(prefix="/assistant", tags=["assistant"])
 #: Deterministic, language-stable Rule-Engine fallback message. Returned
 #: verbatim when the LLM is unavailable. Kept short on purpose — the
 #: assistant UI surfaces this as a banner, not a long reply.
+#: T5.11-freeze: must be neutral (no product names, no promo codes,
+#: no compatibility rules). The numeric facts the user actually
+#: cares about (price, discount, stock) are surfaced separately by
+#: the Rule-Engine F-block attached to this response.
 _RULE_ENGINE_FALLBACK_BODY = (
-    "Hiện tại hệ thống AI chưa thể trả lời câu hỏi này (Ollama offline "
-    "hoặc quá timeout). Sales vui lòng tra cứu trực tiếp trong kho "
-    "tri thức hoặc dùng Rule Engine đã được chứng nhận để hỗ trợ khách. "
-    "Mọi số liệu vẫn khớp với Rule Engine và bảo hành theo hợp đồng."
+    "Hệ thống tạm thời chưa soạn được câu trả lời. "
+    "Dữ liệu đã tra cứu được hiển thị bên dưới."
 )
 
 

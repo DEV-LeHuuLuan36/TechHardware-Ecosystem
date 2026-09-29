@@ -164,8 +164,11 @@ async def test_assistant_ask_fallback_when_llm_down(monkeypatch, snapshot_ready)
     body = res.json()
     assert body["outcome"] == "FALLBACK", body
     assert body["mode"] == "FALLBACK"
-    # The fallback answer is the deterministic Rule-Engine body.
-    assert "Rule Engine" in body["answer"] or "AI chưa thể" in body["answer"]
+    # T5.11-freeze: the fallback answer is the single neutral sentence
+    # "Hệ thống tạm thời chưa soạn được câu trả lời...". The Rule
+    # Engine F-block carries the numbers separately and is not in
+    # ``answer``; it is in the per-segment / per-citation payload.
+    assert "Hệ thống tạm thời chưa soạn được câu trả lời" in body["answer"], body
     # Warning should indicate the failure class.
     assert any("llm_unavailable" in w for w in body["warnings"]), body
     # latency_ms is the wall-clock from request start to response.
