@@ -1,11 +1,6 @@
-"""T3.1 — tests for :mod:`services.context_assembly.budgeter`.
 
-Verifies:
 
-  - Static-only plan fits → FULL_CONTEXT, no chunking.
-  - Static + D overflows → DOS_RAG, D is trimmed.
-  - F+R+P alone > B_EFF → :class:`ContextBudgetExceeded`.
-"""
+
 from __future__ import annotations
 
 import pytest
@@ -25,20 +20,8 @@ from services.context_assembly.extractor import extract
 
 
 def _count(text: str) -> int:
-    """Count tokens via the real Llama-3.1 BPE tokenizer.
 
-    T3.1b: budgeter ``_layout_overhead_tokens`` already uses
-    :class:`LocalLlamaTokenizer` directly. To keep the test's
-    segment-level numbers in the same units as the budget's
-    reserve, ``_count`` MUST use the same real tokenizer — not the
-    pre-T3.1b ``len//4`` heuristic, which drifted 10-40% on
-    Vietnamese prose and silently broke BR-11.
 
-    We import here (not at module top) to keep the test file
-    importable when ``backend/assets/llama31_tokenizer.json`` is
-    not yet on disk; the import error then points at the missing
-    asset instead of breaking test collection for unrelated files.
-    """
     if not text:
         return 0
     from core.local_tokenizer import LocalLlamaTokenizer
@@ -92,14 +75,14 @@ def test_dos_rag_when_total_overflows():
     # for D), plus a layout overhead of ~100 tokens that the budget
     # reserves out of B_eff for the [CONTEXT BUILD] header, section
     # headings, and per-segment prefixes, plus the 174-token system
-    # prompt (T5.7 — the voice + anti-fabrication rules are charged to
+                                                                      
     # B_eff too, because Ollama loads the system message into the same
     # context window as the user message).
     #
     # The window where DOS_RAG fires is:
     #     system + overhead + F+R+P < B_eff < system + overhead + F+R+P + D_total
     #     290 < B_eff < 359
-    # We pick B_eff=340 to land squarely inside it.
+                                                   
     plan_in = _mk_plan(
         F_tokens=5, R_tokens=5, P_tokens=5,
         D=[

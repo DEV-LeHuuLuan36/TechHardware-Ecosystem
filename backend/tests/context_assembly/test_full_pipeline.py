@@ -1,13 +1,6 @@
-"""T3.1 — full-pipeline end-to-end tests via :func:`build_context`.
 
-Covers:
 
-  - NO_DATA path (BR-08).
-  - FULL_CONTEXT with synthetic plan.
-  - DOS_RAG with synthetic plan.
-  - "nhồi 200 tài liệu" (nghiemthu checkpoint).
-  - tokens(C) <= B_eff (BR-11) under randomised inputs.
-"""
+
 from __future__ import annotations
 
 import asyncio
@@ -158,10 +151,8 @@ async def test_dos_rag_when_plan_overflows(monkeypatch):
 
 
 async def test_200_docs_triggers_dos_rag(monkeypatch):
-    """Nghiemthu checkpoint — nhồi 200 tài liệu → DOS_RAG.
 
-    Stub the token counter so the test runs without going through Ollama.
-    """
+
     monkeypatch.setattr(
         "services.context_assembly.orchestrator._safe_count_tokens",
         lambda text: max(len(text) // 4, 1) if text else 0,
@@ -185,11 +176,8 @@ async def test_200_docs_triggers_dos_rag(monkeypatch):
 
 
 async def test_tokens_used_always_within_b_eff(monkeypatch):
-    """Property-style: randomise D sizes and verify BR-11.
 
-    Stubs the token counter so the test runs fast and never reaches
-    Ollama — the budgeter enforces the constraint deterministically.
-    """
+
     monkeypatch.setattr(
         "services.context_assembly.orchestrator._safe_count_tokens",
         lambda text: max(len(text) // 4, 1) if text else 0,

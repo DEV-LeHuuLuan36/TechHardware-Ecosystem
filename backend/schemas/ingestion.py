@@ -1,4 +1,4 @@
-"""T1.2b — Ingestion request/response schemas (preview + commit)."""
+
 
 from __future__ import annotations
 

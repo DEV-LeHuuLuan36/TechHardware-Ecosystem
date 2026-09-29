@@ -1,10 +1,6 @@
-"""T3.1 — tests for :mod:`services.context_assembly.dos_rag`.
 
-  - Heading-based chunking splits at `#` / `##` boundaries.
-  - Markdown tables stay whole (no slice mid-row).
-  - BM25 scoring ranks the most relevant chunk first.
-  - Reorder step preserves ascending ``original_order_index``.
-"""
+
+
 from __future__ import annotations
 
 from services.context_assembly.collector import DocCandidate
@@ -85,7 +81,7 @@ def test_score_segments_assigns_higher_to_relevant_chunk():
     segs = score_segments(segs, query="iPhone 18 Pro", count_tokens=_count)
 
     scores = {s.doc_id: s.bm25_score for s in segs}
-    # d1 (smartphone) and d3 (bảo hành iPhone) should outrank d2 (phở).
+                                                                       
     assert scores["d1"] > 0
     assert scores["d3"] > 0
     assert scores["d1"] > scores["d2"]

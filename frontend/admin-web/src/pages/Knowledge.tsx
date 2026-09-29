@@ -11,24 +11,22 @@ import { knowledgeAPI } from '../services/api';
 import { useTranslation } from '../context/I18nContext';
 
 // A5 — the previous version set ``selectedGroup`` from ``grps[0].id``
-// only if the user hadn't already picked one, but it never surfaced
+                                                                     
 // the load failure. Whenever /knowledge/groups returned an empty list
 // or an error, the <select> was empty and both Generate / Export were
 // muted forever with no visible cause. This rewrite:
-//
+   
 //   * Keeps track of a "load error" state and a manual retry button.
 //   * Auto-selects the first group as soon as a non-empty list arrives.
 //   * Translates the matrix response into rows the existing table can
 //     render — backend's ``KnowledgeMatrixResponse`` returns
-//     { records, prompts, matrix: { doc_title -> { prompt_name -> answer } } }
-//     while the table UI expects { group_name, rows: [...] }. Flatten
-//     it so the user actually sees generated content.
+
 //   * Enables Generate as soon as a group is selected; enables Export
 //     when there is at least one flattened row.
-//
+   
 // We do NOT modify the matrix-generation logic itself — per A5.3
 // the deeper change of swapping PC-component categories for finished-
-// device ones is flagged as [CẦN XÁC NHẬN: ...] in the final report.
+                                                                      
 
 interface KnowledgeGroup {
   id: string;

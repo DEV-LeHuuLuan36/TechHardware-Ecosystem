@@ -31,12 +31,12 @@ class Token(BaseModel):
     user: UserResponse
 
 class PasswordChange(BaseModel):
-    """UC-A03: change own password. Requires the current password to authorize."""
+
     current_password: str = Field(..., min_length=1, description="Plaintext current password")
     new_password: str = Field(..., min_length=8, description="New password, >= 8 chars")
 
 class UserCreateByAdmin(BaseModel):
-    """UC-A04: admin creates a user with a specific role."""
+
     username: str = Field(..., min_length=3, max_length=64)
     email: EmailStr
     full_name: str | None = None
@@ -45,12 +45,12 @@ class UserCreateByAdmin(BaseModel):
     is_active: bool = True
 
 class UserUpdateRole(BaseModel):
-    """UC-A05: admin changes another user's role."""
+
     role: str = Field(..., description="One of SALES, PRODUCT_ADMIN, SALES_MANAGER, SYSTEM_ADMIN")
     is_active: bool | None = None
 
-# ================= DOCUMENT LIFECYCLE (T1.2) =================
-# All four T1.2 collections (documents, document_versions,
+                                                               
+                                                          
 # approval_records, audit_logs) are read via these response models
 # and written via small request models (ApprovalDecision, ExpireRequest).
 
@@ -61,9 +61,9 @@ class DocumentBase(BaseModel):
 
 
 class DocumentCreate(DocumentBase):
-    """UC-D01: caller posts a fresh document. Content is supplied via
-    multipart upload, NOT in this JSON body — the form is built in the
-    frontend's DocumentManager."""
+
+
+    pass
 
 
 class DocumentResponse(DocumentBase):
@@ -96,17 +96,14 @@ class DocumentVersionWithContent(DocumentVersionResponse):
 
 
 class ApprovalDecision(BaseModel):
-    """UC-D04: SALES_MANAGER approves or rejects a pending version.
 
-    ``decision`` is constrained to ``approve`` / ``reject``. ``note`` is
-    required when rejecting, optional when approving.
-    """
+
     decision: str = Field(..., description="Either 'approve' or 'reject'")
     note: str | None = Field(default=None, max_length=2000)
 
 
 class ExpireRequest(BaseModel):
-    """UC-D06: SALES_MANAGER expires an Approved version."""
+
     note: str | None = Field(default=None, max_length=2000)
 
 
@@ -176,7 +173,7 @@ class CategoryResponse(CategoryBase):
 #   accessory_fits[] — list of model_family this accessory is compatible with
 #   warranty{}    — months + official/imported type + conditions_doc_id
 #   specs[]       — structured spec entries (key/value/unit/normalized)
-# Old fields are GONE per task T2.1b "BỎ" — see TASKLIST.md §T2.1b (a).
+                                                                       
 from typing import List as _List
 
 
@@ -295,7 +292,7 @@ class PricingPolicyCreate(PricingPolicyBase):
 class PricingPolicyResponse(PricingPolicyBase):
     id: str
 
-# ================= PRICING & DISCOUNT POLICY (T1.3) =================
+                                                                      
 # introduces three new collections: price_lists, discount_policies,
 # discount_tiers.  The legacy PricingPolicy* schemas above are kept for
 # backward compatibility with existing adapters and are NOT used by new
@@ -475,13 +472,10 @@ class KnowledgeMatrixResponse(BaseModel):
     matrix: dict[str, dict[str, str]]  # doc_title -> prompt_name -> answer
 
 
-# KnowledgeSnapshot contract for the CAA layer (T3.1).
+                                                      
 class KnowledgeSnapshotDocVersion(BaseModel):
-    """One row of ``included_doc_versions``.
 
-    Carries enough info that the CAA layer (T3.1) can reference the
-    exact source for every citation without re-querying MongoDB.
-    """
+
     doc_id: str
     version_id: str
     version_no: int
@@ -517,8 +511,8 @@ class KnowledgeSnapshotVersionsResponse(BaseModel):
 
 
 # NOTE: The legacy ``DocumentResponse`` class used to live here with the
-# fields ``file_path`` and ``extracted_text_preview``. It was the schema
-# for the pre-T1.2 flat ``documents`` collection. T1.2 introduces a new
+                                                                        
+                                                                       
 # ``DocumentResponse`` (with ``latest_version_no`` + ``latest_status``)
 # earlier in this file. The old shape is no longer used by any router —
 # all references have been migrated to the new Document +
@@ -561,7 +555,7 @@ class AIChatResponse(BaseModel):
     model_used: str | None = None
 
 
-# ================= ASSISTANT ASK (T3.2) =================
+                                                          
 # Public contract for ``POST /api/v1/assistant/ask``. Response shape
 # mirrors ``contracts/assistant_ask_response.schema.json`` so the FE
 # CitationPanel and History pages consume the JSON verbatim.
@@ -574,12 +568,7 @@ AssistantMode = _Literal["FULL_CONTEXT", "DOS_RAG", "FALLBACK"]
 
 
 class AssistantAskRequest(BaseModel):
-    """Body of ``POST /api/v1/assistant/ask``.
 
-    Mirrors the T3.1 ``ContextPreviewRequest`` shape so the same CAA
-    entry point is reused end-to-end. ``qty`` only affects Rule-Engine
-    fact generation (tier selection).
-    """
 
     query: str = Field(..., min_length=1, max_length=4000)
     qty: int = Field(default=1, ge=1, le=10_000)
@@ -598,7 +587,7 @@ class AssistantCitation(BaseModel):
     version_no: int
     snippet_ref: str | None = None
     excerpt: str | None = None
-    #: T4.1 A1 — number of distinct segments from this source the answer
+                                                                        
     #: was grounded on. Set when the DOS_RAG branch produces multiple
     #: chunks from the same (source_type, source_id, version_no). Null
     #: when the source contributed a single chunk (the canonical case
@@ -607,24 +596,13 @@ class AssistantCitation(BaseModel):
 
 
 class AssistantAskResponse(BaseModel):
-    """Response of ``POST /api/v1/assistant/ask``.
 
-    Field set mirrors ``contracts/assistant_ask_response.schema.json`` 1-1
-    so the JSON Schema validator (``scripts/validate_contracts.py``) and
-    the FE citation panel can rely on a single source of truth.
-
-    The T4.1 followup filled in the optional ``title``, ``approved_at``
-    and ``source_label`` fields on each citation so the FE can render
-    the citation row as 'Tên tài liệu · v3 · duyệt 01/09/2026' without
-    an extra GET round-trip. Backwards-compatible: callers reading only
-    the original three fields keep working unchanged.
-    """
 
     answer: str
     citations: List[Dict[str, Any]] = Field(default_factory=list)
     context_build_id: str = Field(..., min_length=1)
-    #: T4.1 — Mongo ``_id`` of the persisted message row. Used by the
-    #: FE to fetch citations and submit feedback (UC-I02 / UC-I06).
+                                                                     
+                                                                   
     message_id: str | None = None
     outcome: AssistantOutcome
     mode: AssistantMode
@@ -653,15 +631,10 @@ class AssistantAskResponse(BaseModel):
 # switch the field type back.
 
 
-# ================= T4.1 — Citations & Feedback =================
+                                                                 
 
 class AssistantCitationDetail(AssistantCitation):
-    """One enriched citation row for ``GET /messages/{id}/citations``.
 
-    Adds ``title`` and ``approved_at`` (when known) so the FE
-    CitationPanel can render `Tên tài liệu · v3 · duyệt 01/09/2026`
-    without an extra round-trip to the source collections.
-    """
 
     title: str | None = None
     approved_at: str | None = None
@@ -677,11 +650,7 @@ class AssistantCitationsResponse(BaseModel):
 
 
 class FeedbackRequest(BaseModel):
-    """Body of ``POST /api/v1/assistant/messages/{id}/feedback`` (UC-I06).
 
-    ``rating`` is the only required field: ``"up"`` (helpful) or
-    ``"down"`` (not helpful). ``comment`` is optional free-text.
-    """
 
     rating: _Literal["up", "down"]
     comment: str | None = Field(default=None, max_length=2000)
@@ -702,11 +671,11 @@ class HealthResponse(BaseModel):
     timestamp: datetime
 
 
-# ================= T4.2 — Content Consult (UC-I03 + UC-I04) =================
+                                                                              
 # had three content types (customer_reply / quote_email / cskh_script).
 # adds two more (marketing_post / marketing_description) on top of the
 # SAME storage collection (``generated_contents``) and the SAME PATCH
-# workflow — so T4.2's tests and FE flows stay unchanged.
+                                                         
 _LiteralContentType = Literal[
     "customer_reply",
     "quote_email",
@@ -725,20 +694,13 @@ _LiteralTone = Literal[
     "informative",
     "playful",
 ]
-#: Channel hints for marketing posts. T4.3 only — other content types
+                                                                     
 #: ignore this field.
 _LiteralChannel = Literal["facebook", "website", "zalo"]
 
 
 class ContentConsultRequest(BaseModel):
-    """Body of ``POST /api/v1/content/consult`` (UC-I03).
 
-    Sales prompts the AI to draft one of three content types, optionally
-    reusing the context from a prior ``POST /assistant/ask`` call
-    (via ``context_build_id``).  All numeric facts in the output are
-    sourced from the F-block produced by ``build_context``; the LLM
-    only generates language, never computes.
-    """
 
     content_type: _LiteralContentType = Field(
         ...,
@@ -760,9 +722,9 @@ class ContentConsultRequest(BaseModel):
         description="Danh sách product_id để focus khi xây ngữ cảnh. "
         "BẮT BUỘC cho marketing_post/marketing_description (T4.3).",
     )
-    #: T4.3 — bắt buộc cho marketing_description (1 SP); optional cho
-    #: marketing_post (nhiều SP). Validator đối chiếu spec theo đúng
-    #: product_id này, không gộp cả R-set.
+                                                                     
+                                                                    
+                                          
     target_product_id: str | None = Field(
         default=None,
         description="T4.3 — sản phẩm đích để validator so sánh spec. "
@@ -786,7 +748,7 @@ class ContentConsultRequest(BaseModel):
 
 
 class ContentConsultResponse(BaseModel):
-    """Response of ``POST /api/v1/content/consult`` (UC-I03)."""
+
 
     id: str = Field(..., min_length=1)
     content_type: _LiteralContentType
@@ -806,8 +768,8 @@ class ContentConsultResponse(BaseModel):
     completion_tokens: int | None
     latency_ms: int
     warnings: list[str] = Field(default_factory=list)
-    #: T4.3 — danh sách cảnh báo BR-09 về thông số bịa. Rỗng cho các
-    #: content_type không phải marketing.
+                                                                    
+                                         
     spec_warnings: list[str] = Field(
         default_factory=list,
         description="T4.3 — cảnh báo thông số bịa (BR-09). Rỗng với "
@@ -822,11 +784,7 @@ class ContentConsultResponse(BaseModel):
 
 
 class ContentPatchRequest(BaseModel):
-    """Body of ``PATCH /api/v1/content/consult/{id}`` (UC-I04).
 
-    Sales edits the ``content_final`` field directly on the UI.  The
-    ``content_generated`` (AI output) is never touched.
-    """
 
     content: str = Field(..., min_length=1, max_length=10000)
     title: str | None = Field(default=None, max_length=200)
@@ -847,7 +805,7 @@ class ContentListItem(BaseModel):
     created_at: datetime
     edited_at: datetime | None
     snapshot_version: int
-    #: T4.3 — các cảnh báo thông số bịa đính kèm bản nháp marketing.
+                                                                    
     spec_warnings: list[str] = Field(default_factory=list)
 
 

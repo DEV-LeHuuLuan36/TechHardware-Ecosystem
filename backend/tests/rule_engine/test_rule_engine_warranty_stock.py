@@ -1,4 +1,4 @@
-"""T2.1b — Warranty + stock checks."""
+
 from __future__ import annotations
 
 import os

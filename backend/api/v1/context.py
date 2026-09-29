@@ -1,26 +1,6 @@
-"""T3.1 — HTTP entry points for the Context Assembly Algorithm.
 
-POST /api/v1/context/preview
-    Authenticated. Runs CAA against the current Knowledge Snapshot
-    and returns the full prompt + trace metadata. Used by T4.1 to
-    render a "what will the AI see?" preview, and by tests as the
-    end-to-end HTTP entry point.
 
-GET /api/v1/context/builds/recent
-    Authenticated. Lists the most recent ``context_builds`` rows —
-    debug helper for ops.
 
-GET /api/v1/context/for-message/{message_id}
-    T4.4 — UC-C05. Sales Manager / System Admin only.
-    Loads the persisted context (C + segments) that was actually sent
-    to the LLM when the message was created. Returns the same shape as
-    ``/context/preview`` so the frontend can render the ContextViewer
-    without re-building.
-
-GET /api/v1/context/budget
-    Authenticated. Returns the resolved B_EFF / R_RESERVE /
-    OLLAMA_NUM_CTX triple from ``config.llm``.
-"""
 from __future__ import annotations
 
 from typing import List, Optional
@@ -74,7 +54,7 @@ def _build_to_response(row: dict) -> ContextBuildResponse:
         D_size=int(row.get("D_size") or 0),
         C=row.get("C") or "",
         # both chat halves, as actually sent. Absent on rows
-        # written before T5.7; ``None`` means "not recorded", and
+                                                                 
         # the viewer falls back to showing ``C`` alone.
         system_prompt=row.get("system_prompt"),
         user_prompt=row.get("user_prompt"),
@@ -88,13 +68,8 @@ async def preview_context(
     payload: ContextPreviewRequest,
     user: dict = Depends(get_current_user),
 ) -> ContextBuildResponse:
-    """Build a context for a query and return it.
 
-    - 200 with ``mode=NO_DATA`` when nothing matches the query (BR-08).
-    - 200 with ``mode=FULL_CONTEXT`` or ``DOS_RAG`` on the happy path.
-    - 500 if F+R+P alone exceed ``B_EFF`` (configuration error, BR-11).
-    - 503 if no Knowledge Snapshot exists yet.
-    """
+
     try:
         build = await build_context(
             ContextBuildOptions(
@@ -153,21 +128,8 @@ async def get_context_for_message(
     message_id: str,
     _: dict = Depends(require_role(Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
 ) -> ContextBuildResponse:
-    """T4.4 — UC-C05: load the persisted context for an existing message.
 
-    Only Sales Managers and System Admins can see the full prompt (C)
-    because it may contain internal policies and pricing.
 
-    Flow:
-        1. Load the message row to get ``context_build_id``.
-        2. Load the ContextBuild row to get C + segments.
-        3. Return the same shape as ``/context/preview``.
-
-    Error responses:
-        - 404: message does not exist
-        - 404: message has no ``context_build_id`` (NO_DATA or pre-T4.4)
-        - 404: ContextBuild does not exist
-    """
     # Step 1: load the message.
     message = await messages_repo.get_by_id(message_id)
     if not message:

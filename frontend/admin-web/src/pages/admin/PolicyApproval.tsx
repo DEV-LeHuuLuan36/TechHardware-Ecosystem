@@ -14,20 +14,7 @@ const S: Record<string, string> = {
   Rejected: 'bg-rose-500/15 text-rose-400 border border-rose-500/30',
 };
 
-/**
- * PolicyApproval — T1.3 UC-P07 (Sales Manager + System Admin).
- *
- * Combined queue of PriceLists and DiscountPolicies with status PendingApproval.
- *
- * surface: if pending item was created by the same manager, the
- *   "Duyệt" button is disabled and a badge explains BR-02.
- *
- * when approving a DiscountPolicy, if backend returns an
- *   ``_overlap_warning`` (full scope overlap, auto-superseded), the
- *   FE shows a confirmation dialog: "Policy X sẽ được tự động đánh dấu
- *   Superseded. Tiếp tục?"
- *   Partial scope overlap → backend returns 409, FE shows error.
- */
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 
 export const PolicyApproval: React.FC = () => {
   const { user: actor } = useAuth();
   const { t } = useTranslation();

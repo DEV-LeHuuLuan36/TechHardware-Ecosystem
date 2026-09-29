@@ -1,15 +1,6 @@
-"""T5.7-fix — price resolution must read variants[] as the canonical source.
 
-The old ``compute_pricing`` only knew about ``product["price"]`` and
-silently returned 0 for every product whose schema follows the T1.x
-canonical form (price lives inside ``variants[]``). The LLM then
-echoed ``0`` verbatim to Sales — exactly the live failure a T5.6
-run on the same dev DB reproduced with 30,000,000.
 
-These tests pin the resolution order WITHOUT touching MongoDB:
-``compute_pricing`` is exercised with a fake repository, so the
-seed-data side-effects of an integration test are not a risk.
-"""
+
 from __future__ import annotations
 
 import asyncio
@@ -97,14 +88,8 @@ async def test_legacy_root_price_still_works():
 
 @pytest.mark.asyncio
 async def test_active_product_with_no_price_is_data_error():
-    """Both shapes missing, no override from the policy repo.
 
-    The product IS Active (i.e. the rule engine MUST report on it) but
-    neither ``product['price']`` nor any variant carries a positive
-    number. Flag ``data_error=True`` and do NOT touch the discount
-    policy — there is nothing to discount and "0 đồng" is not a price
-    we want Sales to see.
-    """
+
     from repositories import policies
 
     async def _explode(*args, **kwargs):
@@ -176,7 +161,7 @@ async def test_first_positive_variant_wins_even_if_later_are_cheaper():
 
 
 # ---------------------------------------------------------------------------
-# 3) F-block emits the Vietnamese error line, never "Giá niêm yết: 0đ/sp"
+                                                                         
 # ---------------------------------------------------------------------------
 
 @pytest.mark.asyncio
@@ -188,7 +173,7 @@ async def test_fblock_renders_data_error_line_not_zero_dong():
         product_id="P1", qty=1, list_price=0.0, data_error=True,
     )
     facts = _pricing_result_to_facts(result)
-    # Exactly one Vietnamese error line; no "0 đồng" line at all.
+                                                                 
     assert len(facts) == 1
     assert "giá sản phẩm chưa hợp lệ" in facts[0].text
     assert "0 đồng" not in facts[0].text

@@ -1,43 +1,5 @@
-"""Llama-3.1 token counter — single source of truth for IPKSA.
 
-Replaces the old ``len(text) / 3.5`` heuristic with the actual token count
-that the Ollama runtime reports for ``llama3.1:8b``.
 
-How it works
-------------
-Ollama's ``/api/generate`` response includes ``prompt_eval_count``: the
-exact number of tokens the model loaded into its KV cache for the input
-prompt. This is ground truth — the same value the runtime uses during
-chat — and is more accurate than any offline tokenizer library because
-it reflects what the live GGUF model actually does.
-
-Caveats handled here
---------------------
-1. **Chat template overhead.**  Ollama wraps the prompt in a chat
-   template before tokenizing. We measure this once (per process) by
-   sending a single-character prompt, capturing the baseline, and
-   subtracting it from every subsequent measurement.
-
-2. **Prefix caching.**  Ollama reuses the KV cache when the prompt
-   matches a recent one, which can cause ``prompt_eval_count`` to drop
-   below the real count. We prepend a unique random nonce to every
-   request and subtract its token cost.
-
-3. **Truncation at num_ctx.**  Prompts longer than ``num_ctx`` are
-   truncated by Ollama, which would silently corrupt the count. Callers
-   must keep individual texts within ``num_ctx - safety_margin``. The
-   wrapper raises ``ValueError`` if a single request exceeds the limit.
-
-Why a wrapper class
--------------------
-Every site that needs to count tokens in IPKSA must go through this
-class. Direct ``requests.post("/api/generate")`` calls are forbidden so
-the baseline/cache-overhead logic cannot be duplicated and drifted out
-of sync.
-
-See :mod:`backend.config` for the runtime settings (``OLLAMA_BASE_URL``,
-``OLLAMA_MODEL``, ``OLLAMA_NUM_CTX``).
-"""
 
 from __future__ import annotations
 
@@ -95,7 +57,7 @@ def _resolve_config() -> _TokenCounterConfig:
 
 
 # ---------------------------------------------------------------------------
-# Internal: a one-shot probe of Ollama's overhead so we can subtract it.
+                                                                        
 # ---------------------------------------------------------------------------
 
 _BASELINE_PROMPT = "x"  # single ASCII char that tokenizes to one token
@@ -160,7 +122,7 @@ class LlamaTokenizer:
     _cfg: _TokenCounterConfig | None = None
     _baseline: int | None = None
     # Process-local LRU cache: same text -> same token count, so we
-    # never re-ask Ollama for a repeated prompt. Without this, T3.1
+                                                                   
     # build_context floods Ollama with one /api/generate per Approved
     # document (~22 calls per build), each costing ~32s of cold model
     # load on a 4 GB VRAM GPU. Cache makes the second-and-subsequent
@@ -209,7 +171,7 @@ class LlamaTokenizer:
         """
         # LRU-style cache lookup. ``text`` is the only thing that
         # determines the token count for a given model + tokenizer
-        # config, so hashing it gives a stable key.
+                                                   
         if text:
             import hashlib
             cache_key = hashlib.sha256(text.encode("utf-8")).hexdigest()
@@ -276,11 +238,8 @@ class LlamaTokenizer:
 
 
 def _make_nonce() -> str:
-    """Generate a short random nonce for cache-busting.
 
-    Uses os.urandom rather than the ``random`` module so it's safe to
-    call from concurrent threads without sharing state.
-    """
+
     import base64
     raw = os.urandom(8)
     return "NC_" + base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
@@ -291,10 +250,6 @@ def _make_nonce() -> str:
 # ---------------------------------------------------------------------------
 
 def chars_to_token_estimate(text: str, divisor: float = 3.5) -> int:
-    """Return ``len(text) / divisor`` — the OLD heuristic, retained only so
-    :mod:`scripts.verify_tokens` can compare it against the real count.
 
-    Do NOT use this for any production token accounting. Use
-    :class:`LlamaTokenizer` instead.
-    """
+
     return max(int(len(text) / divisor), 1)

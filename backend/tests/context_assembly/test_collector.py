@@ -1,12 +1,6 @@
-"""T3.1 — tests for :mod:`services.context_assembly.collector`.
 
-Uses real MongoDB (no stub). Verifies:
 
-  - Collector loads only Approved DocumentVersion rows (BR-03 / NFR-06).
-  - P is built from the snapshot's pinned policy versions.
-  - R is built from products matching the keywords; falls back to
-    a generic catalogue when keywords are empty.
-"""
+
 from __future__ import annotations
 
 import pytest

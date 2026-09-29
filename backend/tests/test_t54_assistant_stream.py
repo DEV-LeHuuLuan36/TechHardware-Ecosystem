@@ -1,11 +1,6 @@
-"""T5.4 — AssistantQueue end-to-end via the FastAPI router.
 
-The queue is unit-tested in isolation in ``tests/test_t54_queue.py``.
-Here we exercise the wired-up ``/assistant/ask`` and
-``/assistant/ask/stream`` routes through ``TestClient`` so we know the
-dependencies (rate limit, queue, receive disconnect watcher) survive a
-real FastAPI request flow.
-"""
+
+
 from __future__ import annotations
 
 import asyncio
@@ -88,8 +83,8 @@ def fresh_queue(monkeypatch):
 
 
 def test_ask_json_returns_final_response(monkeypatch, fresh_queue):
-    """POST /assistant/ask returns the final response as JSON, preserving
-    the existing contract that T0.2 / T4.x rely on."""
+
+
     app = _build_app()
     _override_current_user(app, "alice")
     _patch_pipeline(monkeypatch)

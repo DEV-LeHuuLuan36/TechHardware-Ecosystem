@@ -1,33 +1,6 @@
-"""T2.2 — KnowledgeSnapshot builder (UC-C01).
 
-Single responsibility: turn the live state of the database
-(DocumentVersion with status=Approved + currently in effect, plus
-approved pricing policies) into one immutable ``KnowledgeSnapshot``
-row whose ``snapshot_version`` increments only when the included set
-or product hash actually changed.
 
-Why this is its own module
---------------------------
-- The Knowledge layer is the contract between document lifecycle
-  (T1.2) and the Context Assembly Algorithm (T3.1). Keeping the
-  builder narrow prevents it from drifting toward "AI prompt logic".
-- Token counting goes through ``LlamaTokenizer`` so the snapshot
-  uses the SAME ground truth the model reports at inference time.
-  BR-11 and the NFR token budget are downstream concerns, but they
-  depend on this number being trustworthy.
 
-Public entry points
--------------------
-- ``rebuild()``               — scan, hash, count, insert one row.
-- ``get_latest_snapshot()``   — convenience for the API layer.
-
-Idempotency
------------
-A rebuild that observes no change versus the previous snapshot
-returns the previous row without inserting a new one. This is what
-makes BR-12 ("snapshot_version tăng") meaningful: a bump means a
-real change, not just a call to ``rebuild()``.
-"""
 from __future__ import annotations
 
 import hashlib
@@ -44,7 +17,7 @@ from core.database import get_database
 logger = logging.getLogger(__name__)
 
 
-# Statuses that count as "currently in effect" for BR-03. Approved
+                                                                  
 # is the steady state; Superseded versions are no longer authoritative.
 _IN_EFFECT_STATUSES = ("Approved",)
 
@@ -54,13 +27,8 @@ def _now() -> datetime:
 
 
 async def _approved_in_effect(now: datetime) -> List[Dict[str, Any]]:
-    """Return DocumentVersion rows where status is Approved and the
-    effective window covers ``now``.
 
-    BR-03: chỉ DocumentVersion ở trạng thái Approved và trong hiệu lực
-    mới được đưa vào ngữ cảnh. The window fields are optional — if
-    neither is set the version is treated as evergreen.
-    """
+
     cursor = document_version_repo.collection.find(
         {"status": {"$in": list(_IN_EFFECT_STATUSES)}}
     )
@@ -80,13 +48,8 @@ async def _approved_in_effect(now: datetime) -> List[Dict[str, Any]]:
 
 
 async def _active_policies(now: datetime) -> List[Dict[str, Any]]:
-    """Approved discount policies whose effective window covers ``now``.
 
-    Kept intentionally narrow — T2.2 records the *fact* that a policy
-    was active at snapshot time, but the actual price computation stays
-    inside the Rule Engine (BR-09, BR-10). Uses the repo's get_active
-    helper so the BR-03 window filter lives in exactly one place.
-    """
+
     try:
         active = await discount_policy_repo.get_active(as_of=now)
     except Exception as exc:
@@ -96,15 +59,8 @@ async def _active_policies(now: datetime) -> List[Dict[str, Any]]:
 
 
 async def _compute_product_hash() -> str:
-    """Stable SHA-256 over the products snapshot.
 
-    Includes the fields that influence AI copilot answers:
-    - Root: id, name, slug, status, brand
-    - variants[]: variant_sku, price, stock_qty
-    T2.1b: removed price/original_price from root (now inside variants).
-    Including variants in the hash ensures a snapshot bump when a variant
-    price or stock changes — LLM must see fresh data after variant edits.
-    """
+
     db = get_database()
     rows: List[Dict[str, Any]] = []
     try:
@@ -155,22 +111,8 @@ async def _compute_product_hash() -> str:
 
 
 def _count_tokens_for_text(text: str, *, cached_token_count: int | None = None) -> int:
-    """Return the real Llama-3.1 token count for ``text``.
 
-    SOURCE OF TRUTH: ``document_versions.token_count`` — written at
-    upload time by :func:`services.document_lifecycle._count_tokens`
-    (which itself delegates to :class:`LocalLlamaTokenizer`). We do
-    NOT re-tokenise here; doing so would re-run BPE for ~22 versions
-    on every rebuild even though the value is already correct on the
-    row. We trust the cached value.
 
-    If a caller passes ``cached_token_count`` we return it verbatim.
-    If the cached value is missing (legacy rows from before this
-    rewrite) we compute once with the real tokenizer and warn so
-    the operator knows to backfill. The previous ``len/4`` heuristic
-    fallback is gone: it drifted 10-30% from the real Llama-3.1 count
-    on Vietnamese prose, silently breaking BR-11.
-    """
     if cached_token_count is not None and int(cached_token_count) > 0:
         return int(cached_token_count)
     if not text:
@@ -220,7 +162,7 @@ class KnowledgeBuilder:
             tokens = _count_tokens_for_text(text, cached_token_count=cached)
             # Backfill: if a legacy version slipped through without a
             # token_count (older code paths), compute once via the
-            # estimate and persist it so future rebuilds are exact.
+                                                                   
             if (cached is None or int(cached) <= 0) and text:
                 version_id = v.get("id") or v.get("_id")
                 if version_id is not None:

@@ -1,8 +1,4 @@
-/**
- * ContextViewer (UC-C05: Transparency Tool)
- *
- * Renders the exact prompt string (C) sent to the LLM for a given message.
- */
+                                                                                                                                       
 import React, { useEffect, useState } from 'react';
 import { Eye, X, Loader2, AlertCircle, FileText, Package, Scale, Zap } from 'lucide-react';
 import { contextAPI, getErrorMessage } from '../services/api';

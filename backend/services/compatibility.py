@@ -1,21 +1,6 @@
-"""T2.1b — Quote / build compatibility service for consumer electronics.
 
-After the domain switch, the old "PC Builder" body no longer applies
-(socket/RAM/PSU have no meaning on phones, watches, earphones).
 
-This service now answers:
 
-  - does each ``BuildItem`` satisfy its category's compatibility
-    rule (accessory_fits, charger wattage, band size, cable type)?
-  - is any item Discontinued (BR-05 blocker)?
-  - is the request build's stock sufficient?
-
-It delegates to the pure functions in :mod:`services.rule_engine` so the
-API and existing tests keep the same public method signature.
-
-T2.1 keeps BR-05: a Discontinued product yields a ``blocker`` Issue
-that flags the build as not-compatible.
-"""
 from __future__ import annotations
 
 from typing import Any, Dict, List
@@ -57,7 +42,7 @@ class CompatibilityService:
 
         # Compatibility checks — operate on (accessory, device), (band, watch),
         # (charger, device), (cable, device). ``facts.py`` knows how to pair
-        # them; here we just pick the first item per role.
+                                                          
         accessory = self._pick(items, product_map, ("accessory", "phu_kien"))
         device = self._pick(
             items,

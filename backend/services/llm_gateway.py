@@ -1,34 +1,6 @@
-"""T3.2 — LLM Gateway.
 
-A single, well-defined adapter between the application and the local
-Ollama runtime. Everything that touches the LLM goes through here so the
-policies in PHAN_TICH_THIET_KE_v2.md (NFR-05, NFR-10, BR-11) are enforced
-in exactly one place.
 
-Contract (TASKLIST.md §T3.2 acceptance criteria):
-    * ``num_ctx`` is sent explicitly to Ollama on every request. We read it
-      from ``core.config.settings.OLLAMA_NUM_CTX`` at construction time so
-      tests can override it through the environment.
-    * If the prompt exceeds ``num_ctx`` we log a WARNING before calling
-      Ollama. Ollama may still truncate; we surface ``truncated=True`` in
-      the result so the caller can react.
-    * Per-request timeout is configurable (``timeout_seconds``). On timeout
-      we return ``LLMResult(ok=False, error_class='timeout')`` within the
-      same timeout window — caller decides what to do next (typically the
-      assistant router swaps to FALLBACK).
-    * Records ``prompt_tokens``, ``completion_tokens``, ``ttft_ms``,
-      ``total_latency_ms``. Ollama returns these as ``prompt_eval_count``,
-      ``eval_count``, ``prompt_eval_duration``, and our own
-      ``time.perf_counter()`` delta.
-    * Never raises out of ``ask()``. Every transport / HTTP / parse
-      failure becomes an ``LLMResult(ok=False, error_class=...)``. This
-      keeps the assistant endpoint deterministic: success -> OK, anything
-      else -> FALLBACK.
 
-This module does NOT compose prompts. The CAA (T3.1) builds the prompt
-via ``services.context_assembly.layout.compose``; the gateway only
-delivers it. It does NOT validate the answer; that is T3.3.
-"""
 from __future__ import annotations
 
 import logging
@@ -70,8 +42,8 @@ class LLMRequest:
     top_p: float = 0.9
     num_predict: int = 600
 
-    # Streaming is supported at the protocol level, but the T3.2
-    # /assistant/ask endpoint does not enable it. Kept here so T4.1 can
+                                                                
+                                                                       
     # flip the flag without touching the gateway code.
     stream: bool = False
 
@@ -104,11 +76,11 @@ class LLMResult:
 
 
 # ---------------------------------------------------------------------------
-# Connection lifecycle (T5.3 follow-up: idle-keepalive + retry on cold conn)
+                                                                            
 # ---------------------------------------------------------------------------
 #
 # Windows closes idle TCP sockets after ~5 minutes of silence. httpx's
-# default ``httpx.Limits`` keeps them alive for 5 minutes too, so the
+                                                                     
 # first request after a long gap lands on a stale connection and raises
 # ``ConnectionResetError`` / ``httpx.RemoteProtocolError`` / ``ReadError``.
 #
@@ -208,15 +180,15 @@ class LLMGateway:
         # Pre-flight: estimate the rendered prompt length so we can warn
         # before Ollama silently truncates. We use the character-based
         # heuristic only — the live ``LlamaTokenizer`` is reserved for
-        # 's budgeter (the authoritative gate for BR-11). Asking
+                                                                
         # the live tokenizer here would multiply the user's perceived
         # FALLBACK wait by the tokenizer's 3-attempt probe when Ollama
-        # is down, which violates NFR-10 (≤ 2s perceived wait).
+                                                               
         #
         # The heuristic over-counts Vietnamese (2.5 chars/token vs the
-        # 4 chars/token English estimate) so it errs on the side of
-        # WARNING the operator; it can never silently allow an
-        # over-budget prompt through because T3.1 budgeter runs first.
+                                                                   
+                                                              
+                                                                      
         flat_prompt = "\n".join((m.get("content") or "") for m in messages)
         approx_tokens = self._heuristic_token_estimate(flat_prompt)
         truncated = approx_tokens > self.num_ctx
@@ -352,7 +324,7 @@ class LLMGateway:
 
         # TTFT approximation: time to process the prompt. Ollama does not
         # expose time-to-first-byte directly, but prompt_eval_duration is
-        # the wall-clock for the prompt phase. Convert ns -> ms.
+                                                                
         ttft_ms: Optional[int] = None
         if isinstance(prompt_eval_duration_ns, (int, float)) and prompt_eval_duration_ns > 0:
             ttft_ms = int(prompt_eval_duration_ns // 1_000_000)
@@ -394,13 +366,8 @@ class LLMGateway:
     # -- transport: keep-alive cap + 1-shot retry --------------------------
 
     def _make_client(self, timeout: float) -> httpx.AsyncClient:
-        """Return a fresh ``AsyncClient`` for this request.
 
-        ``keepalive_expiry`` is set to ``_KEEPALIVE_EXPIRY_SECONDS`` so
-        httpx returns idle connections to the pool AFTER that window,
-        before the host OS silently closes them. Each retry uses a new
-        client to guarantee a clean connection pool.
-        """
+
         return httpx.AsyncClient(
             timeout=timeout,
             limits=httpx.Limits(keepalive_expiry=_KEEPALIVE_EXPIRY_SECONDS),
@@ -470,16 +437,8 @@ class LLMGateway:
 
     @staticmethod
     def _heuristic_token_estimate(text: str) -> int:
-        """Fast, sub-millisecond token estimate for the truncation WARNING.
 
-        Llama-3 tokenises Vietnamese characters at roughly 2.5-3 chars
-        per token (worse than the 4 chars/token English estimate). We
-        use a conservative 2.5 chars/token divisor so we **over**-count
-        for Vietnamese and err on the side of WARNING the operator. The
-        authoritative count is the live ``LlamaTokenizer`` and the
-        T3.1 budgeter; this heuristic only drives the gateway's
-        pre-flight WARNING — it cannot trigger BR-11 by itself.
-        """
+
         if not text:
             return 0
         return max(int(len(text) / 2.5), 1)

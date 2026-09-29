@@ -1,34 +1,6 @@
-"""T3.1 — GIAI ĐOẠN 1: ExtractEntities(q).
 
-Pure, sync, deterministic. Given a Vietnamese sales query, extract:
 
-    product_keywords  — short tokens likely to be product mentions
-    sku_mentions      — literal SKU strings
-    qty               — quantity if the user wrote a number
-    intents           — what the user wants to know
 
-If nothing useful can be extracted, returns :meth:`Entities.empty`
-so the caller (BR-08) can short-circuit with ``NO_DATA`` and skip the
-LLM call entirely.
-
-Design note
------------
-PHAN_TICH_THIET_KE_v2.md §7.3 GIAI ĐOẠN 1 is intentionally vague: it
-says "luật + LLM". We go pure-rule here (no LLM extraction) for two
-reasons:
-
-1. The LLM extractor would be a second LLM call before the main one,
-   doubling latency — and NFR-01 demands TTFT p95 ≤ 8s.
-2. The Rule Engine below is the ground truth for the answer; if the
-   extractor misses a product keyword, the F-block still has it
-   (because the F-block renders facts for every BuildItem, and we
-   fall back to keyword-less "all-products" mode when no keywords
-   are extracted).
-
-When the rule-based extractor proves insufficient in production we
-can layer an LLM extractor on top; the public ``Entities`` shape is
-stable so the swap is cheap.
-"""
 from __future__ import annotations
 
 import re
@@ -40,35 +12,30 @@ from typing import List, Optional
 class IntentKind(str, Enum):
     """Why is the user asking? Drives which facts the F-block needs."""
 
-    COMPATIBILITY = "compatibility"   # "X có vừa Y không"
-    PRICING = "pricing"               # "giá", "bao nhiêu", "chiết khấu"
-    WARRANTY = "warranty"             # "bảo hành", "đổi trả"
-    STOCK = "stock"                   # "còn hàng", "tồn kho"
-    ACCESSORY = "accessory"           # "ốp", "cáp", "sạc", "dây đeo"
+    COMPATIBILITY = "compatibility"                       
+    PRICING = "pricing"                                                 
+    WARRANTY = "warranty"                                    
+    STOCK = "stock"                                          
+    ACCESSORY = "accessory"                                          
     UNKNOWN = "unknown"
 
 
 @dataclass
 class Entities:
-    """Output of GIAI ĐOẠN 1.
 
-    A ``Entities`` with every field empty/zero/``[UNKNOWN]`` represents
-    a query the system cannot route — callers MUST treat this as
-    ``NO_DATA`` and not invoke the LLM (BR-08).
-    """
 
     product_keywords: List[str] = field(default_factory=list)
     sku_mentions: List[str] = field(default_factory=list)
     qty: int = 1
     intents: List[IntentKind] = field(default_factory=lambda: [IntentKind.UNKNOWN])
     raw_query: str = ""
-    #: T5.8-fix — capacity tokens explicitly mentioned by the user
+                                                                  
     #: (e.g. "256GB", "512GB", "1TB"). The collector uses these to
     #: narrow a build_item to the matching variant_sku so the F-block
     #: prices the EXACT variant instead of the first positive one.
     storage: List[str] = field(default_factory=list)
-    #: T5.8-fix — color tokens explicitly mentioned by the user
-    #: (e.g. "Xám", "Đen", "Bạc"). Combined with ``storage`` for variant
+                                                               
+                                                                        
     #: resolution. Empty when the user did not mention a color.
     colors: List[str] = field(default_factory=list)
 
@@ -87,18 +54,13 @@ class Entities:
         if any(i != IntentKind.UNKNOWN for i in self.intents):
             return True
         # A product keyword recognised by our generic-noun regex is
-        # also a reliable signal (it matches a real product type).
+                                                                  
         return any(self._is_real_product_keyword(k) for k in self.product_keywords)
 
     @staticmethod
     def _is_real_product_keyword(keyword: str) -> bool:
-        """A keyword is real if it's a known product noun (from the
-        extractor's _GENERIC_NOUNS regex), not just any 4+ char token.
 
-        We detect that by checking the keyword against the same regex
-        used during extraction — kept in sync by living in the same
-        module.
-        """
+
         from services.context_assembly.extractor import _GENERIC_NOUNS
         return bool(_GENERIC_NOUNS.fullmatch(keyword.lower()))
 
@@ -131,7 +93,7 @@ _INTENT_KEYWORDS: dict = {
     IntentKind.ACCESSORY: ["ốp", "cáp", "sạc", "dây đeo", "adapter", "tai nghe", "bao da"],
 }
 
-#: Generic product word filter — drop stopwords so we don't index "của"/"có".
+                                                                             
 _PRODUCT_STOPWORDS = {
     "có", "không", "là", "của", "và", "một", "những", "cái", "chiếc", "bộ",
     "cho", "tôi", "mình", "em", "anh", "chị", "bạn", "khách", "hàng",
@@ -147,7 +109,7 @@ _GENERIC_NOUNS = re.compile(
     re.IGNORECASE,
 )
 
-#: T5.8-fix — capacity tokens explicitly mentioned by the user.
+                                                               
 #: Match the same set of units the variant catalog uses (GB, TB).
 #: We tolerate optional whitespace between value and unit so "1 TB"
 #: and "1TB" both match.
@@ -156,7 +118,7 @@ _STORAGE_RE = re.compile(
     re.IGNORECASE,
 )
 
-#: T5.8-fix — colour tokens explicitly mentioned by the user.
+                                                             
 #: We keep the set small and Vietnamese-canonical: the variants catalog
 #: uses these spellings. New colours can be added here without touching
 #: the rest of the pipeline.
@@ -173,12 +135,8 @@ _COLOR_RE = re.compile(
 
 
 def _detect_storage(text: str) -> List[str]:
-    """T5.8-fix — return all capacity tokens in the order they appear.
 
-    Each token is normalised to ``"<value><UNIT>"`` so it can be matched
-    directly against ``variant["storage"]``. e.g. "256gb", "512 GB",
-    "1 TB" all become ``["256GB", "512GB", "1TB"]``.
-    """
+
     out: List[str] = []
     for m in _STORAGE_RE.finditer(text):
         val = m.group(1)
@@ -190,11 +148,8 @@ def _detect_storage(text: str) -> List[str]:
 
 
 def _detect_colors(text: str) -> List[str]:
-    """T5.8-fix — return all colour tokens in the order they appear.
 
-    Each token is lower-cased so it can be matched against
-    ``variant["color"]`` after the same normalisation.
-    """
+
     out: List[str] = []
     seen: set = set()
     for m in _COLOR_RE.finditer(text):
@@ -237,13 +192,8 @@ def _detect_intents(text: str) -> List[IntentKind]:
 
 
 def _extract_product_keywords(text: str, *, exclude: Optional[List[str]] = None) -> List[str]:
-    """Return a de-duplicated list of product-related keywords.
 
-    Strategy:
-        1. Pull SKU literals first (they are exact matches).
-        2. Pull generic nouns (iphone, ốp, ...).
-        3. Pull long tokens (length >= 4) that aren't stopwords.
-    """
+
     keywords: List[str] = []
     seen: set = set()
     exclude = set(s.lower() for s in (exclude or []))

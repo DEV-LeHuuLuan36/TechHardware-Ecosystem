@@ -1,9 +1,6 @@
-"""T4.1 A2 — pytest-asyncio test cho _enrich_citations covering all source_types.
 
-BR-10: policy citations are now resolved from ``context_builds.policy_snapshots``,
-not from ``discount_policies``. The fixture creates a synthetic
-``context_builds`` row so tests can exercise the snapshot path.
-"""
+
+
 from __future__ import annotations
 
 from datetime import datetime, timezone
@@ -29,13 +26,8 @@ async def db():
 
 @pytest.fixture
 async def seeded_sample(db):
-    """Seed one document + version + (product/policy already seeded by
-    conftest's _seed_catalog) so the test has data of every source_type.
 
-    Creates a synthetic ``context_builds`` row with policy_snapshots so
-    the BR-10 code path is exercised. Returns
-    (doc, product, policy, context_build_id).
-    """
+
     # Products seeded by conftest's _seed_catalog fixture.
     product = await db["products"].find_one({})
     policy = await db["discount_policies"].find_one({"_id": "POL-SI-BAC"})
@@ -108,7 +100,7 @@ async def seeded_sample(db):
 
 @pytest.mark.asyncio
 async def test_policy_citation_uses_snapshot_tiers(seeded_sample):
-    """BR-10: policy enrichment reads from policy_snapshots, not discount_policies."""
+
     _, _, policy, build_id = seeded_sample
     assert policy["_id"] == "POL-SI-BAC"
 

@@ -1,18 +1,6 @@
-"""T3.1 — GIAI ĐOẠN 3: SelectApprovedDocs + SelectActivePolicies + StructuredRecords.
 
-Pulls the raw ``D``, ``P``, ``R`` candidate sets from the Knowledge
-Snapshot (T2.2) and the products collection, then renders ``R`` as a
-flat text table the LLM can read.
 
-The collector is a thin facade: every read goes through an existing
-repository so we don't duplicate query logic. It is also responsible
-for calling :func:`render_facts` to produce the ``F`` block (GIAI
-ĐOẠN 2 in the design doc, but logically it makes sense to compute F
-last so it can use the products we already loaded for R).
 
-The collector returns a :class:`CollectionPlan` dataclass — every
-later stage treats it as immutable input.
-"""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -43,13 +31,7 @@ class DocCandidate:
 
 @dataclass
 class PolicyVersion:
-    """One approved DiscountPolicy version pinned by the snapshot.
 
-    ``tiers`` and ``approved_at`` were added by the T4.1 BR-10 fix so the
-    orchestrator can persist them into ``context_builds.policy_snapshots``
-    (BR-10/BR-12). They mirror what was actually rendered into the P-block
-    at build time and are NEVER re-read from ``discount_policies`` later.
-    """
 
     policy_id: str
     version_no: int
@@ -73,18 +55,18 @@ class ProductRecord:
     warranty_official_months: Optional[int]
     warranty_import_months: Optional[int]
     model_family: Optional[str]
-    # fix — carry the parsed specs so the BR-09 post-validator can
+                                                                  
     # substitute fabricated specs with the real values from this row.
     # The R-block body also embeds the same ``specs{key=value, ...}``
     # blob (see ``_render_product_record``) so the validator's
-    # textual-R fallback (``_parse_specs_from_r_text``) finds them too.
+                                                                       
     specs: List[Dict[str, Any]] = field(default_factory=list)
     # regression — variants[] holds storage / color / region
-    # because the T2.1b data model keeps them there rather than on
-    # ``specs[]``. The collector surfaces them in the R-block
+                                                                  
+                                                             
     # ``specs{...}`` blob AND on this attribute so the validator's
     # both the textual fallback and the structured-attribute path
-    # can ground them.
+                      
     variants: List[Dict[str, Any]] = field(default_factory=list)
     body: str = ""
     token_count: int = 0
@@ -101,7 +83,7 @@ class CollectionPlan:
     R_token_count: int = 0
     P_token_count: int = 0
     D_token_count: int = 0
-    #: T5.9-fix — the structured :class:`PricingResult` list that fed
+                                                                     
     #: the F-block text in :attr:`F`. Carried through ``BuildPlan``
     #: and ``ContextBuild`` so the post-validator can do VND/% matching
     #: against the canonical numbers instead of regex-parsing the text.
@@ -140,49 +122,13 @@ def _resolve_variant_sku(
     storage: List[str],
     colors: List[str],
 ) -> Optional[str]:
-    """T5.8-fix — resolve which variant_sku (if any) the user's query asked for.
 
-    Returns ``None`` when the query did not mention storage or color, so
-    the caller (and ultimately the F-block renderer) can fall back to
-    the generic "enumerate all variants" path.
 
-    Returns the matching ``variant_sku`` when exactly one variant matches
-    the storage + color constraints, OR when multiple variants match but
-    all carry the SAME positive price (e.g. 256GB in two colours, both
-    at 30M). The user spec: "Nhiều biến thể khớp (vd 256GB có 2 màu
-    cùng giá) → dùng giá đó." So we collapse to one variant and let the
-    discount policy apply.
-
-    Returns ``None`` when multiple variants match with DIFFERENT prices
-    (the user spec: "Nhiều biến thể khớp khác giá → khối F liệt kê TẤT
-    CẢ biến thể kèm giá"). The F-block enumerator then shows each price
-    plus the chiết khấu and per-variant thành tiền.
-
-    Normalisation:
-      - storage tokens are matched case-insensitively against
-        ``variant["storage"]``; "256GB" matches "256GB" or "256gb".
-      - colour tokens are matched DIACRITIC-INSENSITIVELY against
-        ``variant["color"]``; "bac" matches "Bạc", "xam" matches
-        "Xám". The strip happens once here so callers don't have
-        to.
-
-    Preference rules (T5.11):
-      - When the user names a STORAGE value (e.g. "512GB") and the
-        product has exactly one variant carrying that storage, pick
-        that variant regardless of whether the user's colour token
-        matches the variant's colour. Storage match is the strong
-        signal; colour is only used to disambiguate when storage
-        alone picks more than one variant at different prices.
-      - A colour that does NOT match any known variant is ignored
-        entirely (sales staff often mistype colours on mobile,
-        and a non-existent colour must not invalidate a real
-        storage match).
-    """
     if not storage and not colors:
         return None
     storage_norm = [s.strip().upper() for s in storage if s.strip()]
-    # Diacritic-insensitive colour tokens: "bac" -> "bac" so it can
-    # match the variant's "Bạc" which we also strip below.
+                                                                   
+                                                          
     color_norm = [_strip_diacritics(c.strip().lower()) for c in colors if c.strip()]
     color_norm = [c for c in color_norm if c]
     if not storage_norm and not color_norm:
@@ -199,7 +145,7 @@ def _resolve_variant_sku(
         # Colour: if the user gave a colour token, only match when
         # the variant's colour normalises to that token. A colour
         # mismatch does NOT block storage match (see preference
-        # rules above) — it only narrows among storage matches.
+                                                               
         color_ok = (
             not color_norm
             or v_color_norm in color_norm
@@ -208,7 +154,7 @@ def _resolve_variant_sku(
             candidates.append(v)
 
     # storage-first preference. If exactly one variant
-    # matches the user's storage token, take it regardless of colour
+                                                                    
     # alignment. This makes "30 chiec iphone 18 pro 512GB bac" pin
     # to the 512GB variant even if the colour token is unknown.
     storage_only: List[Dict[str, Any]] = []
@@ -245,38 +191,22 @@ def _resolve_variant_sku(
     return None
 
 def _strip_diacritics(s: str) -> str:
-    """T5.11 — drop Vietnamese diacritics for fuzzy colour matching.
 
-    ``Bạc`` -> ``bac``, ``Xám`` -> ``xam``. Uses ``unicodedata`` only
-    (no third-party dep) so it stays light and stable.
-    """
+
     import unicodedata
     nfkd = unicodedata.normalize("NFKD", s)
     return "".join(ch for ch in nfkd if not unicodedata.combining(ch))
 
 def _render_product_record(product: Dict[str, Any]) -> ProductRecord:
-    """Render one product into a ProductRecord (R-block entry).
 
-    T4.3-fix — the body now embeds ``specs{key=value, ...}`` so the
-    BR-09 post-validator (which parses the R-block textually when the
-    structured ``specs`` attribute is empty) sees the real chip, screen
-    size, charging wattage, port, weight, etc. Without this, the
-    LLM can invent specs without the validator being able to spot
-    the fabrication.
 
-    T4.3-regression — ``variants[].storage`` lives on ``variants[]``,
-    not ``specs[]``. We surface every distinct storage value into the
-    ``specs{...}`` blob so the validator can ground them. The full
-    ``variants`` list is also attached to the record so the structured
-    path in the validator can reach it.
-    """
     warranty = product.get("warranty") or {}
     specs_list: List[Dict[str, Any]] = product.get("specs") or []
     variants_list: List[Dict[str, Any]] = product.get("variants") or []
 
     # Render the specs blob: base specs + variant storages.
     # Variant storages are emitted as ``storage='256GB'`` entries so
-    # the R-text parser can resolve them to (value=256, unit=GB).
+                                                                 
     blob_parts: list[str] = []
     for sp in specs_list:
         if not isinstance(sp, dict):
@@ -367,29 +297,8 @@ def _render_specs_blob(specs: list) -> str:
     return "specs{" + ", ".join(parts) + "}"
 
 def _render_policy_record(policy: Dict[str, Any], idx: int) -> PolicyVersion:
-    """Render the policy block (P) of the composed prompt.
 
-    T5.10 — the rendered body now reads as a clean, Sales-facing
-    Vietnamese description instead of leaking internal codes:
 
-      before:
-        - Chính sách: Chiết khấu sỉ theo số lượng (T2.1b) (v1)
-          • tier [1..9] → -0.0%
-          • tier [10..19] → -5.0%
-          ...
-      after:
-        - Áp dụng bậc chiết khấu theo số lượng:
-          • 1–9 chiếc: 0%
-          • 10–19 chiếc: 5%
-          • 20–49 chiếc: 9%
-          • từ 50 chiếc trở lên: 13%
-
-    The display title is read from the policy row's ``display_title``
-    if present (set by the operator-facing policy edit screen) and
-    falls back to ``title``. The Rule Engine still keys the policy
-    by its ``_id`` and ``version_no``; the P-block never prints those
-    codes because they have no Sales-facing meaning.
-    """
     display_title = (
         policy.get("display_title")
         or policy.get("title")
@@ -402,7 +311,7 @@ def _render_policy_record(policy: Dict[str, Any], idx: int) -> PolicyVersion:
         pct = t.get("percent")
         if mn is None or pct is None:
             continue
-        # Vietnamese range label — ``None`` max becomes "từ N chiếc trở lên".
+                                                                             
         if mx is None:
             range_label = f"từ {mn} chiếc trở lên"
         else:
@@ -412,7 +321,7 @@ def _render_policy_record(policy: Dict[str, Any], idx: int) -> PolicyVersion:
         )
     body = "\n".join(body_lines)
     # fix — keep the live tiers + approved_at on the
-    # record so the orchestrator can snapshot them into
+                                                       
     # ``context_builds.policy_snapshots``. Downstream code MUST NOT
     # re-read ``discount_policies``; this field is the audit-of-record.
     raw_tiers = policy.get("tiers") or []
@@ -440,7 +349,7 @@ def _render_policy_record(policy: Dict[str, Any], idx: int) -> PolicyVersion:
 
 # ---------------------------------------------------------------------------
 # Counter shim — budgeter will replace with real counts but collector
-# pre-fills the obvious text sizes so test code can reason about them.
+                                                                      
 # ---------------------------------------------------------------------------
 
 class _CountTokensFn:
@@ -460,17 +369,8 @@ async def collect(
     count_tokens,
     product_keywords_hint: Optional[List[str]] = None,
 ) -> CollectionPlan:
-    """Pull D/P/R/F from the database for the given entities.
 
-    ``count_tokens`` is the LlamaTokenizer wrapper (or a stub in tests).
-    ``product_keywords_hint`` overrides ``entities.product_keywords`` when
-    provided — used by the UI's product-chip selector.
 
-    NFR-06 / BR-03: every DocumentVersion included in ``D`` is
-    ``status == "Approved"`` and within its effective window. The
-    snapshot was already filtered by :func:`knowledge_builder.rebuild`
-    so we trust the ``included_doc_versions`` list verbatim.
-    """
     plan = CollectionPlan(
         entities=entities,
         snapshot_version=int(snapshot.get("snapshot_version") or 0),
@@ -501,7 +401,7 @@ async def collect(
         version_no = int(d.get("version_no") or 0)
         title = str(d.get("title") or "")
         row = next((r for r in loaded_versions if str(r.get("id") or r.get("_id") or "") == vid), None)
-        # / BR-03 — skip any DocumentVersion whose live status is
+                                                                 
         # not Approved. The snapshot row is only a hint; the live DB
         # row is the source of truth.
         if row is None:
@@ -538,7 +438,7 @@ async def collect(
         except Exception:
             row = None
         if not row or row.get("status") != "Approved":
-            # Try the live Active list (BR-06).
+                                               
             actives = await discount_policy_repo.get_active(as_of=_now())
             for cand in actives or []:
                 if str(cand.get("id") or cand.get("_id") or "") == pid:
@@ -555,7 +455,7 @@ async def collect(
         plan.P_token_count += rec.token_count
 
     # If no policy was loaded, leave P empty — F-block still has its own
-    # pricing facts (BR-09/BR-10 traceability is preserved either way).
+                                                                       
 
     # ------------------------------------------------------------------
     # R — load products matching keywords (or all products if none).
@@ -641,8 +541,8 @@ async def collect(
     return plan
 
 def _product_to_facts_input(product: Dict[str, Any]) -> Dict[str, Any]:
-    """Adapter: keep the field set small so the facts renderer only sees
-    what it needs (defensive against future schema drift)."""
+
+
     return {
         "id": str(product.get("id") or product.get("_id") or ""),
         "name": product.get("name"),

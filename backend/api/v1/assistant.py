@@ -1,25 +1,6 @@
-"""T3.2 — HTTP entry point for the Sales assistant.
 
-``POST /api/v1/assistant/ask`` wires the T3.1 Context Assembly Algorithm
-together with the T3.2 LLM Gateway. The endpoint is intentionally thin:
 
-    1. Build context via ``services.context_assembly.build_context``
-       (returns a ``ContextBuild`` carrying mode, tokens, segments, etc.).
-    2. If mode is ``NO_DATA`` (BR-08) we do NOT call the LLM. We return
-       an empty ``answer`` with ``outcome="NO_DATA"`` and the snapshot
-       version the build ran against.
-    3. Otherwise we hand the composed prompt ``C`` to ``llm_gateway.ask``.
-       ``C`` is split by ``layout.split_system_and_prompt``: the rules
-       (voice + anti-fabrication guard) go in a ``system`` message, the
-       retrieved data and the question stay in the user turn. On
-       ``ok=True`` we return ``outcome="OK"``; on ``ok=False`` we
-       render the deterministic Rule-Engine fallback response and
-       return ``outcome="FALLBACK"``.
 
-The endpoint never raises out of ``ask()`` (the gateway swallows all
-transport errors) and never invokes the LLM when BR-08 fires — those
-two properties together cover NFR-10 and BR-08.
-"""
 from __future__ import annotations
 
 import asyncio
@@ -84,7 +65,7 @@ router = APIRouter(prefix="/assistant", tags=["assistant"])
 #: Deterministic, language-stable Rule-Engine fallback message. Returned
 #: verbatim when the LLM is unavailable. Kept short on purpose — the
 #: assistant UI surfaces this as a banner, not a long reply.
-#: T5.11-freeze: must be neutral (no product names, no promo codes,
+                                                                   
 #: no compatibility rules). The numeric facts the user actually
 #: cares about (price, discount, stock) are surfaced separately by
 #: the Rule-Engine F-block attached to this response.
@@ -94,11 +75,11 @@ _RULE_ENGINE_FALLBACK_BODY = (
 )
 
 
-#: T4.1 BR-10 fix — explanatory text shown by the FE CitationPanel
+                                                                  
 #: when a policy citation cannot be resolved from
 #: ``context_builds.policy_snapshots`` (the build was either pinned
 #: before this fix shipped, or the row was written through the NO_DATA
-#: path which skips pinning). Mirrors the T4.4 missing-context notice
+                                                                     
 #: so the FE has a single UX for "we cannot rewind history".
 _POLICY_SNAPSHOT_MISSING_EXCERPT = (
     "Ảnh chụp chính sách chưa được lưu cho câu trả lời này "
@@ -107,14 +88,8 @@ _POLICY_SNAPSHOT_MISSING_EXCERPT = (
 
 
 def _format_policy_tiers_excerpt(tiers: list[dict[str, Any]]) -> str:
-    """Serialise a DiscountPolicy ``tiers`` list into a one-line excerpt.
 
-    Format: ``bậc 1–9: 0.0%; bậc 10–19: 5.0%; bậc 20–49: 9.0%; bậc 50+: 13.0%``
 
-    Tiers with no ``max_qty`` render as ``N+``. Percent is rendered
-    with one decimal. Tiers missing the required fields are skipped
-    silently — the snapshot is a snapshot, we do NOT mutate it.
-    """
     parts: list[str] = []
     for t in tiers or []:
         mn = t.get("min_qty")
@@ -139,9 +114,9 @@ def _format_policy_tiers_excerpt(tiers: list[dict[str, Any]]) -> str:
     return "; ".join(parts) or "Chiết khấu sỉ theo số lượng"
 
 
-#: T3.3 - extract the F-block text from the full context prompt. The
+                                                                    
 #: F-block is bounded by the literal header
-#: ``[SỰ KIỆN ĐÃ XÁC MINH — nguồn: ...]`` and the next ``=== ... ===``
+                                                                      
 #: marker (or end-of-string). We match BOTH em-dash (— U+2014)
 #: and en-dash (– U+2013) so the regex is robust against render_facts
 #: changing its dash character at any point.
@@ -152,15 +127,8 @@ _F_SECTION_END_RE = re.compile(r"=== |\[RÀNG BUỘC")
 
 
 def _extract_f_block(prompt_text: str) -> str:
-    """Pull out the verbatim F-block from ``prompt_text``.
 
-    Matches BOTH em-dash (— U+2014) and en-dash (– U+2013) so the
-    extractor is robust regardless of which dash the render_facts module
-    uses (it changed from en-dash to em-dash at some point).
 
-    Returns ``""`` if the F-block is missing so callers can pass it
-    straight to the validator without branching.
-    """
     if not prompt_text:
         return ""
     # Match whitespace and any of the three common dashes.
@@ -243,26 +211,8 @@ async def _audit_validation(
 
 
 def _build_citations(segments: list[Any]) -> list[tuple[AssistantCitation, float]]:
-    """Map CAA segments to the contract's citation objects.
 
-    Segments come from ``ContextBuild.segments`` and have ``source_type``
-    in {'doc', 'product', 'policy', 'fact'}. The contract schema only
-    allows 'document' | 'product' | 'policy', so 'fact' segments are
-    dropped from citations (they belong to the F block, which is inlined
-    in the prompt but not cited as a document).
 
-    ``title`` and ``excerpt`` are populated from the segment metadata
-    here (not later) so the FE CitationPanel can render immediately
-    without an extra round-trip to ``GET /citations``. The
-    ``_enrich_citations`` step that adds ``approved_at`` still runs
-    later for full provenance.
-
-    Each item in the returned list is ``(citation, bm25_score)`` —
-    the BM25 score is propagated alongside so the downstream
-    :func:`_dedupe_citations_by_source` step can pick the highest-
-    scoring segment's excerpt when several segments cite the same
-    source (T4.1 A1).
-    """
     out: list[tuple[AssistantCitation, float]] = []
     for seg in segments:
         st = getattr(seg, "source_type", None)
@@ -304,25 +254,8 @@ def _build_citations(segments: list[Any]) -> list[tuple[AssistantCitation, float
 def _dedupe_citations_by_source(
     items: list[tuple[AssistantCitation, float]],
 ) -> list[AssistantCitation]:
-    """Merge citations that point to the same source into one row.
 
-    T4.1 A1 — DOS-RAG slices each source into many segments at structural
-    boundaries; without this merge, a single document cited 29 times
-    produces 29 duplicate rows in the FE CitationPanel. We collapse
-    them into one row carrying:
 
-      * ``segment_count``  – how many segments were grounded on this
-        source. UI can show "+28 more" when count > 1.
-      * ``excerpt``        – the excerpt from the segment with the
-        HIGHEST BM25 score (not the first one in input order, which
-        would be the lowest-ranked survivor of DOS-RAG's selection
-        step).
-      * Ordering          – output preserves the position of the FIRST
-        occurrence of each key in the input list.
-
-    Ties on ``bm25_score`` are broken by ``original_order_index`` so the
-    chosen excerpt stays close to the source's natural ordering.
-    """
     if not items:
         return []
 
@@ -364,30 +297,8 @@ async def _enrich_citations(
     *,
     context_build_id: str | None = None,
 ) -> list[AssistantCitationDetail]:
-    """Add display metadata (title, approved_at, source_label) to citations.
 
-    This is what the FE CitationPanel renders as
-    ``Tên tài liệu · v3 · duyệt 01/09/2026``. Each enrichment is best-
-    effort: when the source cannot be resolved we still return the
-    original citation (so the panel can render a fallback label).
 
-    T4.1 BR-10 fix — for ``source_type == "policy"`` we DO NOT query
-    ``discount_policies`` directly anymore. That table is mutable
-    (status, tiers), so re-reading it on every citation lookup
-    silently rewrites history: a policy whose tiers change later
-    would show the new tiers on every citation from a past
-    conversation. Instead we read the immutable
-    ``context_builds.policy_snapshots`` row for this message; that
-    snapshot was captured at build time and never changes. When the
-    snapshot is missing (old row written before this fix), the policy
-    citation surfaces ``title=None`` and an explanatory ``excerpt`` —
-    the panel renders "Ảnh chụp chính sách chưa được lưu cho câu trả
-    lời này" rather than silently falling back to the live policy.
-
-    ``context_build_id`` may be ``None`` (e.g. NO_DATA path with no
-    pinning). In that case we cannot resolve policy history and the
-    panel renders the missing-snapshot notice for policy rows.
-    """
     if not citations:
         return []
 
@@ -520,7 +431,7 @@ async def _enrich_citations(
         except Exception:
             pass
 
-    # --- policies: BR-10 — read from ``context_builds.policy_snapshots``,
+                                                                          
     # never from ``discount_policies``. Snapshot is keyed on
     # (policy_id, version_no); missing entries fall through to the
     # missing-snapshot notice.
@@ -691,7 +602,7 @@ async def _async_recommended_products(query: str, limit: int = 3) -> list[dict[s
         pattern = re.compile("|".join(re.escape(k) for k in keywords), re.IGNORECASE)
         # Discontinued products must never appear in
         # recommendations. Treat missing/legacy `status` field as Active
-        # so data ingested before T2.1b still renders correctly.
+                                                                
         cur = db["products"].find(
             {
                 "name": {"$regex": pattern},
@@ -724,30 +635,11 @@ async def _run_ask_pipeline(
     payload: AssistantAskRequest,
     user: dict,
 ) -> AsyncIterator[dict[str, Any]]:
-    """End-to-end pipeline as an async generator of events.
 
-    Yields an event dict per state change:
 
-    * ``{"type":"status","stage":"context","snapshot_version":...}`` —
-      emitted right after the context build resolves.
-    * ``{"type":"citations","items":[...]}`` — once after the LLM
-      call (or after the NO_DATA path). Same shape as
-      ``AssistantAskResponse.citations``.
-    * ``{"type":"final","response": AssistantAskResponse(...)}`` —
-      emitted exactly once at the end; carries the persisted
-      response the endpoint will return to the client.
-
-    Streaming endpoints forward events verbatim. JSON endpoints
-    collect ``final.response`` and ignore the intermediate events.
-
-    The generator NEVER raises ``HTTPException`` — transport-level
-    errors are reported through ``{"type":"error", ...}`` events so
-    the streaming endpoint can surface them as an SSE ``event: error``
-    frame and the JSON endpoint can render a deterministic FALLBACK.
-    """
     t_start = time.perf_counter()
 
-    # ----- 1. Build context (T3.1) -----------------------------------------
+                                                                             
     from services.context_assembly import ContextBuildOptions, build_context
     from services.context_assembly.layout import split_system_and_prompt
     from services.context_assembly.orchestrator import (
@@ -785,7 +677,7 @@ async def _run_ask_pipeline(
         "snapshot_version": int(build.snapshot_version or 0) or 1,
     }
 
-    # ----- 2. NO_DATA path (BR-08) -----------------------------------------
+                                                                             
     if build.mode == "NO_DATA":
         latency_ms = int((time.perf_counter() - t_start) * 1000)
         no_data_resp = AssistantAskResponse(
@@ -809,7 +701,7 @@ async def _run_ask_pipeline(
         yield {"type": "final", "response": no_data_resp}
         return
 
-    # ----- 3. Call LLM gateway (T3.2) --------------------------------------
+                                                                             
     # the rules half of the prompt is delivered as a *system*
     # message. The same text inside the user turn was read as quoted
     # material: the model answered with the banned openers verbatim and
@@ -839,7 +731,7 @@ async def _run_ask_pipeline(
         # build so the validator can do VND/% matching against the
         # canonical Rule-Engine numbers. The F-block text is still
         # passed for backward compatibility (and for legacy builds
-        # written before T5.9 where the structured list is empty).
+                                                                  
         pricing_results = list(
             getattr(build, "F_pricing_results", []) or []
         )
@@ -925,13 +817,8 @@ async def assistant_ask(
     payload: AssistantAskRequest,
     user: dict = Depends(get_current_user),
 ) -> AssistantAskResponse:
-    """JSON ``/assistant/ask`` — T0.2/T4.x contract.
 
-    Preserved verbatim so existing tests (T4.1, T4.2, …) and the
-    T6 runner keep working. The route goes through the same
-    pipeline as the SSE endpoint; the queue + rate-limit guards
-    apply to both.
-    """
+
     queue = get_assistant_queue()
     user_id = str(user.get("id") or user.get("_id") or user.get("username") or "")
     final_response: AssistantAskResponse | None = None
@@ -1013,15 +900,8 @@ async def assistant_ask_stream(
     user: dict = Depends(get_current_user),
     _rl: None = Depends(rate_limit_assistant_dep),
 ):
-    """T5.4 — SSE variant of ``/assistant/ask`` for the Flutter app.
 
-    Emits Server-Sent Events with the ``event:`` field set to the
-    event ``type`` so the FE can dispatch easily. Heartbeats every
-    15 s keep the Cloudflare Tunnel connection alive during long
-    generations. JSON contract (the ``final`` event) matches
-    ``/assistant/ask`` byte-for-byte so the FE reuses the same
-    parser.
-    """
+
     queue = get_assistant_queue()
     user_id = str(user.get("id") or user.get("_id") or user.get("username") or "")
 
@@ -1062,7 +942,7 @@ async def assistant_ask_stream(
 
 
 # ---------------------------------------------------------------------------
-# Citations retrieval (UC-I02)
+                              
 # ---------------------------------------------------------------------------
 
 @router.get(
@@ -1112,7 +992,7 @@ async def get_message_citations(
 
 
 # ---------------------------------------------------------------------------
-# Feedback (UC-I06)
+                   
 # ---------------------------------------------------------------------------
 
 @router.post(

@@ -1,15 +1,6 @@
-"""T5.1 — Business logic for conversation history and trace.
 
-Separated from the router so it can be unit-tested independently.
 
-UC-L01: History list
-  - SALES   → only own messages (filtered by user_id)
-  - SM / SA → all messages
 
-UC-L02: Trace
-  - SALES_MANAGER, SYSTEM_ADMIN only
-  - Returns full context_build provenance
-"""
 from __future__ import annotations
 
 import re
@@ -39,7 +30,7 @@ def _extract_snippet(text: str | None, max_chars: int = 200) -> Optional[str]:
 
 
 # ---------------------------------------------------------------------------
-# History list (UC-L01)
+                       
 # ---------------------------------------------------------------------------
 
 async def get_message_history(
@@ -96,7 +87,7 @@ async def get_message_history(
 
 
 # ---------------------------------------------------------------------------
-# Trace (UC-L02)
+                
 # ---------------------------------------------------------------------------
 
 async def get_message_trace(
@@ -179,7 +170,7 @@ async def get_message_trace(
                 trace["included_doc_versions"] = doc_vers
                 trace["included_policy_versions"] = snap.get("included_policy_versions") or []
 
-        # Policy snapshots from context_build (BR-10).
+                                                      
         trace["policy_snapshots"] = ctx.get("policy_snapshots") or []
 
         # Citations: build TraceCitation from message.citations + ctx.segments.

@@ -1,8 +1,6 @@
-"""T2.1b — Rule Engine compatibility checks for consumer electronics.
 
-Covers the four new checks (accessory_fits, charger_wattage, band_size,
-cable_type) plus the unchanged BR-05 discontinued check.
-"""
+
+
 from __future__ import annotations
 
 import os
@@ -44,7 +42,7 @@ def _device(name="iPhone 18 Pro", family="iPhone 18 Pro"):
     }
 
 
-# unchanged from T2.1 ------------------------------------------------
+                                                                      
 
 class TestDiscontinued:
     def test_active_passes(self):
@@ -70,7 +68,7 @@ class TestAccessoryFits:
         assert "tương thích" in issue.message.lower() or "vừa" in issue.message.lower()
 
     def test_iphone18_pro_case_does_not_fit_iphone18(self):
-        # Task's example: ốp vừa iPhone 18 Pro nhưng KHÔNG vừa iPhone 18
+                                                                        
         issue = check_accessory_fits(
             _accessory(fits=["iPhone 18 Pro"]),
             _device(family="iPhone 18"),
@@ -121,7 +119,7 @@ class TestChargerWattage:
         assert "không đủ" in issue.message.lower()
 
     def test_charger_over_spec_2x_returns_warning(self):
-        # Củ sạc 200W cho thiết bị chỉ nhận 45W → warning
+                                                         
         issue = check_charger_wattage(self._charger(200), self._device(45))
         assert issue is not None and issue.level == "warning"
         assert "vượt" in issue.message.lower()

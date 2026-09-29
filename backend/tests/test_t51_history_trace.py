@@ -1,12 +1,6 @@
-"""T5.1 — HTTP tests for conversation history (UC-L01) and trace (UC-L02).
 
-Tests cover:
-  - UC-L01 list: SALES sees own messages only, SM/SA sees all
-  - UC-L01 detail: SALES → 404 for others' messages (IDOR), SM/SA → 200
-  - UC-L02 trace: SALES → 403, SM/SA → 200
-  - IDOR: sales_a cannot list or view sales_b's messages
-  - Auth: 401 when no token
-"""
+
+
 from __future__ import annotations
 
 import os
@@ -268,7 +262,7 @@ async def test_sales_manager_can_view_any_message(_seeded_messages):
 
 @pytest.mark.asyncio
 async def test_sales_cannot_call_trace(_seeded_messages):
-    """SALES → 403 on GET /messages/{id}/trace (UC-L02 requires SM/SA)."""
+
     _, _, msg_a, _ = _seeded_messages
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test", timeout=20) as client:
@@ -327,7 +321,7 @@ async def test_system_admin_can_call_trace(_seeded_messages):
 
 @pytest.mark.asyncio
 async def test_trace_returns_policy_snapshots(_seeded_messages):
-    """Trace response includes policy_snapshots (BR-10 contract)."""
+
     _, _, msg_a, _ = _seeded_messages
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test", timeout=20) as client:

@@ -1,18 +1,6 @@
-"""T5.3 unified error envelope.
 
-Every error response from the API — 4xx, 5xx, validation, uncaught
-exception — must share this shape::
 
-    { "error": { "code": str, "message": str, "detail": <any|None> } }
 
-The HTTP status code stays intact. Tests asserting on the old
-``response.json()["detail"]`` shape were updated to read
-``response.json()["error"]["message"]`` instead — string content
-(BR-01, BR-02, BR-09, "Current password is incorrect", etc.) was
-kept verbatim.
-
-Reference: ``docs/TASKLIST.md §T5.3`` (mục 3 — xử lý lỗi thống nhất).
-"""
 from __future__ import annotations
 
 import os
@@ -50,13 +38,13 @@ def _envelope(res: httpx.Response) -> dict:
         f"error.message missing or not a string: {body!r}"
     )
     # detail may be missing only if no structured detail was attached;
-    # if present it must be serialisable (JSON). Don't assert on its type.
+                                                                          
     return err
 
 
 @pytest.mark.asyncio
 async def test_401_unauthorized_envelope():
-    """No token → 401 with envelope. T5.3 mục 3 (401)."""
+
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         res = await client.get("/api/v1/products/")
@@ -68,7 +56,7 @@ async def test_401_unauthorized_envelope():
 
 @pytest.mark.asyncio
 async def test_403_forbidden_envelope():
-    """SALES calling admin endpoint → 403 with envelope + BR-01 message."""
+
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         login = await client.post(
@@ -161,7 +149,7 @@ async def test_400_structured_detail_passthrough():
             },
         )
     # Status may be 400, 404, 422 depending on schema; what matters is the
-    # envelope shape (only check if it succeeded as 400).
+                                                         
     if res.status_code == 400:
         err = _envelope(res)
         assert err["code"] == "HTTP_400"

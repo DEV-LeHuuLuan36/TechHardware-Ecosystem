@@ -1,28 +1,6 @@
-"""T3.1 — GIAI ĐOẠN 4: pick FULL_CONTEXT vs DOS_RAG.
 
-The budgeter owns the BR-11 contract:
 
-    tokens(C) <= B_EFF
 
-It enforces it in three steps:
-
-  1. Sum the static parts F + R + P. If they ALONE exceed B_EFF,
-     raise :class:`ContextBudgetExceeded` — this is a configuration
-     problem, not a runtime one (the corpus is too large to ever fit).
-
-  2. Reserve a small overhead for layout-fixed text (the [CONTEXT
-     BUILD] header, section headings, the anti-hallucination tail,
-     per-D-segment prefixes, the user query, and the joiners
-     between sections). This is the text that lands in ``C`` but is
-     NOT part of any D segment's ``text``; without reserving for it
-     the final ``tokens_used`` would silently exceed ``B_EFF`` (the
-     ``tokens(C) <= B_EFF`` invariant breaks).
-
-  3. Add the FULL_D cost. If the total fits the remaining budget,
-     return ``mode=FULL_CONTEXT`` with D as-is. Otherwise call
-     :func:`dos_rag.select` with the D-budget and return
-     ``mode=DOS_RAG``.
-"""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -50,10 +28,10 @@ _LABEL_HEADINGS = {
     "F": "SỰ KIỆN ĐÃ XÁC MINH (F)",
 }
 
-#: T5.7 — cost of the system half, in real Llama-3.1 BPE tokens.
+                                                                
 #:
 #: This is a per-request CONSTANT (the voice + anti-fabrication rules
-#: do not vary with the query), so it is subtracted from ``B_EFF``
+                                                                  
 #: up front, before a single D segment is chosen. The old code folded
 #: this cost into a synthetic placeholder estimate of the whole prompt
 #: (``_layout_overhead_tokens``), which made the subtraction implicit
@@ -62,7 +40,7 @@ _LABEL_HEADINGS = {
 #:     B_EFF_for_content = B_EFF - system_tokens - user_layout_overhead
 #:
 #: ``layout.SYSTEM_PROMPT`` is the single source of truth, so rewriting
-#: the tail moves this number with it.
+                                      
 _SYSTEM_TOKENS = LocalLlamaTokenizer.count(SYSTEM_PROMPT)
 
 
@@ -75,12 +53,9 @@ _D_PREFIX_SAMPLE = "[#1] sample_document_title_synthetic_dos_rag (v1)\n"
 
 
 class ContextBudgetExceeded(RuntimeError):
-    """Raised when F + R + P alone exceed B_EFF.
 
-    This is a configuration error (the snapshot is too large to ever
-    fit). It is NOT a recoverable runtime condition — the orchestrator
-    surfaces it to the caller as a 500.
-    """
+
+    pass
 
 
 @dataclass
@@ -97,7 +72,7 @@ class BuildPlan:
     D_tokens: int
     B_eff: int
     snapshot_version: int
-    #: T5.9-fix — structured PricingResult list from the F-block
+                                                                
     #: renderer. The post-validator uses this instead of parsing
     #: the rendered text. See ``collector.CollectionPlan.F_pricing_results``.
     F_pricing_results: List[Any] = field(default_factory=list)
@@ -123,32 +98,8 @@ def _layout_overhead_tokens(
     F_text_len: int,
     n_D_segments: int,
 ) -> int:
-    """Count tokens of the USER-side layout-fixed text in ``user``.
 
-    T5.7 — this used to estimate the overhead of the *whole* prompt
-    ``C``, system half included. That double-counted the system cost:
-    the system text was baked into the placeholder estimate here AND
-    is now deducted explicitly via ``_SYSTEM_TOKENS``. The system half
-    is subtracted from ``B_EFF`` before this function runs, so this
-    one must count only what remains in the user turn — the header,
-    the section headings, the per-D-segment prefixes, the question
-    marker, and the question itself. Nothing that lives in the system
-    turn belongs here.
 
-    Layout-fixed text counted here:
-      - The ``[CONTEXT BUILD — snapshot_version=… mode=… B_eff=…]`` header.
-      - Per-section ``=== LABEL ===`` headings + ``\\n\\n`` separators.
-      - Per-D-segment prefix ``[#{oi}] {title} (v{version_no})\\n`` -
-        this is the single largest source of overhead because DOS_RAG
-        may include 100+ segments, each contributing ~20 tokens.
-      - The ``=== CÂU HỎI ===`` marker and the user ``query`` itself.
-
-    We construct the EXACT user string the layout stage will emit
-    (with the given ``_text_len`` placeholders counted verbatim by
-    the same BPE), tokenise once, then subtract the four section
-    lengths. The result is the overhead the budget must reserve so
-    ``token(system) + token(user) <= B_eff`` holds on the wire.
-    """
     # Worst case: all four sections present (FULL_CONTEXT / DOS_RAG
     # both render D + R + P + F if they have content; the budgeter
     # has no view into which is empty, so we assume all present).
@@ -166,7 +117,7 @@ def _layout_overhead_tokens(
         parts.append(f"=== {_LABEL_HEADINGS[label]} ===\n{txt}")
     body = "\n\n".join(parts)
     header = f"[CONTEXT BUILD — snapshot_version={snapshot_version}  mode={mode}  B_eff={B_eff}]"
-    # NOTE: the system half is NOT reconstructed here — it is charged
+                                                                     
     # separately via ``_SYSTEM_TOKENS`` so the two reservations cannot
     # overlap. The user string ends at the question.
     full = "\n".join([
@@ -239,8 +190,8 @@ def choose(
     #
     # Previously this cost was hidden inside a synthetic placeholder
     # estimate of the whole prompt, so nothing in the code could assert
-    # that it had been subtracted before selection — the invariant was
-    # "we hope the estimate covered it". Now it is explicit and
+                                                                      
+                                                               
     # testable: system is subtracted here, the user-side layout
     # overhead below, and only what is left may go to content.
     system_cost = _SYSTEM_TOKENS
@@ -254,7 +205,7 @@ def choose(
     P_text_len = sum(len(getattr(p, "body", "") or "") for p in plan_in.P)
     F_text_len = len(plan_in.F or "")
     # n_D_segments is the DOS_RAG worst-case count if DOS_RAG fires,
-    # or the FULL_CONTEXT count if it does not. We use len(plan_in.D)
+                                                                     
     # because the budgeter has not yet decided: the per-segment
     # prefix overhead is roughly proportional to the number of
     # segments we will eventually render, regardless of mode.

@@ -1,12 +1,6 @@
-"""T3.1 — tests for :mod:`services.context_assembly.pinning`.
 
-Verifies:
 
-  - Every included segment carries ``version_no`` (NFR-06) when
-    source_type is doc/policy (fact/product may have null).
-  - ``snapshot_version`` is recorded.
-  - The persisted row round-trips through the repo.
-"""
+
 from __future__ import annotations
 
 import pytest

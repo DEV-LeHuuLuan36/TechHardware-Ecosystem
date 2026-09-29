@@ -1,67 +1,6 @@
-"""T5.4 — Assistant queue with heartbeats.
 
-Why this exists
----------------
 
-The single Ollama daemon running on the RTX 3050 4GB cannot serve
-two concurrent requests without thrashing VRAM. ``llama3.1:8b``
-eats most of the available 4 GB once the model is resident; a
-second concurrent chat spawns a second context window and the
-driver either fails or serialises everything at the kernel level.
 
-We therefore serialise Ollama calls behind a single
-``asyncio.Lock`` and only ever have **one** request executing at a
-time. While that single request is running, additional callers are
-parked in an in-memory FIFO keyed by ``user_id`` so the front-end
-can show a queue position.
-
-Concurrent model output and Cloudflare timeouts
------------------------------------------------
-
-Cloudflare drops idle connections after ~100 seconds. The
-``POST /assistant/ask/stream`` endpoint opens an SSE stream and
-must emit bytes often enough to keep the tunnel alive, otherwise
-the user sees a 524 timeout.
-
-Two failure modes:
-
-1. **Queued state.** The user waited in line for the previous
-   caller. The first byte MUST be sent within ~1 s of the request
-   arriving so the client UI can render "queue position: 2".
-2. **Generating state.** The lock was acquired and we are now
-   talking to Ollama. ``llama3.1:8b`` produces the first token in
-   0.5-3 s on this hardware but can take 5-10 s for the first
-   long-form answer; even then we MUST keep heartbeating every
-   15 s until the first text chunk lands.
-
-The queue sends two heartbeat types:
-
-* ``{"type":"queued","position":N}`` — emitted within ~1 s of
-  acceptance when the lock is held.
-* ``{"type":"generating"}`` — emitted the instant the lock is
-  acquired and Ollama is being called.
-* ``{"type":"heartbeat"}`` — emitted every 15 s until the first
-  content chunk lands (covers both queued and generating).
-
-Client disconnect handling
---------------------------
-
-The ``Request`` object exposes a ``receive()`` channel that yields
-``{"type":"http.disconnect"}`` once the client closes the socket.
-We listen on that channel inside the queue generator. If the
-client goes away while queued, we drop ourselves from the wait
-list and re-number every remaining waiter's position so the next
-caller sees an accurate ``position`` field. If the client goes
-away while generating, we abort the upstream Ollama call to free
-the lock promptly.
-
-Cancellation invariant
-----------------------
-
-Both the queue removal AND the in-flight tracker MUST release in
-``finally`` so a single disconnects-with-error path cannot leave
-the system wedged.
-"""
 from __future__ import annotations
 
 import asyncio
@@ -80,13 +19,8 @@ from core.config import settings
 
 @dataclass
 class _Waiter:
-    """A parked caller waiting for the Ollama lock.
 
-    The ``ready`` event is awaited by the queue runner. We set it
-    when the runner grants the lock to this waiter. ``cancelled``
-    flips to ``True`` when the client disconnects so the runner
-    can short-circuit the wait.
-    """
+
     user_id: str
     ready: asyncio.Event = field(default_factory=asyncio.Event)
     cancelled: bool = False
@@ -94,13 +28,8 @@ class _Waiter:
 
 @dataclass
 class ActiveRequest:
-    """An in-flight call to Ollama.
 
-    Stored in ``_active`` so the next caller can decide whether to
-    queue or refuse. We keep the asyncio.Task so a future iteration
-    can cancel it if needed (currently unused — disconnects abort
-    via the receive() channel directly).
-    """
+
     user_id: str
     started_at: float
     task: asyncio.Task
@@ -165,17 +94,8 @@ class AssistantQueue:
         upstream: Callable[[], Awaitable[AsyncIterator[dict]]],
         receive: Callable[[], Awaitable[dict]],
     ) -> AsyncIterator[dict]:
-        """Run ``upstream`` under the global Ollama lock with heartbeats.
 
-        ``upstream`` is a callable that returns an async iterator
-        of events when invoked; we call it AFTER acquiring the
-        lock so the queued/generating distinction matches what the
-        client sees.
 
-        ``receive`` is the ASGI ``receive`` callable of the request.
-        We poll it so we can detect client disconnects and abandon
-        the queue position promptly.
-        """
         if self.has_user(user_id):
             yield {
                 "type": "error",
@@ -260,7 +180,7 @@ class AssistantQueue:
             yield {"type": "generating"}
 
             # Wrap the upstream async generator in a dedicated
-            # pump Task so we can ``cancel()`` it from the
+                                                          
             # outside when the client disconnects mid-generation.
             # Generator ``aclose()`` only injects ``GeneratorExit``
             # which does not interrupt a coroutine parked on an
@@ -375,7 +295,7 @@ class AssistantQueue:
             except (asyncio.CancelledError, Exception):
                 pass
             # Defensive: if we somehow exited with the lock held,
-            # release it now.
+                             
             if acquired:
                 try:
                     self._lock.release()
@@ -403,16 +323,8 @@ class AssistantQueue:
         waiter: _Waiter,
         receive: Callable[[], Awaitable[dict]],
     ) -> None:
-        """Poll the ASGI receive channel for ``http.disconnect``.
 
-        When seen, mark the waiter cancelled so the queue runner
-        drops it on the next pass. We also nudge every OTHER waiter
-        by updating their position: the queue is still a list, so
-        removing a cancelled entry happens in ``stream`` itself
-        before the next call yields a ``queued`` event. The tests
-        exercise the ``queue_position()`` snapshot to confirm the
-        surviving waiter sees a smaller number.
-        """
+
         try:
             while True:
                 msg = await receive()
@@ -429,25 +341,7 @@ class AssistantQueue:
 
 
 class _UpstreamPump:
-    """Pump the upstream async generator events into an asyncio.Queue.
 
-    The queue runner needs to await the next upstream event so that
-    a cancellation watcher can short-circuit a slow ``await`` (e.g.
-    the LLM spending seconds thinking before its first yield).
-    Awaiting ``gen.__anext__()`` directly works for happy-path, but
-    a long-blocking ``__anext__()`` cannot be interrupted from the
-    outside — the runner would have to cancel whichever task is
-    awaiting it, which is itself.
-
-    This pump runs the upstream ``async for`` in a dedicated Task
-    that pushes events into an ``asyncio.Queue``. The runner's
-    "wait for next event" path is then ``await queue.get()``, which
-    is trivially cancellable. When the watcher wins the race, we
-    cancel the pump task; ``Task.cancel()`` raises
-    ``CancelledError`` into the upstream's currently-running
-    coroutine, which unwinds promptly and lets the queue
-    ``finally`` release the Ollama lock.
-    """
 
     _SENTINEL_DONE = object()
 

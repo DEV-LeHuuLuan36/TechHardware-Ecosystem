@@ -1,21 +1,6 @@
-"""T3.3 - Unit tests for ``services.answer_validator``.
 
-Pure tests, no Mongo, no FastAPI. We exercise the four behaviours
-required by the T3.3 acceptance checklist:
 
-  1. ``RULE_NUMERIC_MISMATCH`` - LLM quote of a discount %
-     that is NOT in the F-block gets replaced with the closest
-     F-block value, outcome=CORRECTED.
-  2. ``RULE_HALLUCINATED_PRODUCT`` - LLM mentions a product
-     not in the R-set; a flag is raised.
-  3. ``RULE_NO_CITATIONS`` - non-empty answer with no citations
-     triggers CORRECTED and the 'chua co can cu day du' warning.
-  4. FALLBACK / NO_DATA - validator is skipped entirely.
 
-Plus a few safety guard tests:
-  * SKU-shaped numbers stay untouched.
-  * Numbers outside financial sentences stay untouched.
-"""
 from __future__ import annotations
 
 import os
@@ -54,9 +39,9 @@ class _FakeBuild:
 
 
 # Common F-block used across most tests. Numbers that the LLM should
-# match against. We use real Vietnamese characters (``đ``, ``ă``,
-# ``â`` …) because the production ``render_facts`` always emits them;
-# the validator's regexes expect them.
+                                                                 
+                                                                     
+                                      
 F_BLOCK_OK = (
     "[SỰ KIỆN ĐÃ XÁC MINH - nguồn: snapshot v1]\n"
     "--- GIÁ & CHIẾT KHẤU ---\n"
@@ -121,7 +106,7 @@ async def test_numeric_mismatch_total_vnd_is_replaced():
         llm_outcome="OK",
     )
     assert out.outcome == "CORRECTED"
-    # total 1.000.000d does not appear in F, so it must be replaced
+                                                                   
     assert "1.000.000d" not in out.corrected_answer
     num_findings = [f for f in out.findings if f.rule == RULE_NUMERIC_MISMATCH]
     assert any(f.field == "unit_price_vnd" for f in num_findings)
@@ -183,7 +168,7 @@ async def test_hallucinated_product_flagged():
     assert hal, "expected at least one hallucinated_product finding"
     # The warning text bubbles up
     assert any("hallucinated product name" in w for w in out.warnings)
-    # No textual rewrite for a hallucination flag (it is warning-only)
+                                                                      
     assert "iPhone 99 Ultra" in out.corrected_answer
 
 
@@ -193,12 +178,8 @@ async def test_hallucinated_product_flagged():
 
 @pytest.mark.asyncio
 async def test_no_citations_warning_is_emitted():
-    """Pure-warning rule: NO_CITATIONS raises a finding + warning but
-    does NOT escalate outcome (the contract requires CORRECTED to come
-    with a non-empty ``corrected_fields[]``).
 
-    See T3.3 plan 3.4: 'citations rong -> warning only'.
-    """
+
     build = _build_with_products(["iPhone 18 Pro"])
     clean = (
         "iPhone 18 Pro, chiet khau 9%, thanh tien 818.727.000d."
@@ -264,12 +245,10 @@ async def test_no_data_skips_validator():
 
 @pytest.mark.asyncio
 async def test_fallback_guard_when_answer_shows_zero_price():
-    """When the LLM wrote real prices but the validator replaced them with
-    0 (e.g. because the F-block was empty / wrong), the validator must
-    escalate to FALLBACK and return the F-block facts, NOT the corrupted
-    answer."""
+
+
     build = _build_with_products(["iPhone 18 Pro"])
-    # Simulate: LLM wrote "Giá 0 sp" — a corrupted answer showing 0.
+                                                                    
     corrupted = "Giá niêm yết: 0 sp."
     f_block = (
         "[SỰ KIỆN ĐÃ XÁC MINH — nguồn: snapshot v1]\n"
@@ -288,7 +267,7 @@ async def test_fallback_guard_when_answer_shows_zero_price():
     assert out.outcome == "FALLBACK"
     # The F-block facts (with real prices) must appear.
     assert "29.990.000" in out.corrected_answer
-    # The corrupted answer text ("Giá niêm yết: 0 sp.") must NOT be present.
+                                                                            
     assert "Giá niêm yết: 0 sp." not in out.corrected_answer
     assert any("validator replaced prices with 0" in w for w in out.warnings)
 
@@ -339,9 +318,8 @@ def test_vnd_close_rejects_large_diff():
 # ---------------------------------------------------------------------------
 
 def test_zero_money_guard_no_space_does_not_trigger():
-    """The guard must NOT fire on "0sp" (no whitespace between digit and
-    unit) — that pattern appears in normal prose ("đơn 30sp", "từ 0sp...")
-    and would be a false positive."""
+
+
     from services.answer_validator import _reply_has_zero_money_when_f_has_numbers
     assert not _reply_has_zero_money_when_f_has_numbers(
         "Đơn hàng từ 0sp đến 30sp.", [818_727_000]
@@ -357,9 +335,8 @@ def test_zero_money_guard_with_space_triggers():
 
 
 def test_zero_money_guard_empty_f_does_not_trigger():
-    """The guard must NOT fire when F-block has no VND numbers (nothing
-    to compare against, so a "0 sp" in the answer is not necessarily
-    wrong — it could be a legitimate zero-stock notice)."""
+
+
     from services.answer_validator import _reply_has_zero_money_when_f_has_numbers
     assert not _reply_has_zero_money_when_f_has_numbers(
         "Giá niêm yết: 0 sp.", []  # empty F-block

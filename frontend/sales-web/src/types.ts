@@ -1,6 +1,6 @@
 // switched from PC components to finished consumer electronics.
 // Old fields (socket, memory, tdp_watts, wattage, form_factor, scalar price/stock,
-// warranty_months) are gone; the new shape mirrors the T2.1b product schema.
+                                                                              
 
 export interface Variant {
   variant_sku: string;
@@ -56,9 +56,7 @@ export interface Category {
   product_count?: number;
 }
 
-// ---------------------------------------------------------------------------
-// Assistant (UC-I01, UC-I02, UC-I06)
-// ---------------------------------------------------------------------------
+
 
 export type AssistantOutcome = 'OK' | 'NO_DATA' | 'FALLBACK' | 'CORRECTED';
 export type AssistantMode = 'FULL_CONTEXT' | 'DOS_RAG' | 'FALLBACK';
@@ -113,9 +111,7 @@ export interface FeedbackResponse {
   message_id: string;
 }
 
-// ---------------------------------------------------------------------------
-// UC-C05: Context Viewer (Transparency Tool)
-// ---------------------------------------------------------------------------
+
 
 export interface ContextSegmentMeta {
   source_type: 'doc' | 'product' | 'policy' | 'fact';
@@ -143,25 +139,17 @@ export interface ContextBuildData {
   D_size: number;
   /** Full prompt string actually sent to the LLM. */
   C: string;
-  /**
-   * the system half, exactly as delivered to the LLM.
-   * `null` on records written before T5.7; treat as "not recorded".
-   */
+                                                                                                                                          
   system_prompt: string | null;
-  /**
-   * the user half: retrieved data (D/R/P/F) + question.
-   * `null` on records written before T5.7.
-   */
+                                                                                                                   
   user_prompt: string | null;
-  /** T5.7 — tokens in the system half. `tokens_used` is the sum. */
+                                                                    
   system_tokens: number;
-  /** T5.7 — tokens in the user half. */
+                                        
   user_tokens: number;
 }
 
-// ---------------------------------------------------------------------------
-// History (UC-L01) and Trace (UC-L02)
-// ---------------------------------------------------------------------------
+
 
 export interface MessageListItem {
   message_id: string;

@@ -1,28 +1,6 @@
-"""T3.1 — DOS_RAG branch of GIAI ĐOẠN 4.
 
-When the budgeter decides the plan does not fit in FULL_CONTEXT, this
-module:
 
-  a) Splits each DocumentCandidate text into ``DocSegment`` chunks at
-     STRUCTURAL boundaries (Markdown heading / numbered sections /
-     tables). We never slice mid-paragraph or by character count.
 
-  b) Scores every chunk against the query with BM25 (tokenised with
-     underthesea for Vietnamese, falling back to pyvi, falling back
-     to a whitespace tokenizer).
-
-  c) Greedily selects segments in descending score order until the
-     cumulative token cost reaches the D-budget. Priority is recall,
-     not precision — we over-fetch then truncate.
-
-  d) Re-orders the SELECTED segments by ``original_order_index``
-     ascending so the layout stage sees them in their original
-     document order. **This is the defining move of DOS-RAG** (see
-     PHAN_TICH_THIET_KE_v2.md §7.3.1 (d)).
-
-  e) F, R, P are NOT touched here — the budgeter ensures they fit
-     before invoking this module.
-"""
 from __future__ import annotations
 
 import re
@@ -132,14 +110,8 @@ _TABLE_ROW_RE = re.compile(r"^\s*\|.*\|\s*$")
 
 
 def _split_structural(text: str) -> List[str]:
-    """Split a document at structural boundaries.
 
-    Rules:
-        - Each Markdown heading is a chunk start.
-        - Each Markdown table is preserved whole (rows glued together).
-        - Empty lines are tolerated; consecutive small paragraphs share
-          a chunk if there's no heading between them.
-    """
+
     if not text or not text.strip():
         return []
 
@@ -221,31 +193,8 @@ def score_segments(
     query: str,
     count_tokens: Callable[[str], int],
 ) -> List[DocSegment]:
-    """Fill ``token_count`` and ``bm25_score`` for every segment.
 
-    BM25 corpus = segment texts tokenised in Vietnamese.
-    BM25 query  = the raw user query tokenised the same way.
 
-    ``seg.token_count`` is the COST the segment will contribute to
-    the final prompt ``C`` once rendered, not the cost of the raw
-    segment text alone. The layout stage prefixes each segment with
-    ``[#{oi}] {title} (v{version_no})\\n``; without counting this
-    prefix the budgeter under-reserves and ``tokens_used`` silently
-    exceeds ``B_EFF``. We use a fixed conservative prefix size —
-    ~24 BPE tokens on a representative knowledge title — so the
-    segment-level ``token_count`` is in the same units as the
-    final pinned ``tokens_used``.
-
-    Performance note
-    ----------------
-    This previously called ``count_tokens(seg.text)`` once per segment
-    (~165 segments in a typical DOS_RAG build), which paid the Python
-    call overhead 165 times even when the underlying BPE encoder was
-    already a Rust worker. Now we sniff for a batch-capable counter
-    (anything that exposes ``count_batch``) and use it. Falling back
-    to a loop is identical in result and acceptable when the counter
-    only supports per-call counting.
-    """
     query_tokens = _tokenize_vi(query)
     if not segments:
         return segments
@@ -284,16 +233,8 @@ def select(
     *,
     D_budget_tokens: int,
 ) -> List[DocSegment]:
-    """Select segments under ``D_budget_tokens``.
 
-    1. Sort by bm25_score desc.
-    2. Greedy add until budget exhausted (over-fetch then truncate).
-       A single segment that is itself LARGER than the D-budget is
-       skipped — never partially rendered (BR-11). The caller will
-       get fewer segments rather than an over-budget build.
-    3. Re-order by ``original_order_index`` asc, then by ``chunk_index``
-       asc. **This is the defining move of DOS-RAG** (see §7.3.1 (d)).
-    """
+
     if D_budget_tokens <= 0 or not segments:
         return []
 
@@ -308,7 +249,7 @@ def select(
     for seg in ranked:
         cost = max(seg.token_count, 1)
         # a single segment that doesn't fit the D-budget MUST NOT
-        # be partially included. Skip it and move on.
+                                                     
         if cost > D_budget_tokens:
             continue
         if used + cost > D_budget_tokens and selected:

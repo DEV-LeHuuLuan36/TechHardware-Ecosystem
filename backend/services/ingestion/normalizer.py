@@ -1,17 +1,6 @@
-"""Text normalizer for ingestion (T1.2b).
 
-Rules (kept conservative on purpose — never silently drop user content):
-1. Strip UTF-8 BOM and zero-width characters.
-2. ``\\r\\n`` and bare ``\\r`` → ``\\n``.
-3. Strip trailing whitespace on each line; collapse runs of spaces to one.
-4. Strip printable control characters except ``\\n`` and ``\\t``.
-5. Replace ``\\.\\.\\.+`` with a single ellipsis glyph (saves tokens).
-6. Final strip of leading/trailing whitespace.
 
-The function is intentionally synchronous and pure so it can be unit
-tested with no fixtures and called from ingestion paths that don't
-otherwise need an async database connection.
-"""
+
 from __future__ import annotations
 
 import re
@@ -27,12 +16,8 @@ _DOT_RUN_RE = re.compile(r"\.{3,}")
 
 
 def normalize(text: str) -> str:
-    """Return the normalizer-normalised version of ``text``.
 
-    Empty / None input returns an empty string. The normalizer never
-    raises on binary garbage; instead it strips control chars and keeps
-    whatever printable bytes remain.
-    """
+
     if not text:
         return ""
     out = unicodedata.normalize("NFC", text)

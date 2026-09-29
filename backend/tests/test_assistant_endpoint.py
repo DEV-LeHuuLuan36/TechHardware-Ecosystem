@@ -1,19 +1,6 @@
-"""T3.2 — Tests for the ``/api/v1/assistant/ask`` endpoint.
 
-Validates the integration of T3.1 (Context Assembly) with T3.2 (LLM
-Gateway) at the HTTP layer:
 
-    * NO_DATA path: a query with no extractable entities returns
-      ``outcome="NO_DATA"`` and ``answer=""``; the LLM is never called.
-    * FALLBACK path: when the LLM gateway fails, the endpoint returns
-      ``outcome="FALLBACK"`` with a deterministic Rule-Engine answer.
-    * OK path: when the LLM gateway succeeds, ``outcome="OK"`` with
-      ``answer`` mirroring the gateway's response.
-    * The response payload is shape-compatible with
-      ``contracts/assistant_ask_response.schema.json`` (validated via the
-      bundled ``scripts/validate_contracts.py`` validators when
-      ``jsonschema`` is available).
-"""
+
 from __future__ import annotations
 
 import json
@@ -47,23 +34,8 @@ async def _lifespan():
 
 @pytest.fixture
 async def snapshot_ready():
-    """Ensure a Knowledge Snapshot exists for the duration of the test.
 
-    The CAA orchestrator (T3.1) raises ``SnapshotNotBuilt`` when no
-    snapshot row is present, which the assistant endpoint translates
-    to HTTP 503. Several T3.2 tests need the OK/FALLBACK path which
-    requires a snapshot to be available.
 
-    T5.9-fix — the catalog seed (``tests/conftest.py::_seed_catalog``)
-    already inserts a full iPhone 18 Pro product line at
-    30.000.000đ/sp (the canonical product that the post-validator is
-    expected to ground against). We do NOT seed an extra "Titan"
-    variant here — doing so creates a SECOND iPhone 18 Pro 256GB
-    product with a DIFFERENT price, which polluted the F-block and
-    made the post-validator match against the wrong canonical
-    numbers in 2026-09-28. Keep this fixture focused on snapshot
-    lifecycle only.
-    """
     from services.knowledge_builder import knowledge_builder
 
     snapshot = await knowledge_builder.rebuild()
@@ -89,10 +61,8 @@ def _auth_headers(token: str) -> dict:
 
 @pytest.mark.asyncio
 async def test_assistant_ask_no_data_returns_br08_outcome(monkeypatch, snapshot_ready):
-    """A query with no entities returns NO_DATA without invoking the LLM.
 
-    We monkeypatch ``llm_gateway.ask`` to assert it is never called.
-    """
+
     called = {"count": 0}
 
     async def _fail_if_called(*args, **kwargs):  # noqa: ARG001
@@ -165,9 +135,9 @@ async def test_assistant_ask_fallback_when_llm_down(monkeypatch, snapshot_ready)
     assert body["outcome"] == "FALLBACK", body
     assert body["mode"] == "FALLBACK"
     # freeze: the fallback answer is the single neutral sentence
-    # "Hệ thống tạm thời chưa soạn được câu trả lời...". The Rule
+                                                                 
     # Engine F-block carries the numbers separately and is not in
-    # ``answer``; it is in the per-segment / per-citation payload.
+                                                                  
     assert "Hệ thống tạm thời chưa soạn được câu trả lời" in body["answer"], body
     # Warning should indicate the failure class.
     assert any("llm_unavailable" in w for w in body["warnings"]), body
@@ -192,7 +162,7 @@ async def test_assistant_ask_ok_when_llm_responds(monkeypatch, snapshot_ready):
     async def _fake_ask(req):  # noqa: ARG001
         # real Llama-3.1 BPE in the budgeter means the F-block
         # now carries the full discount tier table from the snapshot.
-        # The Post-Validator (T3.3 BR-07) parses that table and would
+                                                                     
         # rewrite any quoted % that does not match the rule engine.
         # For qty=30 the matching tier is [20..49] → 9%. We quote 9%
         # so the answer passes the validator unmodified and the
@@ -222,7 +192,7 @@ async def test_assistant_ask_ok_when_llm_responds(monkeypatch, snapshot_ready):
 
     assert res.status_code == 200, res.text
     body = res.json()
-    # The Post-Validator (T3.3 / T4.3) MUST keep the response at
+                                                                
     # ``outcome == "OK"`` for an answer whose only technical specs
     # (256GB, iPhone 18 Pro) are present in the R-block. Anything else
     # is a regression — the validator must NOT mark DB-grounded specs
@@ -322,7 +292,7 @@ async def test_assistant_ask_requires_auth():
 
 
 # ---------------------------------------------------------------------------
-# 6) T3.3 - LLM quotes a wrong discount % -> Post-Validator rewrites it,
+                                                                        
 #    outcome becomes CORRECTED, corrected_fields[] populated, and
 #    audit_logs gets a 'post_validator_can_thiep' row.
 # ---------------------------------------------------------------------------
@@ -331,36 +301,14 @@ async def test_assistant_ask_requires_auth():
 async def test_assistant_ask_post_validator_corrections(
     monkeypatch, snapshot_ready
 ):
-    """The endpoint rewrites a wrong quoted discount % AND a wrong
-    total to the canonical Rule-Engine numbers and marks the response
-    as CORRECTED (T3.3 / BR-07).
 
-    Strategy (T5.9-fix):
-      * Do NOT monkeypatch ``compose`` to inject a fake F-block text.
-        The old approach was the root cause of the 2026-09-28 bug:
-        the F-block renderer started emitting per-variant price lines
-        ("Giá 256GB-TITAN-VN/256GB/Titan: 29,990,000đ/sp") and the
-        validator's regex-based number extraction picked up the WRONG
-        numbers from unrelated products in the same F-block.
-      * Use the REAL ``render_facts`` output. The validator now
-        consumes ``build.F_pricing_results`` (the structured
-        PricingResult list) directly. For iPhone 18 Pro 256GB at
-        qty=30 the canonical numbers are:
-            - list_price        = 30_000_000
-            - discount_percent  = 9
-            - total_price       = 819_000_000
-      * Make the LLM quote a wrong % (20%) AND a wrong total
-        (818.727.000). The validator MUST replace both with the
-        canonical numbers from the structured PricingResult list,
-        NOT from the rendered text.
-      * Verify the response shape and the audit_logs row.
-    """
+
     from services import llm_gateway as _gw
     from services.llm_gateway import LLMResult
 
     async def _fake_ask(req):  # noqa: ARG001
         # LLM claims a 20% discount (WRONG; canonical is 9%) AND a
-        # wrong total of 818.727.000đ (canonical is 819.000.000đ).
+                                                                  
         # The validator must replace BOTH with the canonical
         # numbers from build.F_pricing_results.
         return LLMResult(
@@ -424,7 +372,7 @@ async def test_assistant_ask_post_validator_corrections(
 
 
 # ---------------------------------------------------------------------------
-# 7) T5.9 — Validator MUST receive the structured PricingResult list.
+                                                                     
 #
 # This test pins the data contract: build.F_pricing_results MUST
 # contain a row whose canonical numbers match what render_facts
@@ -435,26 +383,18 @@ async def test_assistant_ask_post_validator_corrections(
 #     total_price       = 819_000_000
 #
 # If a future commit changes the F-block text format again (the
-# change in 5f704f8 was the trigger for T5.9), this test will go
+                                                                
 # red and force whoever changed the renderer to also update the
 # validator's structured-pricing path. Without this guard, the
-# validator's text-based regex silently breaks (T5.9 BR-07).
+                                                            
 # ---------------------------------------------------------------------------
 
 @pytest.mark.asyncio
 async def test_assistant_ask_validator_receives_structured_pricing_results(
     monkeypatch, snapshot_ready
 ):
-    """The validator MUST receive build.F_pricing_results with the
-    canonical numbers from render_facts, NOT just the rendered text.
 
-    Drives the full /ask endpoint with a fake LLM and inspects the
-    DB row written by ``messages_repo.create`` — that row carries
-    the ``corrected_fields`` list, which is the visible side-effect
-    of the validator having run with structured data. We also
-    directly invoke ``validate_answer`` via a monkeypatched shim so
-    we can assert what arguments it was called with.
-    """
+
     from services import llm_gateway as _gw
     from services.llm_gateway import LLMResult
 
@@ -515,9 +455,9 @@ async def test_assistant_ask_validator_receives_structured_pricing_results(
         "the silent failure mode T5.9 fixes."
     )
 
-    # Locate the PricingResult row for iPhone 18 Pro 256GB (Xám).
+                                                                 
     # The seed has multiple products; we want the one whose variant
-    # is the 256GB Xám SKU.
+                           
     rows = captured["pricing_results"]
     target = next(
         (
@@ -530,7 +470,7 @@ async def test_assistant_ask_validator_receives_structured_pricing_results(
     assert target is not None, (
         f"expected a PricingResult for IP18P-256-XAM-VN, got: {rows}"
     )
-    # Canonical numbers per BR-07 / BR-10.
+                                          
     assert target["list_price"] == 30_000_000, target
     assert target["discount_percent"] == 9, target
     assert target["total_price"] == 819_000_000, target

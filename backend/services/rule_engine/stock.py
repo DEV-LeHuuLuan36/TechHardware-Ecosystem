@@ -1,12 +1,6 @@
-"""T2.1b — Stock sufficiency check (pure function).
 
-Kiểm tra một (variant_sku, qty) cặp có đủ tồn kho hay không.
-Trả về Issue với mức:
 
-  qty > stock_qty                       → error (không đủ)
-  stock_qty - qty < 20% của stock_qty  → warning (gần hết, đơn tiếp theo có thể hụt)
-  ngược lại                              → info
-"""
+
 from __future__ import annotations
 
 from typing import Any, Dict, Optional

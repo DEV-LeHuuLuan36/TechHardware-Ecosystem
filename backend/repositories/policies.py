@@ -1,14 +1,6 @@
-"""Repositories for T1.3 Pricing & Discount Policy.
 
-Collections:
-- ``price_lists``         — one row per price-list version (state machine)
-- ``discount_policies``   — one row per discount policy version (state machine)
-- ``discount_tiers``      — one row per discount tier (child of discount_policies)
 
-All three collections follow the same state-machine pattern as T1.2
-DocumentVersion: Draft → PendingApproval → Approved | Rejected;
-Approved → Superseded | Expired.
-"""
+
 from __future__ import annotations
 
 from datetime import datetime

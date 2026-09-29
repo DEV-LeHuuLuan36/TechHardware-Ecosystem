@@ -107,12 +107,12 @@ api.interceptors.request.use((config) => {
 
 // checklist 5: JWT expired/invalid -> 401 -> clear session and bounce
 // to /login. The actual redirect is handled by the React AuthContext so that
-// tests can verify it without a real DOM.
+                                           
 api.interceptors.response.use(
   (response) => response,
   (error: AxiosError) => {
     if (error.response?.status === 401) {
-      // Notify subscribers (AuthProvider) before clearing state, so it can
+                                                                            
       // redirect using react-router (which is not available here).
       window.dispatchEvent(new CustomEvent('th:auth:401'));
       localStorage.removeItem(TOKEN_KEY);
@@ -123,7 +123,7 @@ api.interceptors.response.use(
 );
 
 // every backend error now follows the unified envelope
-//   { error: { code: str, message: str, detail: any } }
+                                                         
 // — see backend/app/main.py::exception handlers. Old code read
 // `error.response.data.detail`; that key no longer exists at the top
 // level. Use this helper everywhere instead of rolling the path
@@ -340,7 +340,7 @@ export const auditLogsAPI = {
 
 export const usersAPI = {
   list: () => api.get('/users/'),
-  // UC-A04
+            
   create: (data: {
     username: string;
     email: string;
@@ -349,7 +349,7 @@ export const usersAPI = {
     role: Role;
     is_active?: boolean;
   }) => api.post('/users/', data),
-  // UC-A05
+            
   updateRole: (id: string, payload: { role: Role; is_active?: boolean }) =>
     api.put(`/users/${id}/role`, payload),
   delete: (id: string) => api.delete(`/users/${id}`),
@@ -381,7 +381,7 @@ export const ingestionAPI = {
   }),
 };
 
-// Quality Dashboard API (UC-L03, UC-L04).
+                                           
 export interface DashboardPeriod {
   from: string;
   to: string;

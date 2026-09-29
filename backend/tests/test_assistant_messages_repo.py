@@ -1,13 +1,6 @@
-"""T4.1 — Tests for the ``messages`` repository.
 
-Round-trips through MongoDB: insert one row, fetch by id, attach
-feedback, ensure the update is durable. We deliberately exercise the
-``MessagesRepository`` directly rather than going through HTTP because
-the repository's contract (append-only except for ``feedback``) is the
-riskier surface to break — the HTTP layer is covered by
-``test_assistant_citations_endpoint`` and
-``test_assistant_feedback_endpoint``.
-"""
+
+
 from __future__ import annotations
 
 import os

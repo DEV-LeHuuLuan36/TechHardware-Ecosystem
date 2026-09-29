@@ -5,7 +5,7 @@ import path from 'path';
 
 // vitest config block. The test suite at src/test/AuthContext.test.tsx
 // expects `vitest`, `@testing-library/react`, and `jsdom` to be installed.
-// These are added to package.json separately (not in scope of T1.1 backend
+                                                                            
 // logic), so the config block is dormant until then.
 export default defineConfig({
   plugins: [react()],

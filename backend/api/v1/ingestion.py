@@ -1,16 +1,5 @@
-"""T1.2b — Multi-format ingestion API.
 
-Endpoints:
-- POST /api/v1/ingestion/preview          product_or_document (multipart)
-- POST /api/v1/ingestion/commit           JSON
-- POST /api/v1/ingestion/upload-document  one or more PDF/DOCX (multipart)
-- POST /api/v1/ingestion/upload-images    one or more product images (multipart)
 
-The router wires the ingestion services described in
-:mod:`services.ingestion` to FastAPI request/response objects. RBAC is
-applied consistently with the rest of the admin surface: Product Admins
-and System Admins can ingest; Sales Managers cannot.
-"""
 
 from __future__ import annotations
 
@@ -157,16 +146,8 @@ async def commit_ingestion(
     payload: IngestionCommitRequest,
     actor: dict = Depends(require_role(Role.PRODUCT_ADMIN, Role.SYSTEM_ADMIN)),
 ):
-    """Persist a previously-previewed batch.
 
-    For ``document_pdf`` / ``document_docx`` kinds, recompute the file's
-    SHA-256 (it lives on disk under ``payload.file_path``) and reject with
-    409 if it does not match ``payload.sha256`` from the preview step —
-    "preview file A, commit file B" is the only file-hash bypass and we
-    close it. ``products`` never has ``payload.file_path`` (rows are
-    inline JSON) so there is nothing to rehash; the field is a constant
-    in that branch.
-    """
+
     if payload.kind in {"document_pdf", "document_docx"}:
         if not payload.file_path or not os.path.exists(payload.file_path):
             raise HTTPException(400, {
@@ -175,7 +156,7 @@ async def commit_ingestion(
             })
 
         # BR-T12B-COMMIT: re-hash the file about to be persisted and
-        # refuse to commit if it no longer matches what the operator
+                                                                    
         # previewed. Without this check any actor with PRODUCT_ADMIN
         # could preview a known-good file, swap ``file_path`` to a
         # attacker-supplied path, and persist whatever bytes are there.
@@ -232,12 +213,8 @@ async def upload_documents(
     files: List[UploadFile] = File(...),
     actor: dict = Depends(require_role(Role.PRODUCT_ADMIN, Role.SYSTEM_ADMIN)),
 ):
-    """Shortcut for the "nhiều tài liệu cùng lúc → Draft" use case.
 
-    Each file is parsed + persisted as a single Document + v1 Draft.
-    The lifecycle service handles the rest; manual approval can be
-    done from the existing approval queue UI.
-    """
+
     if not files:
         raise HTTPException(400, "No files supplied")
 
@@ -295,13 +272,8 @@ async def upload_images(
     files: List[UploadFile] = File(...),
     actor: dict = Depends(require_role(Role.PRODUCT_ADMIN, Role.SYSTEM_ADMIN)),
 ):
-    """Save product images to disk and return their paths.
 
-    Per T1.2b "Ảnh lưu ngoài Mongo, DB chỉ giữ đường dẫn", we return
-    the relative path; the caller is expected to add it to
-    ``product.images`` via the existing ``PUT /api/v1/products/{id}``
-    endpoint.
-    """
+
     if not files:
         raise HTTPException(400, "No files supplied")
 

@@ -14,12 +14,10 @@ import { productsAPI, categoriesAPI, getErrorMessage } from '../services/api';
 import { useTranslation } from '../context/I18nContext';
 
 // The backend switched from the old PC-component schema
-// (price / stock / compatibility_tags / specifications) to a
-// finished-device schema per T2.1b:
-//
+
 //   model_family, sku, variants[], accessory_fits[], specs[],
 //   warranty{ months, type, conditions_doc_id }
-//
+  
 // Admin-side code used to read `p.price.toFixed(2)` and `p.stock` at
 // the root level; that crashed during render and unmounted the whole
 // shell (A3 root cause: TypeError on undefined price). These helpers
@@ -115,7 +113,7 @@ export const Products: React.FC = () => {
   const [modalError, setModalError] = useState<string | null>(null);
 
   // Form mirrors the new schema; one variant is the practical minimum
-  // for listing, more can be added later.
+                                          
   const [formData, setFormData] = useState({
     name: '',
     slug: '',

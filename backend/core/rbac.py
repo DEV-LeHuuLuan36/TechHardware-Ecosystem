@@ -1,27 +1,6 @@
-"""
-Role-Based Access Control (RBAC) for the TechHardware admin console.
 
-Defines the four roles used by the system and provides a ``@require_role(...)``
-decorator that FastAPI endpoints can use to enforce access.
 
-Roles (T1.1):
-- ``SALES``           — Sales staff (read, ask copilot, draft customer replies,
-                        marketing content, view own history).
-- ``PRODUCT_ADMIN``   — Product Admin (CRUD products, specifications,
-                        pricing/warranty policies, upload documents, send for
-                        approval).
-- ``SALES_MANAGER``   — Sales Manager (approve documents/policies, quality
-                        dashboard, view full history).
-- ``SYSTEM_ADMIN``    — System Admin (full access; manages user accounts,
-                        roles, AI configuration, audit logs).
 
-Migration mapping from legacy 3-role system:
-- ``admin``    -> ``SYSTEM_ADMIN``
-- ``staff``    -> ``SALES``
-- ``customer`` -> REMOVED (customer RBAC is out of scope for admin console).
-
-Reference: TASKLIST.md T1.1, PHAN_TICH_THIET_KE_v2.md §6.
-"""
 from enum import Enum
 from typing import Iterable, Set, Dict, Any, Sequence
 
@@ -108,17 +87,8 @@ def check_role(user: Dict[str, Any], allowed: Sequence[Role]) -> Dict[str, Any]:
 
 
 def require_role(*allowed: Role):
-    """FastAPI dependency factory: only allow requests whose JWT user has a
-    role in ``allowed``.
 
-    Raises HTTP 401 when there is no authenticated user, HTTP 403 (BR-01) when
-    the role check fails.
 
-    Example::
-
-        @router.post("/", dependencies=[Depends(require_role(Role.SYSTEM_ADMIN))])
-        async def create_user(...): ...
-    """
     # Lazy import here: routers call ``require_role`` AFTER ``core.security``
     # has been fully imported, which is when ``core.rbac`` is itself being
     # imported from inside ``core.security``.  Pulling in ``get_current_user``

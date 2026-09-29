@@ -1,10 +1,6 @@
-"""T4.2 — Repository for ``generated_contents`` collection.
 
-Provides async CRUD operations for AI-generated content drafts saved by
-Sales (UC-I03 + UC-I04).  The collection stores both the raw LLM output
-(``content_generated``) and the Sales-edited version (``content_final``),
-which allows T5.2 to compute an objective "AI-edit rate" metric.
-"""
+
+
 from __future__ import annotations
 
 from datetime import datetime
@@ -100,10 +96,8 @@ class GeneratedContentsRepo:
         content: str,
         title: str | None = None,
     ) -> bool:
-        """Update ``content_final`` and ``edited_at`` (UC-I04).
 
-        Does NOT touch ``content_generated``.
-        """
+
         try:
             oid = ObjectId(doc_id)
         except Exception:

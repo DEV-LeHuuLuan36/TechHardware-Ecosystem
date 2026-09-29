@@ -1,11 +1,6 @@
-"""Local conftest for context_assembly tests.
 
-Boots the MongoDB connection once per test (function-scoped to match
-the asyncio loop scope) so tests that talk to ``repositories.*`` work.
 
-Pure-unit tests that don't need MongoDB are unaffected; this conftest
-just makes the connection available, it doesn't touch any data.
-"""
+
 from __future__ import annotations
 
 import os

@@ -10,13 +10,13 @@ from bson import ObjectId
 
 router = APIRouter(prefix="/users", tags=["users"])
 
-# All endpoints in this module are SYSTEM_ADMIN-only per T1.1.
+                                                              
 _ADMIN_ONLY = [Depends(require_role(Role.SYSTEM_ADMIN))]
 
 
 @router.get("/", response_model=List[UserResponse], dependencies=[Depends(require_role(Role.SYSTEM_ADMIN))])
 async def list_users():
-    """List all users (UC-A05 read)."""
+
     db = get_database()
     users: List[UserResponse] = []
     async for u in db["users"].find().limit(100):
@@ -28,7 +28,7 @@ async def list_users():
 @router.post("/", response_model=UserResponse, status_code=status.HTTP_201_CREATED,
              dependencies=_ADMIN_ONLY)
 async def create_user(payload: UserCreateByAdmin):
-    """UC-A04: SYSTEM_ADMIN creates a new user with an explicit role."""
+
     valid_roles = {r.value for r in Role}
     if payload.role not in valid_roles:
         raise HTTPException(
@@ -67,12 +67,8 @@ async def update_user_role(
     payload: UserUpdateRole,
     actor: dict = Depends(get_current_user),
 ):
-    """UC-A05: SYSTEM_ADMIN changes another user's role.
 
-    Self-role-change is blocked: a SYSTEM_ADMIN cannot change their own role
-    away from SYSTEM_ADMIN. This prevents an admin from accidentally locking
-    themselves out of the system.
-    """
+
     valid_roles = {r.value for r in Role}
     if payload.role not in valid_roles:
         raise HTTPException(

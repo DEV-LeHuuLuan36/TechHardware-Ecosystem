@@ -1,12 +1,4 @@
-/**
- * UserMenu — header hamburger dropdown that consolidates the
- * user identity block (formerly an inline chip), the language switch,
- * and the sign-out action.
- *
- * The dropdown closes on outside click and on Escape; Escape also
- * returns focus to the trigger button. Menu items are reachable by
- * keyboard (Tab/Shift+Tab) and expose ARIA semantics for the popup.
- */
+                                                                                                                                                                                                                                                                                                                                                                                       
 import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { LogOut, Menu, User } from 'lucide-react';

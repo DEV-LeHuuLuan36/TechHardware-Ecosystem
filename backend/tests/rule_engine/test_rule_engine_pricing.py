@@ -1,16 +1,6 @@
-"""T2.1 — Unit tests for ``services.rule_engine.pricing``.
 
-Two halves:
 
-  - Pure-function tests for the four promoted helpers (select_tier,
-    tiers_valid, scope_matches, dt_overlaps). These used to be private
-    inside ``services.policy_service``; T2.1 moved them to the kernel as
-    public names.
 
-  - ``PricingResult`` dataclass + ``compute_pricing`` async facade tests.
-    BR-05: Discontinued products keep list_price, get discount_percent=0,
-    total_price=None, discontinued=True.
-"""
 from __future__ import annotations
 
 import os
@@ -76,7 +66,7 @@ class TestSelectTier:
 
 
 # ---------------------------------------------------------------------------
-# tiers_valid — BR-04
+                     
 # ---------------------------------------------------------------------------
 
 class TestTiersValid:
@@ -229,7 +219,7 @@ class TestPricingResultDataclass:
 
 
 # ---------------------------------------------------------------------------
-# compute_pricing — BR-05 Discontinued path (mocked Mongo layer)
+                                                                
 # ---------------------------------------------------------------------------
 
 class TestComputePricingDiscontinued:
@@ -246,7 +236,7 @@ class TestComputePricingDiscontinued:
         }
 
         # If compute_pricing tried to call price_list_repo or
-        # discount_policy_repo, our patch would assert it's not called.
+                                                                       
         with patch.object(re_pricing, "compute_pricing", wraps=re_pricing.compute_pricing):
             # We patch the repo imports inside compute_pricing by patching
             # repositories.policies which is lazy-imported inside the function.

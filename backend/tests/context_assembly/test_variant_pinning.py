@@ -1,15 +1,6 @@
-"""T5.11 ? tests for variant pinning under diacritic-insensitive matching.
 
-The collector's :func:`_resolve_variant_sku` must:
 
-1. Match colour tokens WITHOUT diacritics (``"bac"`` -> ``B?c``).
-2. Prefer storage match over colour match ? a user naming the
-   storage and an unknown colour must still resolve to the right
-   variant.
-3. Not invent a colour match that the user did not ask for
-   (a non-existent colour must not invalidate a real storage
-   match).
-"""
+
 from __future__ import annotations
 from services.context_assembly.collector import _resolve_variant_sku
 _IP18P_PRODUCT = {

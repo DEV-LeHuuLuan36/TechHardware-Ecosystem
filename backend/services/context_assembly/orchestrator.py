@@ -1,25 +1,6 @@
-"""T3.1 — GIAI ĐOẠN 1–6 orchestrator.
 
-Wires the five stages together and persists the result:
 
-  extract → collect → budgeter → dos_rag → layout → pinning
 
-This module is the ONLY public entry point. Sub-modules are private
-implementation detail.
-
-Failure modes
--------------
-- BR-08: extractor returns no entities → ``NO_DATA``, ``tokens_used=0``,
-  segments empty, ``C`` is a single explanatory line. The LLM MUST NOT
-  be invoked; the caller decides the next step.
-
-- BR-11: budgeter raises :class:`ContextBudgetExceeded`. The orchestrator
-  re-raises it so the HTTP layer returns 500 with a clear message —
-  this is a configuration error, not a runtime fallback.
-
-- Snapshot missing: returns :class:`SnapshotNotBuilt`. HTTP layer
-  returns 503 — the caller (T4.1) can rebuild and retry.
-"""
 from __future__ import annotations
 
 import time
@@ -45,7 +26,7 @@ from services.context_assembly.pinning import (
 from services.knowledge_builder import knowledge_builder
 
 #: Sentinel mode returned by :func:`build_context` when the extractor
-#: finds no signal (BR-08).
+                           
 NO_DATA = "NO_DATA"
 
 class SnapshotNotBuilt(RuntimeError):
@@ -69,16 +50,8 @@ async def _load_snapshot() -> Dict[str, Any]:
     return snapshot
 
 def _pricing_result_to_dict(p: Any) -> Dict[str, Any]:
-    """Serialise a :class:`PricingResult` for storage on the
-    ContextBuild row (MongoDB) and for the post-validator.
 
-    T5.9-fix — the post-validator needs the canonical numbers
-    (``list_price``, ``discount_percent``, ``total_price``,
-    ``unit_price_after_discount``) along with the variant scope
-    so it can answer "what numbers belong to THIS question". We
-    keep only the fields the validator actually reads, plus the
-    traceability triple (BR-10).
-    """
+
     if p is None:
         return {}
     if isinstance(p, dict):
@@ -108,7 +81,7 @@ def _pricing_result_to_dict(p: Any) -> Dict[str, Any]:
             "color": str(sv.get("color", "") or ""),
             "price": float(sv.get("price", 0.0) or 0.0),
         }
-    # Traceability (BR-10)
+                          
     out["price_list_id"] = getattr(p, "price_list_id", None)
     out["price_list_version_no"] = getattr(p, "price_list_version_no", None)
     out["discount_policy_id"] = getattr(p, "discount_policy_id", None)
@@ -118,24 +91,14 @@ def _pricing_result_to_dict(p: Any) -> Dict[str, Any]:
     return out
 
 def _safe_count_tokens(text: str) -> int:
-    """Count tokens for ``text`` using the real Llama-3.1 BPE tokenizer.
 
-    Used only by :func:`_NO_DATA_build` to label the BR-08 stub
-    segment with a ``token_count`` that matches the units
-    :class:`LocalLlamaTokenizer` uses everywhere else (so the
-    pinned ``tokens_used`` for a NO_DATA build is comparable to
-    other builds — same units, same calibration).
 
-    The previous implementation used ``len(text) // 4`` (a heuristic
-    that drifted 10-40% from the real count on Vietnamese prose).
-    It is gone.
-    """
     if not text:
         return 0
     return LocalLlamaTokenizer.count(text)
 
 def _NO_DATA_build(query: str) -> ContextBuild:
-    """Build the BR-08 stub when no entities can be extracted."""
+
     body = (
         "Không trích xuất được thực thể nào từ câu hỏi.\n"
         "Hệ thống không gọi trợ lý trong trường hợp này. "
@@ -186,7 +149,7 @@ async def build_context(options: ContextBuildOptions) -> ContextBuild:
         build.build_latency_ms = int((time.perf_counter() - t0) * 1000)
         if options.persist and build.id is None:
             # We don't persist NO_DATA to keep the audit trail small —
-            # it's a user-input issue, not a system decision.
+                                                             
             pass
         return build
 
@@ -200,7 +163,7 @@ async def build_context(options: ContextBuildOptions) -> ContextBuild:
         # Use the SAME real BPE counter as :func:`build_metadata` so
         # F/R/P/D ``token_count`` values are in the same units as the
         # final ``tokens_used``. Heuristic len/4 was good enough for
-        # NAS metric consistency (T0.1a) but loses the
+                                                      
         # ``tokens(C) <= B_eff`` invariant once ``C`` is counted
         # with a real BPE downstream.
         count_tokens=LocalLlamaTokenizer.count,
@@ -246,7 +209,7 @@ async def build_context(options: ContextBuildOptions) -> ContextBuild:
     D_size = sum(s.token_count for s in build_plan.D_segments)
     # fix — capture an immutable policy snapshot from
     # the BuildPlan's P-list (which was sourced from CollectionPlan.P
-    # in the collector) and persist it into ``context_builds``. The
+                                                                   
     # trace endpoint and the citation panel read this snapshot
     # instead of the live ``discount_policies`` collection.
     policy_snapshots: List[Dict[str, Any]] = []

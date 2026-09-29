@@ -1,21 +1,5 @@
-"""Ingestion persistence layer (T1.2b).
 
-Responsibilities
-----------------
-- Turn a preview-approved batch into real rows. For ``kind=products``,
-  upsert by ``sku`` (idempotent) and append/update variants by
-  ``variant_sku``.
-- For ``kind=document_pdf | document_docx`` write a single
-  ``DocumentVersion`` in ``Draft`` status, going through the existing
-  ``DocumentLifecycleService`` so the BR-02/BR-09 guarantees of T1.2
-  are preserved.
-- Optionally fast-track the lifecycle to ``Approved`` for SYSTEM_ADMIN
-  callers who pass ``decision="approve"``. This is the ONLY case where
-  ingestion bypasses the approval queue, and it is gated by RBAC.
 
-Nothing here writes to disk beyond the file the API layer received as
-upload; the commit step is purely a DB transaction.
-"""
 
 from __future__ import annotations
 
@@ -161,15 +145,8 @@ async def commit_document(
     file_path: Optional[str],
     file_size: int,
 ) -> IngestionCommitResponse:
-    """Persist a document preview through DocumentLifecycleService.
 
-    Returns a populated ``IngestionCommitResponse``. The lifecycle
-    service handles lifecycle state machine (Draft → ... → Approved);
-    if ``payload.decision == 'approve'`` and the actor is SYSTEM_ADMIN,
-    we promote the Draft straight to Approved *through* the same
-    lifecycle service used by the manual UI flow — never bypassing
-    it.
-    """
+
     from services.document_lifecycle import document_lifecycle_service
 
     create = (

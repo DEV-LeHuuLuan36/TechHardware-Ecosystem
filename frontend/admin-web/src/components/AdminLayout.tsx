@@ -68,7 +68,7 @@ const NAV_ITEMS: NavItem[] = [
 // A4 — /compatibility removed entirely. The page was hand-curated
 // Vietnamese content (charger wattage, watch band sizes, cable types,
 // warranty types) that duplicated the rules already enforced by the
-// Rule Engine. Keeping it on the UI invited drift between the static
+                                                                      
 // copy and the live rule set, which is exactly what the master
 // context called out as the reason to delete.
 
@@ -90,7 +90,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({ children }) => {
 
   const visibleNav = NAV_ITEMS.filter((item) => hasRole(...item.allowedRoles));
 
-  // The top role badge stays English regardless of UI locale so it
+                                                                    
   // mirrors the canonical ``Role`` enum values from the backend.
   const ROLE_LABEL: Record<Role, string> = {
     SALES: 'SALES',
@@ -181,11 +181,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({ children }) => {
             </div>
 
             <div className="flex items-center gap-1">
-              {/* A6 — language toggle. Sits to the LEFT of the key icon
-                  so it reads as part of the account identity controls.
-                  The label always shows the language the UI is
-                  currently rendering in (EN while in English, VI
-                  while in Vietnamese). */}
+              {                                                                                                                                                                                                                                                                                                                  }
               <button
                 onClick={toggleLocale}
                 type="button"
@@ -220,11 +216,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({ children }) => {
 
       {/* Main Content Area */}
       <div className="flex-1 flex flex-col min-w-0 overflow-y-auto">
-        {/* Page Content — the legacy "System Environment / Swagger Docs"
-            top bar is removed per A1: the bar carried no useful signal
-            beyond exposing internal infrastructure strings and the public
-            Swagger URL to everyone. The main wrapper now starts here
-            without a sticky header. */}
+        {                                                                                                                                                                                                                                                                                                                                     }
         <main className="flex-1 p-8 pt-6">
           <ErrorBoundary>{children}</ErrorBoundary>
         </main>

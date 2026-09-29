@@ -1,22 +1,6 @@
-"""T5.4 — Tunnel allowlist + loopback bind guard (HTTP-level tests).
 
-We exercise the middleware through FastAPI's ``TestClient`` (no real
-network) so the assertions are deterministic. Each test starts the
-TestClient with a fresh ``FakeApp`` that mounts only the routes the
-guard cares about — keeps the test surface small and the failures
-readable.
 
-Coverage:
 
-* ``CF-Connecting-IP`` present + allowlisted route -> 200.
-* ``CF-Connecting-IP`` present + non-allowlisted route -> 403 with
-  the unified error envelope.
-* No CF header (local call) + non-allowlisted route -> 200 (dev /
-  pytest are unaffected).
-* Loopback bind invariant: when ``ENV=prod`` and the ASGI scope
-  reports a non-loopback server host, every request gets 503
-  ``BIND_NOT_LOOPBACK``.
-"""
 from __future__ import annotations
 
 import pytest
@@ -144,8 +128,8 @@ def test_forbidden_route_without_tunnel_header_passes():
 
 
 def test_invalid_ip_in_cf_header_is_ignored():
-    """Garbage in CF-Connecting-IP must not enable the allowlist path;
-    we treat it as if the header were absent."""
+
+
     client = TestClient(_make_app())
     res = _request(client, "GET", "/api/v1/products",
                    headers={"CF-Connecting-IP": "not-an-ip"})
@@ -170,7 +154,7 @@ def test_prod_non_loopback_bind_returns_503(monkeypatch):
     var is only consumed by the test fixture below.
     """
     # ENV=prod requires JWT_SECRET + MONGODB_URI_PROD in the real
-    # Settings validator. Stub them so the validator does not abort
+                                                                   
     # the test before the guard runs.
     monkeypatch.setenv("ENV", "prod")
     monkeypatch.setenv("JWT_SECRET", "a" * 64)

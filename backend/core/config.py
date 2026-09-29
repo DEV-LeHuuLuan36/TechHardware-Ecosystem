@@ -1,11 +1,11 @@
 from pydantic import model_validator
 from pydantic_settings import BaseSettings
 
-#: T5.4 — Hard-coded blacklist of JWT_SECRET values that are unsafe
+                                                                   
 #: in production. We deliberately do NOT consult ``.env.example`` here:
 #: if a deployment forgets to override the default secret, the
 #: application must refuse to start even when ``.env`` is present.
-#: Keep this list short and explicit so a code reviewer can audit it
+                                                                    
 #: in a glance. New defaults MUST be added here in the same commit.
 JWT_SECRET_BLACKLIST: frozenset[str] = frozenset({
     "super-secret-jwt-key-techhardware-2026-secure-token",
@@ -42,13 +42,13 @@ class Settings(BaseSettings):
     # Security & Auth
     JWT_SECRET: str = "super-secret-jwt-key-techhardware-2026-secure-token"
     JWT_ALGORITHM: str = "HS256"
-    JWT_EXPIRE_MINUTES: int = 480  # 8 hours (NFR-09: JWT exp <= 8h)
+    JWT_EXPIRE_MINUTES: int = 480                                   
 
     # When ENV=prod, ``JWT_SECRET`` must be a unique value not
     # on ``JWT_SECRET_BLACKLIST`` and at least 32 characters long.
     # ``field_validator`` is unsuitable for cross-field checks (and
     # ``info.data`` is unreliable across declaration order in
-    # Pydantic v2 — see T5.4 plan). ``model_validator(mode="after")``
+                                                                     
     # runs after every field is bound and gives a single, stable
     # surface for cross-field invariants.
     @model_validator(mode="after")
@@ -75,7 +75,7 @@ class Settings(BaseSettings):
     # In-memory sliding-window rate limits for the tunnel
     # ingress. The default of 60 requests/hour/user is the contract
     # value for the public tunnel endpoint (was 10 in an earlier
-    # iteration; flipped in ``t5.4-fix-hourly-limit-direction`` to
+                                                                  
     # match the approved spec: tunnel 60/h, local no hourly cap).
     # Local callers (no ``CF-Connecting-IP``) are NOT throttled by
     # this middleware at all — the assistant queue already enforces

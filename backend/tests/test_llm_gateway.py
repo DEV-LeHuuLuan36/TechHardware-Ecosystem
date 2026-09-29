@@ -1,22 +1,6 @@
-"""T3.2 — Tests for the LLM Gateway.
 
-Covers the five TASKLIST.md §T3.2 acceptance criteria:
 
-  1. ``num_ctx`` is sent explicitly to Ollama on every request.
-  2. A prompt longer than ``num_ctx`` produces a WARNING log and
-     surfaces ``truncated=True`` in the result.
-  3. A request that hits the configured timeout returns within the
-     timeout window with ``ok=False`` (no exception leaks out).
-  4. ``prompt_tokens`` / ``completion_tokens`` / ``ttft_ms`` /
-     ``total_latency_ms`` are read off the Ollama response and exposed
-     on ``LLMResult``.
-  5. End-to-end: Ollama down -> ``/api/v1/assistant/ask`` returns HTTP 200
-     with ``outcome="FALLBACK"``.
 
-The tests use ``httpx.MockTransport`` so no real Ollama daemon is
-required. The pre-flight token probe normally calls the LlamaTokenizer
-which hits Ollama; we monkeypatch that to a deterministic estimator.
-"""
 from __future__ import annotations
 
 import json
@@ -37,7 +21,7 @@ from services.llm_gateway import LLMGateway, LLMRequest  # noqa: E402
 
 # ---------------------------------------------------------------------------
 # Test fixture: monkeypatch LlamaTokenizer so the pre-flight probe doesn't
-# hit a real Ollama. We make it configurable per-test via ``token_estimate``.
+                                                                             
 # ---------------------------------------------------------------------------
 
 @pytest.fixture
@@ -114,13 +98,8 @@ async def test_num_ctx_is_sent_in_options(monkeypatch, fake_token_count):
 async def test_warning_logged_when_prompt_exceeds_num_ctx(
     monkeypatch, fake_token_count, caplog
 ):
-    """Prompt > num_ctx -> WARNING log + result.truncated=True.
 
-    The gateway's pre-flight uses a character-based heuristic
-    (2.5 chars/token) — to trip it we need a prompt larger than
-    ``num_ctx * 2.5 = 16384 * 2.5 = 40961`` characters. We build a
-    50,000-char prompt here so the WARNING fires reliably.
-    """
+
     fake_token_count["tokens"] = 17000   # unused now (heuristic-only) but kept for back-compat
 
     big_prompt = "a" * 50_000   # > 40961 → heuristic flags as truncated
@@ -201,7 +180,7 @@ async def test_timeout_returns_fallback_within_window(monkeypatch, fake_token_co
 
     assert result.ok is False
     # ReadTimeout is a subclass of httpx.TimeoutException, so the gateway
-    # translates it to error_class='timeout'.
+                                             
     assert result.error_class == "timeout"
     # says the assistant must fall back in <= 2s of perceived wall
     # time. We allow a generous 3s here to account for slower CI runners,
@@ -454,7 +433,7 @@ async def test_timeout_is_not_retried(monkeypatch, fake_token_count):
 
 
 # ---------------------------------------------------------------------------
-# 10) ConnectionResetError (the exact exception NFR-01 hit on Windows)
+                                                                      
 #     is treated as a stale-connection error and retried.
 # ---------------------------------------------------------------------------
 
@@ -462,13 +441,8 @@ async def test_timeout_is_not_retried(monkeypatch, fake_token_count):
 async def test_connection_reset_error_is_retried(
     monkeypatch, fake_token_count
 ):
-    """``ConnectionResetError`` (``WinError 10054``) must retry once.
 
-    This is the bug NFR-01 surfaced during step-2 measurement: a stale
-    keep-alive socket returns ``ConnectionResetError`` on Windows when
-    the OS has silently closed the socket. The gateway's retry policy
-    MUST cover this case.
-    """
+
     fake_token_count["tokens"] = 100
 
     call_count = {"n": 0}

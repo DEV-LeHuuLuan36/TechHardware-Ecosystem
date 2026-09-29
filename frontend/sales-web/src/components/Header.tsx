@@ -146,10 +146,7 @@ export const Header: React.FC<HeaderProps> = () => {
             >
               {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
             </button>
-            {/* User menu: always visible on desktop (≥ lg) for the role
-                badge / language / sign-out. Hidden on mobile because the
-                same surface is reachable from the inline mobile drawer
-                below (the drawer keeps an explicit logout button). */}
+            {                                                                                                                                                                                                                                                                                    }
             <div className="hidden lg:block">
               <UserMenu />
             </div>

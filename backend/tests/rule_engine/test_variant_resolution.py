@@ -1,4 +1,4 @@
-"""T5.8-fix: variant resolution in compute_pricing + facts.py."""
+
 from __future__ import annotations
 import asyncio
 import os

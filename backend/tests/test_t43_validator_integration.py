@@ -1,36 +1,6 @@
-"""T4.3 — INTEGRATION test for BR-09 spec validator on real DB shape.
 
-Contract being locked in
-------------------------
-1. ``build_context`` against ``tech_hardware_test`` (populated by
-   conftest's ``_seed_catalog``) surfaces the iPhone 18 Pro's
-   ``specs[]`` and ``variants[].storage`` into the per-product norm
-   map keyed by Mongo ``str(_id)``.
 
-2. ``_detect_hallucinated_specs`` with the segment's REAL
-   ``source_id`` returns 0 findings on a fixed article that quotes
-   only real specs (256GB, A19 Pro, 6.3 inch, 45W).
 
-3. ``_detect_hallucinated_specs`` with the SKU ``"APPLE-IP18P"``
-   also returns 0 findings — the new defensive layer (T4.3 fix,
-   2026-09-22) refuses to emit false positives when the
-   caller-supplied target does not match any segment.
-
-4. ``_detect_hallucinated_specs`` with a non-existent target
-   (``"BOGUS-SKU"``) returns 0 findings — the article is
-   unverifiable, not fabricated.
-
-5. Unit-double fix: the collector renders ``screen='6.3 inch'``
-   instead of ``screen='6.3 inch inch'``. The structured-attribute
-   normaliser strips the trailing unit before calling
-   ``_normalize_spec_value`` so it does not append the unit twice.
-
-6. HTTP edge: POST ``/api/v1/content/consult`` with a marketing
-   type and a missing SKU → 422 ``product_not_found``.
-
-This test does NOT call the LLM. It runs against the real
-``tech_hardware_test`` DB and the real ``build_context``.
-"""
 from __future__ import annotations
 
 import os
@@ -56,7 +26,7 @@ from services.context_assembly import (  # noqa: E402
 )
 from services.knowledge_builder import knowledge_builder  # noqa: E402
 
-# The article is fixed (TRANG_THAI.md §3 / T4.3 §5: unit tests use
+                                                                  
 # fixed articles, not LLM output). Every quoted spec IS in the
 # iPhone 18 Pro's real specs[] / variants[].
 FIXED_ARTICLE = (
@@ -156,7 +126,7 @@ async def test_build_context_and_validator_three_target_shapes() -> None:
     )
 
     # Find iPhone 18 Pro segment — exclude any accessory whose title
-    # starts with a Vietnamese accessory noun ("ốp", "dán", "cáp", ...).
+                                                                        
     product_segs = [
         s for s in (build.segments or [])
         if s.source_type == "product"
@@ -268,9 +238,9 @@ async def test_http_layer_resolves_sku_to_id_and_422s_missing_product() -> None:
             f"Expected 'product_not_found' detail; got {res.text}"
         )
 
-        # 3b. Existing SKU passes the resolver — we only assert it
+                                                                  
         # does NOT 422 with product_not_found. The actual LLM call
-        # is out of scope for this integration test (it requires a
+                                                                  
         # live Ollama).
         res = await client.post(
             "/api/v1/content/consult",

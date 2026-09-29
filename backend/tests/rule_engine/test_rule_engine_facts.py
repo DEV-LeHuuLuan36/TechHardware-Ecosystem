@@ -1,9 +1,6 @@
-"""T2.1b — F-block renderer for the new domain.
 
-Verifies that ``render_facts`` produces the four sub-blocks expected by
-TASKLIST.md (compatibility, warranty, stock, pricing) and that BR-05
-discontinued products emit a blocker line and suppress pricing.
-"""
+
+
 from __future__ import annotations
 
 import os
@@ -158,7 +155,7 @@ class TestRenderFactsSections:
         assert "TỒN KHO" not in text
 
 
-# collect_compatibility_facts: BR-05 ------------------------------------------
+                                                                               
 
 class TestCompatibilityFacts:
     def test_discontinued_emits_blocker_fact(self):

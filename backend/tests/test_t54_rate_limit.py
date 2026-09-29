@@ -1,19 +1,6 @@
-"""T5.4 — In-memory rate limiter semantics.
 
-We exercise the limiter through a tiny FastAPI app so the
-integration with ``Depends`` and the unified error envelope is
-covered too. The two contract values that matter:
 
-* ``/auth/login`` — 5 failed attempts per IP per 15 minutes. We use a
-  smaller window inside the test (5 calls / 2 seconds) so the
-  test stays under a second.
-* ``/assistant/ask`` — 10 calls per user per hour through the
-  tunnel, 60 calls per hour locally. Same trick.
 
-All tests run with ``monkeypatch.setenv`` to reduce the production
-windows — the production constants are tested separately via the
-``Settings`` class in ``test_t54_jwt_guard``.
-"""
 from __future__ import annotations
 
 import pytest
@@ -85,10 +72,10 @@ def app(monkeypatch):
     monkeypatch.setattr(settings, "ASSISTANT_HOURLY_LIMIT_TUNNEL", 2)
     monkeypatch.setattr(settings, "ASSISTANT_HOURLY_LIMIT", 4)
 
-    # Tighten the LIVE singletons in place instead of replacing them.
+                                                                     
     # Previously the fixture re-bound ``rl_mod.login_fail_limiter =
     # RateLimiter(...)`` to pick up the new max_calls/window. The auth
-    # router (``api/v1/auth.py``) keeps the OLD limiter because it
+                                                                  
     # captured the name at import time, so the test app and the real
     # /auth/login route ended up driving different instances — leaving
     # the OLD bucket full across tests and breaking
@@ -232,12 +219,8 @@ def test_tunnel_and_local_buckets_are_independent(client):
 
 
 def test_invalid_cf_ip_is_treated_as_local_and_passes(client):
-    """A bogus CF-Connecting-IP is treated as 'no tunnel' — the
-    local branch short-circuits, so the request passes even though
-    the tunnel branch would have rejected it. The earlier
-    'falls through to local branch' behaviour is now 'falls through
-    to local and bypasses the hourly cap entirely'.
-    """
+
+
     headers = {"CF-Connecting-IP": "not-an-ip"}
     # Send 100 requests — none should 429, because the bogus header
     # routes us to the local branch which has no hourly cap.
@@ -289,7 +272,7 @@ def prod_cap_app(monkeypatch):
     #    The real AssistantQueue calls ``upstream()`` (the route's
     #    async generator), forwards each yielded event verbatim AND
     #    captures ``final.response`` into the closure. Our stub
-    #    mirrors that contract: it invokes ``upstream`` and forwards
+                                                                    
     #    the events the route expects to see (``queued`` then
     #    ``final``).
     class _AlwaysReadyQueue:
@@ -328,7 +311,7 @@ def prod_cap_app(monkeypatch):
 
     monkeypatch.setattr(a, "_run_ask_pipeline", _fake_run_ask_pipeline)
 
-    # 4. Mount the router (it carries the rate-limit dep + /ask route).
+                                                                       
     app.include_router(a.router, prefix="/api/v1")
 
     # 5. Mirror the production envelope handler so 429s come back as

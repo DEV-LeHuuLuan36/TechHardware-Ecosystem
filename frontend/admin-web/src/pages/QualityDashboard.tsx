@@ -1,14 +1,4 @@
-/** T5.2 — Quality Dashboard (UC-L03, UC-L04).
- *
- * Shows four metric groups from the /dashboard/quality endpoint:
- *   1. Usage       — total queries, active users, queries/day chart
- *   2. Quality     — citation rate, feedback rate, NO_DATA rate, CORRECTED rate
- *   3. Performance — p50/p95 latency, TTFT, context utilisation
- *   4. Data quality— pending docs, expired docs, top-N NO_DATA queries
- * Plus AI Edit metrics from generated_contents (T4.2).
- *
- * Allowed roles: SALES_MANAGER, SYSTEM_ADMIN.
- */
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          
 import React, { useEffect, useState } from 'react';
 import {
   LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer,
@@ -37,9 +27,9 @@ function fmtNum(v: number): string {
   return v.toLocaleString('vi-VN');
 }
 
-// -----------------------------------------------------------------------
+                                                                           
 // MetricCard — reusable summary tile
-// -----------------------------------------------------------------------
+                                                                           
 interface MetricCardProps {
   icon: React.ReactNode;
   label: string;
@@ -69,9 +59,9 @@ function MetricCard({ icon, label, value, sub, highlight }: MetricCardProps) {
   );
 }
 
-// -----------------------------------------------------------------------
+                                                                           
 // Group header
-// -----------------------------------------------------------------------
+                                                                           
 function GroupHeader({ icon, title }: { icon: React.ReactNode; title: string }) {
   return (
     <div className="flex items-center gap-2 mb-3">
@@ -81,9 +71,9 @@ function GroupHeader({ icon, title }: { icon: React.ReactNode; title: string }) 
   );
 }
 
-// -----------------------------------------------------------------------
+                                                                           
 // Content type breakdown table
-// -----------------------------------------------------------------------
+                                                                           
 function ContentTypeTable({ rows }: {
   rows: QualityDashboardData['ai_edit']['by_content_type'];
 }) {
@@ -129,9 +119,9 @@ function ContentTypeTable({ rows }: {
   );
 }
 
-// -----------------------------------------------------------------------
+                                                                           
 // NO_DATA top-10 list
-// -----------------------------------------------------------------------
+                                                                           
 function NoDataList({ rows }: { rows: QualityDashboardData['data_quality']['top_no_data_queries'] }) {
   if (!rows || rows.length === 0) {
     return <p className="text-slate-500 text-xs">Không có câu hỏi NO_DATA trong kỳ.</p>;
@@ -151,9 +141,9 @@ function NoDataList({ rows }: { rows: QualityDashboardData['data_quality']['top_
   );
 }
 
-// -----------------------------------------------------------------------
+                                                                           
 // Main component
-// -----------------------------------------------------------------------
+                                                                           
 export function QualityDashboard(_props: Props) {
   const { t } = useTranslation();
   const [data, setData] = useState<QualityDashboardData | null>(null);
@@ -483,7 +473,7 @@ export function QualityDashboard(_props: Props) {
             </div>
           </section>
 
-          {/* ── Group 5: AI Edit Rate (T4.2) ────────────────────────── */}
+          {                                                                }
           <section>
             <GroupHeader icon={<ChevronRight className="w-4 h-4 text-cyan-400" />} title={t('quality.g5AiEdit')} />
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">

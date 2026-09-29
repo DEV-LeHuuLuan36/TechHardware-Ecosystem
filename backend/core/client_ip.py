@@ -1,18 +1,6 @@
-"""T5.4 — Real client IP helper.
 
-When the request arrives through the Cloudflare Tunnel, the local
-``request.client.host`` is always ``127.0.0.1`` (the tunnel daemon is
-a local proxy). Using it for the login rate-limit would collapse
-every user onto a single bucket and lock out everyone after the first
-5 failed logins.
 
-Cloudflare sets ``CF-Connecting-IP`` to the original client IP. We
-prefer it whenever present and syntactically valid (IPv4 or IPv6),
-falling back to ``request.client.host`` for direct local calls (dev
-and pytest). The fallback never triggers in production because the
-backend only binds ``127.0.0.1`` — any non-tunnel TCP connect would
-fail at the OS level (see ``app.main._enforce_loopback_bind``).
-"""
+
 from __future__ import annotations
 
 import ipaddress

@@ -10,19 +10,7 @@ interface ErrorBoundaryState {
   error: Error | null;
 }
 
-/**
- * Layout-scoped ErrorBoundary — A3.3.
- *
- * Catches render-time errors thrown by a page (typically an
- * unexpected data shape from the API such as the post-T2.1b product
- * schema being read by code that still expects scalar price/stock)
- * and surfaces a recoverable message inside the content slot. The
- * surrounding sidebar and shell stay mounted so the user can navigate
- * away without losing the navigation context.
- *
- * The Admin Portal only needs ONE ErrorBoundary at the layout level
- * (per A3.3 — "Chỉ thêm một component này, không refactor thêm.").
- */
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            
 export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoundaryState> {
   constructor(props: ErrorBoundaryProps) {
     super(props);

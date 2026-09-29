@@ -1,11 +1,4 @@
-/**
- * Sales Copilot (Trợ lý Sales có căn cứ).
- *
- * Wires the frontend to:
- *   - POST /api/v1/assistant/ask (UC-I01)
- *   - GET /api/v1/assistant/messages/{id}/citations (UC-I02)
- *   - POST /api/v1/assistant/messages/{id}/feedback (UC-I06)
- */
+                                                                                                                                                                                                                                                             
 import React, { useEffect, useRef, useState } from 'react';
 import { Bot, Eye, Send, Sparkles, ThumbsDown, ThumbsUp, RotateCcw } from 'lucide-react';
 import { assistantAPI, getErrorMessage } from '../services/api';

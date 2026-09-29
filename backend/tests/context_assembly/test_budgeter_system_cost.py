@@ -1,22 +1,6 @@
-"""T5.7 — the system half is charged to B_EFF before D is selected.
 
-``B_EFF = 16384 - 2500 = 13884`` is the ceiling for the WHOLE
-request, not for the user turn alone. Ollama loads the system message
-and the user message into the same context window and reports their
-sum as ``prompt_eval_count``, so the 174-token rule block is a real
-cost that has to be paid before a single retrieved document is
-considered.
 
-The old code buried that cost inside a synthetic placeholder
-estimate of the joined prompt. It probably worked — the estimate was
-generous enough — but nothing could assert it, so a prompt edit that
-grew the tail would have quietly eaten into the content budget with
-no test failing.
 
-The tests below pin the ORDER: system first, then user-side layout
-overhead, then content. Offline by construction; the only tokenizer
-is the local BPE JSON, so no Ollama and no LLM call.
-"""
 from __future__ import annotations
 
 import pytest
@@ -86,15 +70,8 @@ def test_system_token_cost_is_measured_not_guessed():
 # ---------------------------------------------------------------------------
 
 def test_effective_budget_charges_system_exactly_once(monkeypatch):
-    """The subtraction is explicit and not double-counted.
 
-    T5.7 moved the guard out of the synthetic overhead estimate and
-    into its own deduction. If a later edit re-adds the guard to
-    ``_layout_overhead_tokens`` the system cost gets charged twice
-    and the budget silently shrinks by ~174 tokens per request; if it
-    removes the dedicated deduction the budget silently grows past
-    B_EFF. Either mistake is invisible without this assertion.
-    """
+
     plan_in = _mk_plan(D=[_mk_doc(1, 10)])
     query = "iPhone"
 
@@ -125,13 +102,8 @@ def test_effective_budget_charges_system_exactly_once(monkeypatch):
 
 
 def test_system_deduction_actually_changes_the_dos_rag_decision():
-    """A query-sized budget that only survives WITHOUT the system cost.
 
-    Picked so the plan is FULL_CONTEXT when the system half is
-    ignored and DOS_RAG once it is charged. This is the test that
-    would have caught the missing deduction: the two branches differ
-    in mode, not in a numeric tolerance.
-    """
+
     plan_in = _mk_plan(D=[_mk_doc(1, 10), _mk_doc(2, 10), _mk_doc(3, 10)])
     query = "lorem"
 
@@ -154,7 +126,7 @@ def test_system_deduction_actually_changes_the_dos_rag_decision():
     # Measured for this fixture: raise below 290, DOS_RAG across
     # 290-357, FULL_CONTEXT at 358. Pick a B_eff in the middle of the
     # DOS_RAG band rather than the edge, so the test is not sitting one
-    # token away from the boundary it is trying to demonstrate.
+                                                               
     raise_line = budgeter_mod._SYSTEM_TOKENS + overhead + static
     full_line = raise_line + full_D
     B_EFF = 340
@@ -171,7 +143,7 @@ def test_system_deduction_actually_changes_the_dos_rag_decision():
         f"cost is ignored (window {raise_line} < B_eff < {full_line})"
     )
 
-    # One full D more and the whole of it fits again.
+                                                     
     bp2 = choose(plan_in, B_eff=full_line, count_tokens=_count, query=query)
     assert bp2.mode == "FULL_CONTEXT"
 
@@ -183,12 +155,8 @@ def test_system_deduction_actually_changes_the_dos_rag_decision():
 
 
 def test_budget_exceeded_message_reports_the_system_cost():
-    """The error must name the cost it actually charged.
 
-    An operator reading a 500 needs to know whether to shrink the
-    corpus or shorten the prompt; an error that omits the system term
-    sends them to tune the wrong knob.
-    """
+
     plan_in = _mk_plan(F_tokens=9000, R_tokens=1000, P_tokens=1000, D=[])
     with pytest.raises(ContextBudgetExceeded) as exc:
         choose(plan_in, B_eff=2000, count_tokens=_count, query="x")
@@ -198,12 +166,8 @@ def test_budget_exceeded_message_reports_the_system_cost():
 
 
 def test_a_budget_smaller_than_the_system_prompt_raises():
-    """B_EFF smaller than the system half cannot fit any content.
 
-    Degenerate, but it must fail loudly rather than return a plan
-    with a negative budget that downstream arithmetic would treat as
-    "plenty of room".
-    """
+
     plan_in = _mk_plan(D=[_mk_doc(1, 5)])
     with pytest.raises(ContextBudgetExceeded):
         choose(plan_in, B_eff=10, count_tokens=_count, query="iPhone")

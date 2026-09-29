@@ -1,23 +1,6 @@
-"""T5.4 — JWT_SECRET production guard.
 
-Three behaviours we assert directly through ``core.config.Settings``:
 
-1. ``ENV=prod`` with the default placeholder ``JWT_SECRET`` -> the
-   constructor MUST raise. We do not catch the error: a successful
-   import would mean the guard did not fire, which is the bug we are
-   here to prevent.
-2. ``ENV=prod`` with a sufficiently long unique secret -> OK.
-3. The default development settings (``ENV=dev``) still load with
-   the placeholder, so dev/CI never trip on the production guard.
 
-We also assert ``MONGODB_URI_PROD`` is required in prod — a silent
-default to the dev URI would let prod point at a local Mongo, which
-is the kind of misconfiguration the guard exists to catch.
-
-Each test constructs a fresh ``Settings()`` instance so it can set
-the env vars on the constructor and never touch the module-level
-``settings`` singleton (which other tests may have already imported).
-"""
 from __future__ import annotations
 
 import pytest
@@ -110,8 +93,8 @@ def test_dev_with_default_secret_still_loads():
 
 
 def test_blacklist_constant_is_frozen_and_minimal():
-    """The blacklist MUST be a frozen set so production code cannot
-    mutate it at runtime."""
+
+
     from core.config import JWT_SECRET_BLACKLIST
     assert isinstance(JWT_SECRET_BLACKLIST, frozenset)
     assert "super-secret-jwt-key-techhardware-2026-secure-token" in JWT_SECRET_BLACKLIST

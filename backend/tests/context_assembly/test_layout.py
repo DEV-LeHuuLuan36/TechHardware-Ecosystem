@@ -1,8 +1,6 @@
-"""T3.1 — tests for :mod:`services.context_assembly.layout`.
 
-Verifies §7.3.2 layout: D → R → P → F → q order, monotonic
-``original_order_index`` in the output.
-"""
+
+
 from __future__ import annotations
 
 from services.context_assembly.budgeter import BuildPlan

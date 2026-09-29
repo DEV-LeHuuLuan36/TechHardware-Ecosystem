@@ -1,9 +1,6 @@
-"""T4.2 — HTTP endpoints for content consultation (UC-I03 + UC-I04).
 
-POST   /api/v1/content/consult            generate one draft (UC-I03)
-PATCH  /api/v1/content/consult/{id}       save Sales edit (UC-I04)
-GET    /api/v1/content/consult            list my drafts (UC-I04)
-"""
+
+
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -23,17 +20,8 @@ router = APIRouter(prefix="/content", tags=["content"])
 
 
 async def _resolve_product_id(key: str | None) -> str:
-    """Resolve a caller-supplied product key to Mongo ``str(_id)``.
 
-    Accepts either the Mongo ``_id`` (24-hex ObjectId) or the SKU
-    (e.g. ``APPLE-IP18P``). Returns the canonical ``str(_id)`` that
-    every segment carries — the format the BR-09 validator narrows on.
 
-    Raises 422 ``product_not_found`` if the key matches nothing. We do
-    NOT fall back to the rest of the R-set: the validator would treat
-    the empty ``target_norms`` as "every spec is fabricated" and emit
-    false-positive warnings on real specs (T4.3 bug, 2026-09-22).
-    """
     resolved = await product_repo.resolve_id(key)
     if not resolved:
         raise HTTPException(
@@ -51,27 +39,8 @@ async def create_consult(
     payload: ContentConsultRequest,
     user: dict = Depends(get_current_user),
 ) -> ContentConsultResponse:
-    """UC-I03 — generate one AI draft for the requested content type.
 
-    Five ``content_type`` values:
-      * ``customer_reply``        — thư trả lời khách hàng
-      * ``quote_email``           — báo giá số lượng lớn
-      * ``cskh_script``           — kịch bản CSKH / Zalo
-      * ``marketing_post``        — bài Facebook (T4.3)
-      * ``marketing_description`` — mô tả sản phẩm (T4.3)
 
-    T4.3 validation:
-      * ``marketing_post``        → ``selected_product_ids`` required.
-      * ``marketing_description`` → ``target_product_id`` required.
-
-    Both are enforced here (422) BEFORE the service layer is hit so we
-    fail fast on bad input.
-
-    The draft is saved to ``generated_contents`` with both
-    ``content_generated`` (AI output, never touched) and
-    ``content_final`` (Sales-edited, set to ``content_generated``
-    on first create — Sales will PATCH if they want to edit).
-    """
     # input gating for marketing types. Done at the HTTP edge
     # so unit tests around the service layer stay focused on prompts
     # and validators.
@@ -124,11 +93,8 @@ async def patch_consult(
     payload: ContentPatchRequest,
     user: dict = Depends(get_current_user),
 ) -> ContentPatchResponse:
-    """UC-I04 — Sales edits ``content_final`` directly.
 
-    Only the owner (matching ``user_id``) can edit.  ``content_generated``
-    is never modified.
-    """
+
     row = await generated_contents_repo.get_by_id(doc_id)
     if not row:
         raise HTTPException(
@@ -163,7 +129,7 @@ async def list_my_consults(
     limit: int = Query(default=20, ge=1, le=100),
     skip: int = Query(default=0, ge=0),
 ) -> ContentListResponse:
-    """UC-I04 — list drafts owned by the current user, newest first."""
+
     user_id = str(user.get("id") or user.get("_id") or "")
     items, total = await generated_contents_repo.list_by_user(
         user_id, limit=limit, skip=skip,

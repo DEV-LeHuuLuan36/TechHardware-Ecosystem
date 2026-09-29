@@ -1,27 +1,6 @@
-"""T5.4 — Assistant queue semantics.
 
-We exercise the queue without going through FastAPI: the unit is
-the ``AssistantQueue`` itself. The integration with
-``/assistant/ask/stream`` is covered by the endpoint tests once
-T5.4 step 6 wires it up.
 
-Coverage:
 
-* One user at a time. The single active slot is released in
-  ``finally`` so an exception in the upstream callable does not
-  leak the lock.
-* Two users queued FIFO. The 2nd caller sees ``queued position=1``
-  while the 1st is running, then ``generating`` once the lock is
-  granted.
-* Heartbeats. With a stub LLM that sleeps longer than the
-  heartbeat interval, at least one ``heartbeat`` event MUST be
-  emitted before the first content chunk.
-* Client disconnect. When ``receive()`` yields
-  ``http.disconnect`` the waiter is removed from the queue and
-  subsequent waiters see an updated position.
-* 1-in-flight-per-user. Re-submitting while already active is
-  rejected with ``ALREADY_RUNNING``.
-"""
 from __future__ import annotations
 
 import asyncio
@@ -255,7 +234,7 @@ async def test_heartbeat_emitted_when_first_chunk_is_slow(monkeypatch):
     # miss the test.
     await asyncio.sleep(0.15)
     # We can't easily inspect events_task.result() yet (still
-    # running), so we just let it finish and assert on the full list.
+                                                                     
     proceed.set()  # not used; the slow upstream completes by itself
     events = await events_task
 
@@ -336,25 +315,8 @@ async def test_client_disconnect_removes_waiter_from_queue():
 
 
 async def test_client_disconnect_during_generation_releases_lock(monkeypatch):
-    """T5.4 production fix — if the client goes away WHILE Ollama is
-    generating the answer, the lock MUST be released promptly so the
-    next caller does not queue forever.
 
-    Pre-fix behaviour: ``stream()`` parked in
-    ``async for event in stream:`` until the model produced the next
-    chunk. A client disconnect flipped ``waiter.cancelled = True``
-    but nothing read it, so the lock stayed held for the entire
-    upstream generation (up to ~30 s on the RTX 3050). Every
-    subsequent caller queued behind a phantom holder — exactly the
-    failure mode that hung the whole test suite for an hour the
-    night we hit it.
 
-    Post-fix behaviour: the queue polls ``waiter.cancelled`` between
-    upstream yields and closes the generator, which trips the
-    ``finally`` block that releases the lock + clears ``_active``.
-    The next call MUST run immediately, not wait for the in-flight
-    generation to finish.
-    """
     q = AssistantQueue()
     # Tighten the heartbeat so a heartbeat would have fired during
     # the upstream sleep if cancellation were NOT being honoured.
@@ -373,7 +335,7 @@ async def test_client_disconnect_during_generation_releases_lock(monkeypatch):
         yield {"type": "text", "content": "should not be emitted"}
         yield {"type": "done"}
 
-    # Kick off the first call. It will park at the upstream await.
+                                                                  
     first_task = asyncio.create_task(
         _collect(q.stream(user_id="alice", upstream=slow_upstream,
                           receive=disconnect))
@@ -398,7 +360,7 @@ async def test_client_disconnect_during_generation_releases_lock(monkeypatch):
     assert q.queue_size == 0
 
     # The next caller MUST run immediately. We do not care about
-    # its events, only that it acquires the lock without waiting.
+                                                                 
     next_started = asyncio.Event()
 
     async def quick_upstream():

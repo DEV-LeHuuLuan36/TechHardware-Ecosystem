@@ -17,18 +17,7 @@ interface PendingItem {
   submitted_at: string;
 }
 
-/**
- * ApprovalQueue — T1.2 UC-D04, D06 (Sales Manager view).
- *
- * Lists every document version that is currently in ``PendingApproval``,
- * sorted oldest-first so the manager works through them in arrival order.
- *
- * enforcement: when ``created_by`` equals the current user's
- * username, the Approve button is disabled with a tooltip explaining
- * the rule. The backend will also reject the request with 409 if the
- * check is bypassed, but we surface it in the UI so the user knows
- * before they click.
- */
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           
 export const ApprovalQueue: React.FC = () => {
   const { user: actor } = useAuth();
   const { t } = useTranslation();

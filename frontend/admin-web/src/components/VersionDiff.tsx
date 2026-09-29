@@ -9,14 +9,7 @@ interface VersionDiffProps {
   onClose?: () => void;
 }
 
-/**
- * Side-by-side version diff (UC-D05).
- *
- * Receives a pre-formatted diff string from the backend's
- * ``difflib.ndiff`` output. Lines starting with ``-`` are removed
- * (shown in red), lines starting with ``+`` are added (shown in green),
- * ``?`` markers are intra-line indicators that we render as muted text.
- */
+                                                                                                                                                                                                                                                                                                                                        
 export const VersionDiff: React.FC<VersionDiffProps> = ({
   documentId,
   v1No,

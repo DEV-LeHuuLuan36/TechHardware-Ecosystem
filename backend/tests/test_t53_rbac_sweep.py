@@ -1,19 +1,6 @@
-"""T5.3 RBAC runtime sweep — mục 2 của task T5.3.
 
-Pair với ``scripts/dev/list_unprotected_routes.py`` (static). Test này
-làm việc runtime:
 
-  1. Discover every route in the live FastAPI app via ``app.openapi()``
-  2. Allowlist: ``/health``, ``/healthz``, ``/api/v1/auth/login``,
-     ``/api/v1/auth/register`` (intentionally public)
-  3. For every other route, call WITHOUT an Authorization header.
-     Expect 401.
 
-If a new endpoint is added later and the dev forgets to put ``Depends``
-on it, this sweep fails at the next CI run — that is the point.
-
-Reference: ``docs/TASKLIST.md §T5.3`` (mục 2 — quét RBAC toàn bộ route).
-"""
 from __future__ import annotations
 
 import os
@@ -52,13 +39,8 @@ PUBLIC_PATHS = {
 
 
 def _discover_routes() -> List[Tuple[str, str]]:
-    """Return ``[(method, path), ...]`` from the live OpenAPI schema.
 
-    Path templates (``{doc_id}``) are kept as-is — FastAPI's router will
-    match them and return 422 (not 401) for malformed path params, but
-    we only care that the route required authentication. We pass valid
-    placeholder values below.
-    """
+
     schema = app.openapi()
     out: List[Tuple[str, str]] = []
     for path, methods in schema.get("paths", {}).items():
@@ -98,7 +80,7 @@ def _path_keys(path: str) -> List[str]:
     return keys
 
 
-# Build the parametrize list at import time so pytest can collect it.
+                                                                     
 ROUTES: List[Tuple[str, str]] = [
     (verb, path)
     for verb, path in _discover_routes()
@@ -116,16 +98,8 @@ async def _lifespan():
 @pytest.mark.asyncio
 @pytest.mark.parametrize("verb,path", ROUTES)
 async def test_no_token_returns_401(verb: str, path: str):
-    """No Authorization header → 401.
 
-    Any other status (200, 403, 404, 422, 500) means the route did NOT
-    run the auth dependency, i.e. it is publicly callable. That is a
-    security hole — the test fails.
 
-    Path-template params are substituted with ``t53-placeholder-...``
-    so we never accidentally hit a 422 from FastAPI's path validator
-    instead of the auth check.
-    """
     concrete_path = _example_path_params(path)
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:

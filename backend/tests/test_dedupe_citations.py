@@ -1,16 +1,6 @@
-"""T4.1 A1 — citation dedupe.
 
-DOS-RAG cuts each source at structural boundaries, so a single document
-that contributes N chunks produces N duplicate citation rows. The FE
-panel cannot render 29 identical entries for one source. This test
-pins the dedupe behaviour to a fixed input so a regression in the
-helper is caught before the panel breaks.
 
-The test is a pure unit test — it does NOT touch MongoDB, the LLM, or
-the HTTP layer. It exercises ``_dedupe_citations_by_source`` directly
-with 143 hand-crafted citations that should collapse to 24 unique
-sources.
-"""
+
 from __future__ import annotations
 
 import os

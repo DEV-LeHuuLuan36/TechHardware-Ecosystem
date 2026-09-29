@@ -1,10 +1,6 @@
-"""T3.1 — Pydantic schemas for the Context Assembly API surface.
 
-These shapes are the public contract for ``/context/preview`` and
-any future endpoint that exposes CAA output. The internal
-``build_context`` orchestrator returns the same dataclasses; the
-HTTP layer only marshals to these models.
-"""
+
+
 from __future__ import annotations
 
 from datetime import datetime
@@ -14,7 +10,7 @@ from pydantic import BaseModel, Field
 
 
 #: Valid modes for a ContextBuild. ``NO_DATA`` is set when the extractor
-#: returns an empty Entities object (BR-08) — CAA MUST NOT call the LLM
+                                                                       
 #: in that case.
 ContextMode = Literal["FULL_CONTEXT", "DOS_RAG", "NO_DATA"]
 
@@ -64,22 +60,22 @@ class ContextBuildResponse(BaseModel):
         ...,
         description="Final context string in §7.3.2 order (D R P F q).",
     )
-    #: T5.7 — the system half, exactly as delivered to the LLM.
+                                                               
     #:
-    #: Empty/absent for builds written before T5.7 and for NO_DATA
+                                                                  
     #: stubs (which never compose a rules block), so clients must
     #: treat ``None`` as "not recorded" rather than "no rules".
     system_prompt: Optional[str] = Field(
         default=None,
         description="System message: voice + anti-fabrication rules.",
     )
-    #: T5.7 — the user half, exactly as delivered to the LLM: the
+                                                                 
     #: retrieved data (D/R/P/F) followed by the question.
     user_prompt: Optional[str] = Field(
         default=None,
         description="User message: retrieved data (D/R/P/F) + question.",
     )
-    #: T5.7 — per-half token counts. ``tokens_used`` is their sum,
+                                                                  
     #: which is what Ollama reports as ``prompt_eval_count``.
     system_tokens: int = Field(default=0, ge=0)
     user_tokens: int = Field(default=0, ge=0)

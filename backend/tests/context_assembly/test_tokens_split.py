@@ -1,23 +1,6 @@
-"""T5.7 — tokens_used must be the sum of the two chat halves.
 
-The T5.6 work split the composed prompt into a ``system`` message
-(voice + anti-fabrication rules) and a ``user`` message (D/R/P/F +
-question) so the local 8B model would actually obey the rules instead
-of treating them as quoted material.
 
-That split made the old accounting wrong. ``tokens_used`` was still
-``count(C)`` — a tokenisation of the JOINED blob, which the gateway
-never sends. Ollama reports ``prompt_eval_count`` for the SUM of the
-two messages, so the stored number and the real number are different
-quantities. They happen to land within +/-1 token on every measured
-case, which is why the bug survived, but the BR-11 invariant is stated
-over the wire and the measurement has to be over the wire too.
 
-These tests are offline by construction: the only tokenizer involved
-is :class:`LocalLlamaTokenizer` (a local BPE JSON), so no Ollama call
-is made and no LLM is invoked. That is the whole point — the
-accounting must be provable without spending a live run.
-"""
 from __future__ import annotations
 
 import pytest
@@ -107,22 +90,8 @@ def test_pinned_tokens_used_equals_sum_of_the_two_halves():
 
 
 def test_counting_C_and_summing_the_halves_are_not_the_same_operation():
-    """Pin the regression, and pin WHY it is easy to miss.
 
-    count(C) and count(system) + count(user) measure different
-    strings, so they can differ: the joiner between the halves of C is
-    a single newline, while the user turn re-joins its sections with
-    two, which shifts BPE merges at the seam. Measured on a minimal
-    one-section layout: 235 vs 236 tokens.
 
-    On a densely packed Vietnamese prompt they can also coincide
-    exactly (996 vs 174+822). That is the trap - the two are close
-    enough that eyeballing the stored numbers would never reveal which
-    one the code computed. So this test asserts the mechanism (the
-    stored value IS the sum, and the halves ARE stored) and separately
-    demonstrates the two operations diverge on at least one input, so
-    the fix is justified rather than assumed to be a no-op.
-    """
     C, segments = _build()
     b = build_metadata(
         snapshot_version=1, mode="FULL_CONTEXT", B_eff=13884,
@@ -159,11 +128,8 @@ def test_counting_C_and_summing_the_halves_are_not_the_same_operation():
 
 
 def test_system_and_user_tokens_are_persisted_individually():
-    """Both halves must be stored so the trace can show them.
 
-    Storing only the total would make the number right but the
-    transparency tool blind, which is the other half of this fix.
-    """
+
     C, segments = _build()
     system, user = split_system_and_prompt(C)
     b = build_metadata(
@@ -240,13 +206,8 @@ def test_split_and_count_survives_an_empty_prompt():
 # ---------------------------------------------------------------------------
 
 def test_the_system_half_is_not_free():
-    """Guard against a future edit that empties the system message.
 
-    If the rules ever migrate back into the user turn, or the tail
-    is emptied by accident, T5.6 regresses silently — the tests in
-    ``test_prompt_voice.py`` would still pass on the string content
-    while the runtime behaviour came apart. This pins the cost.
-    """
+
     assert SYSTEM_PROMPT.strip()
     assert _count(SYSTEM_PROMPT) > 100, (
         "the system half should be a few hundred tokens of rules; "

@@ -18,13 +18,7 @@ import { MarketingStudio } from './pages/MarketingStudio';
 import { History } from './pages/History';
 import { TraceView } from './pages/TraceView';
 
-/**
- * Shell — wraps protected pages with Header/Footer + the (currently closed)
- * AI assistant modal slot. The page slot is wrapped in an ErrorBoundary so
- * a render-time exception in any single page no longer blanks out the
- * whole screen: header/footer stay visible and the page area shows a
- * localized error + reload button.
- */
+                                                                                                                                                                                                                                                                                                                                                 
 const Shell: React.FC<{ children: React.ReactNode }> = ({ children }) => (
   <>
     <Header />
@@ -36,14 +30,7 @@ const Shell: React.FC<{ children: React.ReactNode }> = ({ children }) => (
   </>
 );
 
-/**
- * Sales Portal — internal portal only. There is NO public surface: every
- * route except /login is gated by ProtectedRoute. Customers DO NOT see this
- * portal at all; they talk to Sales instead.
- *
- * Roles allowed inside: SALES, PRODUCT_ADMIN, SALES_MANAGER, SYSTEM_ADMIN.
- * (External visitors get bounced to /login.)
- */
+                                                                                                                                                                                                                                                                                                                                         
 const ALLOWED = ['SALES', 'PRODUCT_ADMIN', 'SALES_MANAGER', 'SYSTEM_ADMIN'] as const;
 
 export const App: React.FC = () => {
@@ -109,7 +96,7 @@ export const App: React.FC = () => {
             }
           />
 
-          {/* T4.3 — marketing studio with BR-09 spec validation. */}
+          {                                                         }
           <Route
             path="/marketing"
             element={
@@ -121,7 +108,7 @@ export const App: React.FC = () => {
             }
           />
 
-          {/* T5.1 — history list (UC-L01) */}
+          {                                  }
           <Route
             path="/history"
             element={
@@ -133,9 +120,7 @@ export const App: React.FC = () => {
             }
           />
 
-          {/* T5.1 — trace view (UC-L02). RBAC enforced server-side; the
-              page renders an inline error if the user's role is not
-              SALES_MANAGER or SYSTEM_ADMIN. */}
+          {                                                                                                                                                                                  }
           <Route
             path="/history/:messageId"
             element={

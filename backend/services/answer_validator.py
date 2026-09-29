@@ -1,47 +1,6 @@
-"""T3.3 - Answer Post-Validator (PHAN_TICH_THIET_KE_v2.md 7.4).
 
-The Post-Validator sits between the LLM Gateway (T3.2) and the HTTP
-response assembly in ``api.v1.assistant``. It is a pure module: no I/O,
-no FastAPI, no MongoDB. The HTTP layer passes in:
 
-  * ``answer``        - the raw text the LLM produced
-  * ``build``         - the immutable ContextBuild from T3.1 (carries
-                        segments -> titles of products mentioned)
-  * ``f_block_text``  - the verbatim F-block (already rendered by
-                        ``services.rule_engine.facts.render_facts``),
-                        the source of truth for every VND/% claim
-  * ``citations``     - list of ``AssistantCitation`` rows we plan to
-                        send to the FE (used to decide on the
-                        'chua co can cu day du' badge)
-  * ``llm_outcome``   - ``"OK"`` if the LLM produced a real answer;
-                        ``"FALLBACK"`` (or ``"NO_DATA"``) to skip
-                        validation
 
-The validator returns a ``ValidationOutcome`` describing what was
-checked and the corrected answer string. The HTTP layer is responsible
-for ``outcome`` escalation (``OK`` -> ``CORRECTED`` if any real
-intervention occurred) and for persisting the audit row.
-
-Rules implemented
------------------
-1. ``RULE_NUMERIC_MISMATCH`` (BR-07): every VND/% claim in ``answer``
-   must match a number that appears in the F-block. We use a
-   *sentence-anchored* regex so we do not rewrite SKU codes or
-   warehouse IDs by accident.
-2. ``RULE_HALLUCINATED_PRODUCT`` (anti-hallucination): if the answer
-   names products that match NO model in the R-set, emit a global
-   warning finding. Per-model flags are also emitted for each R-set
-   model the answer failed to name (used by the dashboard).
-3. ``RULE_NO_CITATIONS``: trigger when the answer has substance but
-   cites nothing, with the canonical warning
-   'chua co can cu day du'.
-4. ``RULE_HALLUCINATED_SPEC`` (T4.3 / BR-09): scans the answer for
-   technical specifications that are NOT in the target product's
-   ``products.specs[]`` array. Operates on a per-product basis — the
-   previous T4.2 design was a global R-set union, which would have
-   allowed a Galaxy S26 spec to leak into an iPhone article (the
-   exact bug plan T4.3 §3 called out).
-"""
 from __future__ import annotations
 
 import re
@@ -64,7 +23,7 @@ except Exception:  # pragma: no cover
 RULE_NUMERIC_MISMATCH = "numeric_mismatch"
 RULE_HALLUCINATED_PRODUCT = "hallucinated_product"
 RULE_NO_CITATIONS = "no_citations"
-#: T4.3 / BR-09 — fabricated technical spec (chip, wattage, ...).
+                                                                 
 RULE_HALLUCINATED_SPEC = "hallucinated_spec"
 
 @dataclass
@@ -187,7 +146,7 @@ def _format_pct(n: float) -> str:
 # PricingResult list (``ContextBuild.F_pricing_results``) — NOT
 # regex-parse the F-block text. The old approach broke silently
 # when ``render_facts`` started emitting per-variant lines
-# ("Giá 256GB-TITAN-VN/256GB/Titan: 29,990,000đ/sp") because the
+                                                                
 # validator picked up the WRONG numbers from unrelated products in
 # the same F-block, then chose the closest wrong % as the
 # "correction". With structured access the validator always knows
@@ -195,9 +154,9 @@ def _format_pct(n: float) -> str:
 # the question was answered against.
 #
 # The fallback path (``_collect_f_numbers``) is kept so the
-# validator still works on historical builds written before T5.9
+                                                                
 # (where ``F_pricing_results`` is empty); the structured path is
-# preferred whenever it has data.
+                                 
 
 def _collect_structured_pricing(
     pricing_results: Sequence[Any] | None,
@@ -330,7 +289,7 @@ def _closest_pct_in_f(target: float, f_numbers: Sequence[float]) -> float:
     return min(f_numbers, key=lambda n: abs(n - target))
 
 # ---------------------------------------------------------------------------
-# Rule 1 - BR-07 numeric consistency
+                                    
 # ---------------------------------------------------------------------------
 
 def _normalize_answer_numeric_consistency(
@@ -338,23 +297,8 @@ def _normalize_answer_numeric_consistency(
     f_block_text: str,
     structured_pricing_results: Sequence[Any] | None = None,
 ) -> tuple[str, list[ValidationFinding]]:
-    """Replace VND/% tokens in ``answer`` that are not in the F-block.
 
-    Algorithm (T3.3 plan 3.2):
-      For each sentence that contains a finance keyword, for each
-      VND or % token:
-        - if the normalised number already appears in F, leave it.
-        - else, replace it with the closest F-block number.
 
-    T5.9-fix — the source-of-truth number set is the STRUCTURED
-    ``PricingResult`` list from ``ContextBuild.F_pricing_results``
-    (canonical numbers directly from the Rule Engine), not a
-    regex parse of the rendered F-block text. The F-block text
-    is still consulted as a fallback for builds written before
-    T5.9 — see :func:`_collect_f_numbers`.
-
-    Returns ``(answer_after, findings)``.
-    """
     findings: list[ValidationFinding] = []
     if not answer:
         return answer, findings
@@ -411,12 +355,12 @@ def _normalize_answer_numeric_consistency(
             replacement = _format_vnd(closest)
             abs_start = s_start + m.start()
             abs_end = s_start + m.end()
-            # Preserve the trailing "/sp" or " đ" etc. by rebuilding
+                                                                    
             # replacement as just the number (the unit goes back).
             tail = s_text[m.end():]
             unit_match = re.match(r"\s*([^\d]*)", tail)
             unit = unit_match.group(1) if unit_match else ""
-            # Avoid duplicate đ unit if original already ended in it
+                                                                    
             if replacement.endswith("đ") and unit.startswith("đ"):
                 unit = unit[1:]
             repl_full = f"{replacement}{unit}"
@@ -511,18 +455,8 @@ def _detect_hallucinated_products(
     answer: str,
     build: Any,
 ) -> list[ValidationFinding]:
-    """Flag hallucinated product names.
 
-    Strategy (T3.3 3.3):
-      1. Pull valid model_family titles from the build's R-segments.
-      2. Extract product-name-like tokens from ``answer`` (free-form
-         phrases in title case such as ``iPhone 99 Ultra``).
-      3. For each token NOT in R-set, emit a hallucination warning.
 
-    The R-set comes from the segments' titles + F-block product
-    mentions, so anything the LLM introduces that does NOT appear
-    verbatim in either pool is flagged.
-    """
     if not answer:
         return []
     valid = _candidate_model_families(build)
@@ -543,7 +477,7 @@ def _detect_hallucinated_products(
     answer_norm = _strip_diacritics(answer.lower())
 
     # The answer's claims are free-form phrases. We treat a phrase as
-    # a "product mention" when it:
+                                  
     #   - starts with a capitalised Word followed by capitalised Word,
     #     optionally trailed by SKU/style suffixes ("Pro", "Max", ...);
     #   - OR matches an SKU-like pattern (letters-digits-letters).
@@ -560,7 +494,7 @@ def _detect_hallucinated_products(
         # storage-stripped fallback. If the LLM mentioned
         # ``iPhone 18 Pro 512GB`` and R-set carries ``iPhone 18 Pro
         # 256GB``, both phrases reduce to ``iphone 18 pro`` once the
-        # storage token is dropped, so accept it.
+                                                 
         phrase_stripped = _strip_diacritics(
             _strip_storage_tokens(phrase).lower()
         )
@@ -701,7 +635,7 @@ _SPEC_NUMERIC_RE = re.compile(
 )
 
 #: Tech-name pattern that ships with a numeric spec (Wi-Fi 7, USB-C 3.2,
-#: Bluetooth 5.3). We deliberately keep the regex tight so it does NOT
+                                                                      
 #: match "iPhone 18" (iPhone is a brand, not a spec).
 _SPEC_NAMED_TECH_RE = re.compile(
     r"\b(?:Wi-?Fi|Bluetooth|USB(?:-C)?|Thunderbolt|HDR(?:10\+)?|5G|4G|3G|NFC|"
@@ -805,30 +739,8 @@ def _candidate_specs_for_products(
     build: Any,
     target_product_ids: list[str] | None,
 ) -> dict[str, set[str]]:
-    """Return ``{product_id: {canonicalised_spec_value, ...}}``.
 
-    Two sources are consulted, in order:
-      1. The structured ``specs`` attribute on each product segment
-         (populated when the segment has access to the full product
-         document — e.g. ``get_by_id`` callers). Empty for the R-set
-         rendered by the T3.1 collector today.
-      2. The R-block text embedded in ``build.C`` between the
-         ``=== BẢNG SẢN PHẨM (R) ===`` and ``===`` markers. The
-         collector emits one ``- name (sku=..., specs{...})`` line per
-         product which we split on the ``specs {…}`` segment.
 
-    When ``target_product_ids`` is provided (T4.3 marketing path) we
-    NARROW to those products only — the union-of-R-set approach was
-    rejected during plan review (see T4.3 §3). When ``None`` the
-    union is still allowed (legacy T4.4 / assistant path); callers
-    that want strict per-product checking MUST pass an explicit list.
-
-    IMPORTANT: even with ``target_product_ids`` set, we still INDEX
-    ALL product segments from the R-block — not just the targets —
-    so that the cross-product contamination check has a complete
-    picture. The narrow-down happens later in
-    :func:`_detect_hallucinated_specs`.
-    """
     per_product: dict[str, set[str]] = {}
     per_product_raw: dict[str, list[dict[str, str]]] = {}
     segs = getattr(build, "segments", None) or []
@@ -884,12 +796,12 @@ def _candidate_specs_for_products(
                 # Tolerate string-encoded entries; treat as a loose key
                 bag.add(_norm_loose(sp))
                 raw.append({"key": sp, "value": "", "unit": "", "norm": _norm_loose(sp)})
-        # regression — variants[] is where the T2.1b data model
+                                                               
         # keeps storage / color / region. The structured ``specs``
-        # attribute does NOT carry them, so the validator would flag
+                                                                    
         # legitimate variant storages as fabricated. Surface each
         # variant attribute into the allowed-norms / raw-list so both
-        # detection and replacement see them.
+                                             
         variants = getattr(seg, "variants", None) or []
         for var in variants:
             if not isinstance(var, dict):
@@ -926,7 +838,7 @@ def _candidate_specs_for_products(
         per_product_raw[sid] = raw
 
     # Always parse the R-block to recover specs from the textual
-    # ``specs{...}`` dump the T3.1 collector emits. This is essential
+                                                                     
     # for the cross-product contamination check: even if the caller
     # asked us to narrow down to ONE target product, we still need
     # the OTHER products' specs loaded so we can reject values that
@@ -987,31 +899,8 @@ def _pick_replacement_for_finding(
     build: Any,
     target_product_ids: list[str] | None,
 ) -> str:
-    """Pick the real value to substitute for a fabricated spec.
 
-    Returns a STRING the article will see in place of the raw token:
-      * ``"A19 Pro"``              — chip replacement
-      * ``"256GB / 512GB"``        — multi-value replacement (variants)
-      * ``"[chưa có trong hệ thống]"`` — no matching key in the R-set
 
-    Strategy
-    --------
-    0. Pre-check: if the LLM's raw value EXACTLY matches an R-set value
-       (case-insensitive, diacritics-stripped), the model is correct —
-       return the LLM value as-is. The detector flags it because the
-       normalised forms differ (e.g. ``chip A19 Pro`` normalises to
-       ``a19probionic`` but the R-set value ``A19 Pro`` normalises to
-       ``a19pro``), but the chip name itself is not fabricated.
-    1. Find the target product's raw specs (same lookup the detector
-       uses — see ``_candidate_specs_for_products``).
-    2. Classify the finding by ``unit`` (``chip_name``, ``GB``, ``W``,
-       ``named_tech``, ...).
-    3. Pick a value from the raw specs:
-         * ``chip_name`` → keys "chip" / "vi xử lý" → first value
-         * ``named_tech`` → keys containing the loose norm
-         * numeric with unit → keys whose units match → all distinct values
-    4. If no key matches at all → fall back to the sentinel.
-    """
     raw_cache_entry = _RAW_SPECS_CACHE.get(id(build))
     raw_cache = (raw_cache_entry or {}).get("data") if raw_cache_entry else None
     if raw_cache is None:
@@ -1037,7 +926,7 @@ def _pick_replacement_for_finding(
 
     # Guard 0 — LLM already used the correct value: if the raw token
     # (stripped of its lead-word for chip_name) matches any R-set value
-    # verbatim, the detector flagged it on a normalisation mismatch but the
+                                                                           
     # LLM is factually correct. Return the LLM value so we don't
     # substitute "A19 Pro" → "A19 Pro" (= no change, but the answer is
     # still safe).
@@ -1134,7 +1023,7 @@ _R_PAIR_RE = re.compile(
 
 #: Recognised storage / RAM unit suffixes embedded in a bare value
 #: like ``"256GB"`` or ``"12GB"``. We split the value into number +
-#: unit so the validator can match it against spec tokens emitted by
+                                                                    
 #: :data:`_SPEC_NUMERIC_RE` (which already carries the unit).
 _R_VALUE_UNIT_RE = re.compile(
     r"^(?P<num>\d+(?:[.,]\d+)?)\s*(?P<unit>"
@@ -1144,12 +1033,8 @@ _R_VALUE_UNIT_RE = re.compile(
 )
 
 def _parse_specs_from_r_text(text: str) -> list[dict[str, str]]:
-    """Best-effort parser for ``specs {key=value, ...}`` snippets in R-block.
 
-    A value like ``256GB`` is split into ``value="256"``, ``unit="GB"``
-    so it can be matched against :data:`_SPEC_NUMERIC_RE` tokens whose
-    value carries the unit separately.
-    """
+
     out: list[dict[str, str]] = []
     for m in _R_BLOCK_RE.finditer(text):
         body = m.group(1)
@@ -1183,36 +1068,8 @@ def _detect_hallucinated_specs(
     target_product_ids: list[str] | None = None,
     scrub: bool = False,
 ) -> tuple[list[ValidationFinding], str]:
-    """T4.3-fix / BR-09 — flag every spec in ``answer`` not in the target
-    product's R-set.
 
-    Design rules (plan T4.3 §3 + §5):
-      1. R-set is narrowed per-target-product. Union-of-R-set is
-         explicitly avoided.
-      2. Spec tokens are normalised before comparison:
-         "5.000 mAh" and "5000 mAh" both resolve to "5000mah".
-         "Wifi 7" / "Wi-Fi 7" / "WiFi 7" all resolve to "wifi7".
-      3. Pure stylistic adjectives ("sang trọng", "mượt mà",
-         "đẳng cấp") are NOT spec tokens — the regex above does not
-         match them, so they are never flagged. This is the
-         style-vs-spec distinction TRANG_THAI.md §4 calls out.
 
-    T4.3-fix behaviour
-    ------------------
-    When ``scrub=True`` every detected hallucination is treated as a
-    TEXT intervention (``replaced_with="[chưa có trong hệ thống]"``
-    on the finding) and the offending raw token is physically
-    rewritten in the returned ``scrubbed_answer``. This is what makes
-    BR-09 blocking instead of warning-only — the article must NOT be
-    delivered to Sales with fabricated numbers (A14 Bionic on iPhone
-    18 Pro, 128GB on a 256GB variant, ...). The caller escalates
-    outcome to ``CORRECTED`` based on the populated ``replaced_with``.
-
-    Returns
-    -------
-    ``(findings, scrubbed_answer)``. ``scrubbed_answer`` equals
-    ``answer`` when ``scrub=False`` or when no findings were emitted.
-    """
     if not answer or not answer.strip():
         return [], answer or ""
     tokens = _extract_spec_tokens(answer)
@@ -1228,7 +1085,7 @@ def _detect_hallucinated_specs(
 
     # Pre-compute allowed norms per target product AND for the
     # complementary set (other products in the same R-set). The
-    # cross-product contamination check (plan T4.3 §3) compares the
+                                                                   
     # two: a value is only "leniently allowed" when no OTHER product
     # in the R-set has the same number.
     target_norms: set[str] = set()
@@ -1268,7 +1125,7 @@ def _detect_hallucinated_specs(
     # matched leniently (e.g. "199g" against DB "199"). If the same
     # number appears for a different product, we can't accept the
     # article quoting that number for the target without identifying
-    # WHICH product the value came from — so we reject it.
+                                                          
     def _numerics(norms: set[str]) -> set[int]:
         out: set[int] = set()
         for n in norms:
@@ -1347,7 +1204,7 @@ def _detect_hallucinated_specs(
     # part of a product name the LLM mentioned verbatim. Example:
     #   "iPhone 18 Pro 256GB — flagship. Chip A14 Bionic, 128GB."
     #                                       ^^^^^^^^ scrubbed
-    #                  ^^^ NOT scrubbed — it's a product SKU
+                                                            
     # We detect a "spec context" by looking for a small set of
     # Vietnamese/English spec lead-words within 30 chars BEFORE the
     # raw token. ``chip_name`` tokens are ALWAYS scrubbed (the regex
@@ -1396,18 +1253,8 @@ def _reply_has_zero_money_when_f_has_numbers(
     answer: str,
     f_vnd: Sequence[int],
 ) -> bool:
-    """True when the F-block has real (non-zero) VND numbers BUT the
-    CORRUPTED answer contains a standalone 0 monetary amount.
 
-    The corrupted answer (in ``answer``) is checked for zero-money patterns.
-    This catches the validator-over-correction case where the LLM wrote a
-    real number and the validator replaced it with 0 — we escalate to
-    FALLBACK and return the Rule Engine facts instead.
 
-    The F-block itself (already in ``f_vnd``) is NOT checked; if it has
-    only 0s the guard correctly does NOT fire because there is nothing
-    to compare against.
-    """
     if not f_vnd or all(n == 0 for n in f_vnd):
         return False
     # Check the corrupted answer for a standalone 0 monetary amount.
@@ -1476,21 +1323,8 @@ def validate_answer(
     llm_outcome: str,
     pricing_results: Sequence[Any] | None = None,
 ) -> ValidationOutcome:
-    """Run all three rule groups against ``answer``.
 
-    Returns a ``ValidationOutcome`` where:
-      - ``PASSTHROUGH``  = LLM answer is fine, returned as-is
-      - ``CORRECTED``    = minor numeric mismatches corrected, answer usable
-      - ``FALLBACK``     = LLM answer corrupted (e.g. validator replaced a
-                           real price with 0); Rule Engine facts returned
-                           verbatim instead.
 
-    T5.9-fix — ``pricing_results`` carries the structured PricingResult
-    list from ``ContextBuild.F_pricing_results``. When provided the
-    validator uses these canonical numbers for VND/% matching instead
-    of regex-parsing the rendered F-block text. The text is still
-    consulted as a fallback for builds written before T5.9.
-    """
     # / FALLBACK / NO_DATA — skip silently.
     if not answer or llm_outcome in ("FALLBACK", "NO_DATA"):
         return ValidationOutcome(
@@ -1541,19 +1375,19 @@ def validate_answer(
             ],
         )
 
-    # Rule 1 — numeric consistency (BR-07)
+                                          
     corrected, f_numeric = _normalize_answer_numeric_consistency(
         answer, f_block_text, structured_pricing_results=pricing_results,
     )
     findings.extend(f_numeric)
 
     # Rule 2 — hallucinated products (warning-only — never re-writes
-    # the answer text per the T3.3 contract)
+                                            
     findings.extend(_detect_hallucinated_products(corrected, build))
 
-    # fix: Rule 4 — hallucinated specs (BR-09). This is a TEXT
+                                                              
     # intervention: every fabricated spec is physically replaced
-    # with ``[chưa có trong hệ thống]`` so the article can never
+                                                                
     # reach Sales with fabricated numbers. The marketing path
     # passes the target product; the assistant path passes None
     # (no per-product narrowing, see ``_candidate_specs_for_products``).
@@ -1570,7 +1404,7 @@ def validate_answer(
     if no_cite is not None:
         findings.append(no_cite)
 
-    # Decide outcome (T3.3 6.1).
+                                
     # - Real textual interventions (``replaced_with`` is non-null)
     #   always escalate to CORRECTED.
     # - Pure warnings (no replacements, just labels) keep OK and
@@ -1578,14 +1412,14 @@ def validate_answer(
     #   CORRECTED requires ``corrected_fields[]`` to be non-empty.
     had_text_intervention = any(f.replaced_with is not None for f in findings)
 
-    # fix — guard #2 (the new BR-07 block): the F-block has
+                                                           
     # canonical pricing data (structured) AND the answer quoted a
     # VND/% token that is NOT in that set, AND the validator could
     # not produce a replacement (closest still doesn't match within
     # tolerance, or there are no numbers at all). That means the
     # FALLBACK guard should fire. This is what was failing silently
     # before: 20% was the closest wrong number to 15%, so the
-    # validator substituted 20% and called it CORRECTED — leaving
+                                                                 
     # the wrong number in the answer. We now refuse to "correct" a
     # number with another wrong number when the F-block has clear
     # canonical numbers; we escalate to FALLBACK instead.
@@ -1601,8 +1435,8 @@ def validate_answer(
         )
     ):
         # Verify the replacement actually came from the structured
-        # set; if it didn't, the validator picked a wrong number
-        # off the F-block text and we should refuse it.
+                                                                
+                                                       
         # (no-op gate — the structured path always substitutes from
         # the structured set, so this guard is satisfied by the
         # ``s_vnd`` precondition above; kept here for documentation)
@@ -1624,7 +1458,7 @@ def validate_answer(
         )
 
     # fix — the F-block itself reports a data-quality problem
-    # ("giá sản phẩm chưa hợp lệ"). The Rule Engine already knows the
+                                                                     
     # canonical number is missing; there is nothing to fall back to
     # beyond stating the fact, and any number the LLM quotes from its
     # own priors is a fabrication. Return FALLBACK with the F-block
@@ -1646,9 +1480,9 @@ def validate_answer(
     warnings: list[str] = []
     for f in findings:
         if f.replaced_with is not None:
-            # fix — BR-09 finding bubbles up as an intervention
+                                                               
             # warning so Sales sees the SPECIFIC spec that was
-            # rewritten, not just a generic "BR-09" badge.
+                                                          
             warnings.append(
                 f"{f.reason} -> {f.replaced_with}"
             )

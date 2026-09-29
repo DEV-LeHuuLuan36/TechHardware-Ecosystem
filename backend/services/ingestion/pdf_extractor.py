@@ -1,17 +1,5 @@
-"""PDF text extractor for ingestion (T1.2b).
 
-Wraps :mod:`markitdown` (already a dependency) with a normalised
-output. The router calls ``extract(path, title)`` and gets back a
-``DocumentText`` ready to write to ``document_versions.content_text``.
 
-Why a wrapper
--------------
-The T1.2 endpoints (`documents.py`) call ``markitdown`` via
-``services.knowledge.parse_document_file`` — we want the ingestion
-flow to use *the same* parser for consistency, plus also return the
-``token_count`` (real, see :mod:`core.tokenizer`) so the row preview
-in the admin UI can surface estimated total tokens before commit.
-"""
 
 from __future__ import annotations
 
@@ -52,12 +40,8 @@ def _count_tokens_safe(text: str) -> tuple[int, bool]:
 
 
 def _parse_with_markitdown(file_path: str) -> str:
-    """Open the PDF via markitdown's backend (pypdf / pdfminer.six).
 
-    Returns the raw text. Falls back to a UTF-8 read on failure so a
-    corrupted PDF never crashes the request — see T1.2b checklist:
-    'File hỏng hoặc sai định dạng → báo lỗi rõ ràng'.
-    """
+
     try:
         from markitdown import MarkItDown
         md = MarkItDown()
@@ -82,17 +66,8 @@ def _parse_with_markitdown(file_path: str) -> str:
 
 
 def extract(file_path: str, *, title: Optional[str] = None) -> DocumentText:
-    """Parse ``file_path`` and return ``DocumentText`` ready for DB.
 
-    Parameters
-    ----------
-    file_path : str
-        Absolute path to a PDF on disk.
-    title : str | None
-        Document title; if supplied, prepended as a Markdown heading so
-        the resulting ``content_text`` opens with a heading that the CAA
-        layer (T3.1) can use as a structural boundary for DOS-RAG cuts.
-    """
+
     if not file_path.lower().endswith(".pdf"):
         # Not an error per se — we still try markitdown which can sniff
         # the magic header.

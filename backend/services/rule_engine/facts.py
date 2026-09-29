@@ -1,15 +1,6 @@
-"""T2.1b — F-block renderer (PHAN_TICH_THIET_KE_v2.md §7.3 GIAI ĐOẠN 2).
 
-Renders the "sự kiện đã xác minh" text block consumed by CAA downstream.
-The output is plain UTF-8 text, short, with explicit version_no of each
-source so the §7.4 post-validator can re-trace every number.
 
-Four sub-blocks for the new domain:
-  [COMPATIBILITY]  — accessory_fits, charger wattage, band size, cable type, BR-05
-  [WARRANTY]      — ChinhHang vs NhapKhau, months, conditions_doc_id
-  [STOCK]         — variant stock_qty vs qty, error/warning/info
-  [PRICING]       — list_price (variant or product), tier, thành tiền
-"""
+
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -34,11 +25,8 @@ PricingLookup = Callable[..., Awaitable[PricingResult]]
 
 @dataclass
 class Fact:
-    """One verifiable line in the F-block.
 
-    The ``source_version_no`` field is mandatory: the post-validator
-    (§7.4) uses it to compare numbers in the LLM reply against this fact.
-    """
+
     text: str
     source_kind: str                          # "product" | "price_list" | "discount_policy"
     source_id: Optional[str] = None
@@ -63,33 +51,8 @@ class Fact:
 
 @dataclass
 class RenderedFacts:
-    """Structured output of :func:`render_facts`.
 
-    T5.9-fix — carries BOTH the human-readable F-block text AND the
-    structured ``PricingResult`` objects that fed each line. The
-    post-validator (BR-07 / BR-09) MUST consume the structured
-    fields, not parse the text — see ``answer_validator.validate_answer``.
-    Parsing the text broke silently when the renderer started emitting
-    per-variant price lines ("Giá 256GB-TITAN-VN/256GB/Titan: 29,990,000đ/sp")
-    because the validator's regex-based number extraction picked up the
-    WRONG numbers from unrelated products in the same F-block. With
-    structured access the validator always knows which numbers belong
-    to which product and which discount tier the question was answered
-    against.
 
-    Attributes
-    ----------
-    text : str
-        The F-block as it appears in the prompt. Same shape every
-        caller used to receive.
-    pricing_results : list[PricingResult]
-        One entry per priced build_item, in declaration order. Each
-        PricingResult carries ``list_price``, ``discount_percent``,
-        ``unit_price_after_discount``, ``total_price`` and the
-        traceability triple (``price_list_id``, ``discount_policy_id``,
-        ``version_no``). The validator uses these as the source of
-        truth for VND/% matching.
-    """
     text: str
     pricing_results: List[PricingResult] = field(default_factory=list)
 
@@ -106,9 +69,9 @@ def _fmt_money(amount: Optional[float]) -> str:
     if amount is None:
         return "không áp dụng"
     # switch the F-block to the Vietnamese dot-grouped format
-    # (``35.000.000đ``) instead of the comma-grouped ``35,000,000đ``.
+                                                                     
     # The validator reads numbers from the structured PricingResult list
-    # (T5.9-fix), not from this prose, so the format change cannot
+                                                                  
     # re-introduce the 2026-09-28 silent-breakage mode where the regex
     # picked up the wrong numbers from unrelated products in the same
     # F-block.
@@ -177,7 +140,7 @@ def _render_compatibility_section(
 ) -> List[Fact]:
     facts_out: List[Fact] = []
 
-    # 1) BR-05 first — must surface before any compatibility check
+                                                                  
     for item in build_items:
         prod = _find_one(products_by_id, item)
         if not prod:
@@ -205,7 +168,7 @@ def _render_compatibility_section(
             )
 
     # Also test the OTHER direction (device → its own family must be in
-    # accessory_fits): this is what T2.1b specifically tests with iPhone
+                                                                        
     # 18 Pro vs iPhone 18.
     if accessory and device:
         fits = accessory.get("accessory_fits") or []
@@ -263,7 +226,7 @@ def _render_warranty_section(
         if not prod:
             continue
         if prod.get("status") == "Discontinued":
-            continue  # BR-05: don't print warranty for Discontinued
+            continue                                                
         wr = resolve_warranty(prod)
         facts_out.append(
             Fact.make(
@@ -289,7 +252,7 @@ def _render_stock_section(
             continue
         if prod.get("status") == "Discontinued":
             continue
-        # If the item has a variant_sku at all, pass it through; pricing
+                                                                        
         # uses the product-level stock for now.
         variant_sku = None
         if isinstance(item, dict):
@@ -313,22 +276,8 @@ async def _render_pricing_section(
     as_of: Optional[Any] = None,
     pricing_lookup: PricingLookup = compute_pricing,
 ) -> Tuple[List[Fact], List[PricingResult]]:
-    """Render pricing facts for each build item.
 
-    T5.8-fix — a build_item may carry a specific ``variant_sku`` resolved
-    by the collector from the query (e.g. "iPhone 18 Pro 256GB"). When
-    that SKU is known, ``compute_pricing`` prices that exact variant. When
-    it is unknown the question did not specify a variant — enumerate all
-    of them in the F-block so the LLM can reason about the full range.
 
-    T5.9-fix — also returns the list of :class:`PricingResult` objects
-    that fed the F-block, in build_item order. The post-validator
-    (BR-07 / BR-09) consumes these directly instead of regex-parsing
-    the rendered text — that was the silent failure mode in
-    2026-09-28 where the validator picked the wrong discount tier
-    because multiple products in the same F-block all printed a
-    "Bậc chiết khấu" line.
-    """
     facts_out: List[Fact] = []
     results_out: List[PricingResult] = []
     for item in build_items:
@@ -351,7 +300,7 @@ async def _render_pricing_section(
                         break
             if selected_variant is None:
                 # The caller asked for an exact variant that doesn't exist
-                # on this product — record it so we can emit a clear
+                                                                    
                 # no-match line instead of silently falling back to the
                 # generic variant enumeration (which would lie about a
                 # price that the user never asked for).
@@ -379,36 +328,14 @@ async def _render_pricing_section(
 
 
 def _pricing_result_to_facts(result: PricingResult) -> List[Fact]:
-    """Convert a PricingResult to Fact lines.
 
-    T5.8-fix — three cases:
 
-      (a) ``all_variants`` is set → enumerate every variant with its
-          price and stock; no single-unit "Giá niêm yết" line is emitted
-          because that would imply one representative price when the
-          product genuinely has multiple.
-
-    T5.10 — the discount line now reads as a clean Vietnamese
-    description (``Chiết khấu 9% (áp dụng cho đơn từ 20 đến 49
-    chiếc)``) instead of leaking the internal policy title, version
-    number and tier bracket. The validator no longer reads the
-    F-block text for VND/% matching (T5.9 — it consumes the
-    structured PricingResult list), so this prose rewrite cannot
-    re-introduce the 2026-09-28 silent-breakage mode.
-    """
+    pass
 
 
 def _format_discount_line(result: PricingResult) -> str:
-    """Render the discount line for the F-block.
 
-    T5.10 — clean Vietnamese, no internal codes::
 
-        Chiết khấu 9% (áp dụng cho đơn từ 20 đến 49 chiếc)
-
-    No policy title, no ``v1``, no ``[20–49]`` bracket. The
-    validator reads numbers from the structured PricingResult list
-    (T5.9), not from this prose, so the rewrite cannot break BR-07.
-    """
     pct = result.discount_percent
     mn = result.tier_min_qty
     mx = result.tier_max_qty
@@ -420,31 +347,8 @@ def _format_discount_line(result: PricingResult) -> str:
 
 
 def _pricing_result_to_facts(result: PricingResult) -> List[Fact]:
-    """Convert a PricingResult to Fact lines.
 
-    T5.8-fix — three cases:
 
-      (a) ``all_variants`` is set → enumerate every variant with its
-          price and stock; no single-unit "Giá niêm yết" line is emitted
-          because that would imply one representative price when the
-          product genuinely has multiple.
-
-      (b) ``selected_variant`` is set → emit exactly that variant's price
-          in the unit line, scoped to its SKU/color/storage so the
-          LLM knows exactly which line applies to the user's question.
-
-      (c) Neither → the question did not narrow to a variant; emit the
-          single unit price (the first positive price in the product).
-          This is the old behaviour, preserved for generic questions.
-
-    T5.10 — the discount line now reads as a clean Vietnamese
-    description (``Chiết khấu 9% (áp dụng cho đơn từ 20 đến 49
-    chiếc)``) instead of leaking the internal policy title, version
-    number and tier bracket. The validator no longer reads the
-    F-block text for VND/% matching (T5.9 — it consumes the
-    structured PricingResult list), so this prose rewrite cannot
-    re-introduce the 2026-09-28 silent-breakage mode.
-    """
     facts_out: List[Fact] = []
 
     if result.data_error:
@@ -459,8 +363,8 @@ def _pricing_result_to_facts(result: PricingResult) -> List[Fact]:
         return facts_out
 
     # (a) Multi-variant: enumerate each variant with its own price.
-    # The user spec (T5.8) requires per-variant chiết khấu and
-    # thành tiền in this case as well — the discount policy applies
+                                                              
+                                                                   
     # to the QUANTITY, not to any specific variant, so we compute
     # ``unit_after = price * (1 - discount/100)`` and
     # ``total_after = unit_after * qty`` for each variant with a
@@ -532,7 +436,7 @@ def _pricing_result_to_facts(result: PricingResult) -> List[Fact]:
                 )
             )
 
-        # Per-variant thành tiền (and per-variant đơn giá sau CK when CK>0).
+                                                                            
         for price_val, total_after in rendered:
             if result.discount_percent and result.discount_percent > 0:
                 unit_after = round(price_val * (1 - result.discount_percent / 100), 2)
@@ -581,7 +485,7 @@ def _pricing_result_to_facts(result: PricingResult) -> List[Fact]:
     facts_out.append(product_fact)
 
     if not result.can_emit_price_line:
-        return facts_out  # BR-05: Discontinued → no price line
+        return facts_out                                       
 
     # same natural Vietnamese phrasing as in the multi-variant
     # branch. ``_format_discount_line`` is the single source of truth
@@ -625,17 +529,8 @@ async def render_facts(
     snapshot_version: Optional[int] = None,
     pricing_lookup: PricingLookup = compute_pricing,
 ) -> str:
-    """Render the structured F-block text for the LLM context.
 
-    Returns the F-block as a plain ``str``. The text always begins
-    with a ``[SỰ KIỆN ĐÃ XÁC MINH — nguồn: ...]`` header that
-    includes ``snapshot_version`` (BR-10) when provided.
 
-    T5.9-fix — for callers that need the structured ``PricingResult``
-    objects that fed each line, use :func:`render_facts_structured`
-    instead. The post-validator (BR-07 / BR-09) MUST consume the
-    structured data — see ``answer_validator.validate_answer``.
-    """
     rendered = await render_facts_structured(
         products=products,
         build_items=build_items,
@@ -656,13 +551,8 @@ async def render_facts_structured(
     snapshot_version: Optional[int] = None,
     pricing_lookup: PricingLookup = compute_pricing,
 ) -> RenderedFacts:
-    """Render the F-block AND return the structured pricing data.
 
-    T5.9-fix — the post-validator needs both the rendered text (for
-    the FE prompt) AND the structured ``PricingResult`` list (for
-    VND/% matching that is robust against format changes in the
-    rendered text). See ``RenderedFacts``.
-    """
+
     products_by_id = _product_by_id(products)
     compat_facts = _render_compatibility_section(
         build_items=build_items, products_by_id=products_by_id

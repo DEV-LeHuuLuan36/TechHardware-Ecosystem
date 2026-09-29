@@ -1,27 +1,5 @@
-"""
-AI Service for the TechHardware Ecosystem.
 
-ARCHITECTURAL GUARANTEES (Thesis Architecture v1.0)
-====================================================
 
-The AI execution path is intentionally constrained to **ONE** local runtime:
-
-    FastAPI  ->  Ollama (HTTP @ {OLLAMA_BASE_URL})  ->  llama3.1:8b
-
-There is **NO** OpenAI, **NO** cloud LLM provider, **NO** ``LLM_API_KEY``,
-and **NO** remote inference endpoint anywhere in this module. If the local
-model is unreachable (connection refused, timeout, HTTP error, missing
-model, empty response), the request falls back to the deterministic
-``HardwareAdvisoryFallbackProvider`` (a *Grounded Engine*, NOT a remote LLM).
-
-Configuration surface (all values come from ``core.config.settings`` / ``.env``):
-    * OLLAMA_BASE_URL  : Ollama daemon address (default: http://127.0.0.1:11434)
-    * OLLAMA_MODEL     : Local model tag       (default: llama3.1:8b)
-    * OLLAMA_NUM_CTX   : Local context window  (default: 16384 / 16K — chốt cho thesis)
-
-Any attempt to add an OpenAI / cloud provider to this file is a violation
-of the thesis architecture and MUST be rejected during code review.
-"""
 
 import httpx
 import logging
@@ -41,11 +19,11 @@ logger = logging.getLogger("uvicorn.error")
 LOCAL_PROVIDER_LABEL = f"Ollama ({settings.OLLAMA_MODEL})"
 
 #: The label surfaced whenever the local LLM is unavailable. NEVER change
-#: this to a cloud vendor — it is the contract for the deterministic
+                                                                    
 #: grounded fallback (NOT a remote LLM).
 FALLBACK_PROVIDER_LABEL = "Hardware Advisory Grounded Engine"
 
-#: Token counting source of truth (per T0.1a). Replaces the old
+                                                               
 #: ``len(text) / 3.5`` heuristic with the actual token count reported
 #: by Ollama ``llama3.1:8b`` via ``prompt_eval_count``. See
 #: ``backend/core/tokenizer.py`` for the wrapper, and
@@ -101,7 +79,7 @@ class OllamaProvider(BaseLLMProvider):
         """
         try:
             # Timeout sourced from settings.OLLAMA_HTTP_TIMEOUT so tests
-            # can shorten it via the ``OLLAMA_HTTP_TIMEOUT`` env var.
+                                                                     
             async with httpx.AsyncClient(timeout=self.timeout) as client:
                 res = await client.post(
                     f"{self.base_url}/api/chat",
@@ -178,27 +156,8 @@ class OllamaProvider(BaseLLMProvider):
             return None
 
 class HardwareAdvisoryFallbackProvider(BaseLLMProvider):
-    """Neutral fallback used ONLY when the local LLM (Ollama) is down.
 
-    Activation conditions (mirrored by ``AIService.chat``):
-        * Ollama connection refused / unreachable.
-        * Ollama request timed out (>180s).
-        * Ollama HTTP error (5xx / 4xx other than model 404 with
-          helpful guidance already logged).
-        * Ollama model not pulled locally (404).
-        * Ollama returned an empty body.
 
-    T5.11-freeze: this provider must NEVER name a specific product,
-    CPU/GPU/SKU, promo code, compatibility rule, or any other fact
-    that lives only in the legacy PC-build knowledge base. When
-    Ollama is unavailable the system cannot guarantee those facts
-    are current, so we surface a single neutral sentence and rely
-    on the Rule-Engine F-block (rendered by ``answer_validator``
-    and ``_format_fblock_as_answer``) to give the user the only
-    numbers we trust.
-
-    The surfaced provider label is :data:`FALLBACK_PROVIDER_LABEL`.
-    """
     async def generate(self, messages: List[Dict[str, str]]) -> str:
         # freeze: single neutral sentence. No keyword switch,
         # no product name, no domain-specific content. Numeric facts
@@ -349,7 +308,7 @@ class AIService:
 
         # ------------------------------------------------------------------
         # Long-context token accounting — uses REAL counts from Ollama
-        # (per T0.1a). Every chat's prompt is token-counted by the model
+                                                                        
         # itself; we compare against ``OLLAMA_NUM_CTX`` so the operator
         # can see whether the knowledge base fits in the local window.
         # ------------------------------------------------------------------
@@ -357,7 +316,7 @@ class AIService:
         system_total = LlamaTokenizer.count(f"{system_instruction}\n\n{knowledge_context}")
         history_tokens = LlamaTokenizer.count(history_text)
         # total includes system + history (knowledge_context is already
-        # inside system_total above), but if the model treats them as
+                                                                     
         # separate messages we sum again for clarity.
         prompt_total_tokens = LlamaTokenizer.count(
             f"{system_instruction}\n\n{knowledge_context}\n{history_text}"
@@ -424,18 +383,8 @@ class AIService:
         qty: int = 1,
         product_keywords: Optional[List[str]] = None,
     ) -> Optional[Dict[str, Any]]:
-        """Build the prompt via the T3.1 Context Assembly Algorithm.
 
-        Returns a dict with keys ``mode``, ``tokens_used``, ``C``, ``snapshot_version``,
-        ``segments``. Returns ``None`` when no snapshot has been built
-        yet OR when the extractor returns NO_DATA (BR-08) — in either
-        case the caller should fall back to the deterministic
-        ``build_knowledge_context`` path or refuse to call the LLM.
 
-        T3.1: this method is the OPT-IN entry point. The default
-        ``chat()`` path still uses ``build_knowledge_context`` so
-        existing behaviour is preserved until T4.1 is wired in.
-        """
         try:
             from services.context_assembly import (
                 ContextBuildOptions,

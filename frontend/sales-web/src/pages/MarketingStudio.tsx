@@ -1,21 +1,4 @@
-/**
- * Marketing Studio (Sinh nội dung marketing có ràng buộc).
- *
- * Same shape as ContentStudio (T4.2) but:
- *   - Two content types: ``marketing_post`` (Facebook) and
- *     ``marketing_description`` (mô tả sản phẩm).
- *   - ``marketing_post`` requires ``selected_product_ids``; the
- *     backend returns 422 if missing. We surface that to the user.
- *   - ``marketing_description`` requires a single ``target_product_id``
- *     (also 422 if missing). We render a product picker that drives
- *     both the request body and the SpecPreviewCard so Sales can see
- *     EXACTLY which specs the BR-09 validator will allow before
- *     clicking "Tạo nội dung".
- *   - The validator's BR-09 warnings land in ``spec_warnings`` on the
- *     response. We render them as a yellow badge list above the
- *     editable draft so Sales can fix the LLM's mistakes before
- *     publishing.
- */
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,

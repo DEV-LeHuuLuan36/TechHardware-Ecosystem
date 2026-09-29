@@ -1,9 +1,5 @@
-"""DOCX text extractor for ingestion (T1.2b).
 
-Same shape as :mod:`pdf_extractor` — wraps ``markitdown`` (which uses
-``mammoth`` under the hood) and returns ``DocumentText`` with a real
-``token_count`` from :mod:`core.tokenizer`.
-"""
+
 
 from __future__ import annotations
 
@@ -58,12 +54,8 @@ def _parse_with_markitdown(file_path: str) -> str:
 
 
 def extract(file_path: str, *, title: Optional[str] = None) -> DocumentText:
-    """Parse ``file_path`` (.docx) into normalized text + token count.
 
-    ``title`` is prepended as a Markdown heading so the resulting
-    ``content_text`` has clear structural boundaries that the CAA layer
-    can use (see T2.2 / T3.1 — DOS-RAG cuts on heading boundaries).
-    """
+
     if not os.path.exists(file_path):
         return DocumentText(
             text="",

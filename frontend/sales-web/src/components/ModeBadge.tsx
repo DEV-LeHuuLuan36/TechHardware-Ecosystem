@@ -1,10 +1,4 @@
-/**
- * ModeBadge
- *
- * Displays the assistant answer's mode (FULL_CONTEXT / DOS_RAG /
- * FALLBACK) as a small inline chip. When the response is NO_DATA the
- * component renders the no-data banner required by spec.
- */
+                                                                                                                                                                                                                               
 import React from 'react';
 import { AlertTriangle, Layers, Search, ShieldAlert } from 'lucide-react';
 import type { AssistantMode, AssistantOutcome } from '../types';

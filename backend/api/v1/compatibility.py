@@ -22,12 +22,8 @@ async def get_compatible_parts(
     model_family: Optional[str] = Query(None),
     _user: Dict[str, Any] = Depends(get_current_user),
 ):
-    """T2.1b — list parts compatible with a given model_family.
 
-    For accessories: returns accessories whose ``accessory_fits`` includes
-    the supplied ``model_family``. For non-accessories: returns products in
-    the target category (used as a fallback browsing view).
-    """
+
     if model_family:
         items, _ = await product_repo.search_and_filter(
             category_id=target_category_id,

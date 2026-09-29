@@ -21,13 +21,8 @@ class ProductRepository(BaseRepository):
         sort_by: str = "created_at",
         descending: bool = True,
     ) -> Tuple[List[Dict[str, Any]], int]:
-        """T2.1b — search on the new product schema.
 
-        `min_price` / `max_price` are matched against the cheapest variant
-        price. `in_stock_only` checks ``variants[].stock_qty > 0``. Removed
-        the old ``socket`` / ``memory_type`` filters — those fields don't
-        exist anymore.
-        """
+
         query: Dict[str, Any] = {}
 
         if category_id:
@@ -110,23 +105,8 @@ class ProductRepository(BaseRepository):
         return await self.collection.find_one({"_id": result.inserted_id})
 
     async def resolve_id(self, key: str) -> Optional[str]:
-        """Return ``str(_id)`` for a product keyed by EITHER Mongo ``_id``
-        OR ``sku``.
 
-        The T4.3 BR-09 post-validator narrows by ``source_id`` (Mongo
-        ``_id``) of the product segment, but callers historically
-        passed the SKU (e.g. ``APPLE-IP18P``). To stop forcing every
-        caller to know which one segments carry, this resolver accepts
-        either shape and returns the canonical ``str(_id)``.
 
-        Returns ``None`` when no product matches — the HTTP layer
-        should map that to a 422 so the request never reaches the
-        LLM with a dangling target.
-
-        Order of lookup:
-            1. Try ``ObjectId(key)`` — covers the segment ``source_id``.
-            2. Fall back to ``{"sku": key}`` — covers the human key.
-        """
         if not key:
             return None
         key = str(key)

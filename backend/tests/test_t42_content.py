@@ -1,12 +1,6 @@
-"""T4.2 — Unit tests for content consultation.
 
-Strategy: test every layer that does NOT call the LLM (repo, schema,
-prompt construction) plus a mocked-gateway path for the orchestrator.
-We deliberately avoid live LLM calls so this test stays fast.
 
-The live LLM path is exercised once per content type in the E2E
-test (see scripts/test_t42_e2e.py).
-"""
+
 from __future__ import annotations
 
 import asyncio
@@ -198,13 +192,8 @@ class TestGenerateContentOrchestrator:
 
     @pytest.mark.asyncio
     async def test_llm_unavailable_returns_fallback(self) -> None:
-        """When LLM is down, outcome MUST be FALLBACK, not OK.
 
-        Bug-fix invariant (T4.3 close-out): previously this test
-        asserted outcome=="OK" because the service silently defaulted
-        to OK when the LLM gateway returned ok=False. That made
-        silent-OK-with-empty-content possible in production.
-        """
+
         from services import content_consult
 
         mock_build = type("B", (), {
@@ -229,7 +218,7 @@ class TestGenerateContentOrchestrator:
                         content_type="customer_reply",
                         source_query="Khách hỏi iPhone 18 giá bao nhiêu.",
                     )
-        # INVARIANT: content rỗng → outcome MUST NOT be OK
+                                                          
         assert result["outcome"] == "FALLBACK", (
             f"BUG: empty content with outcome={result['outcome']!r}; "
             f"warnings={result['warnings']}"
@@ -339,7 +328,7 @@ class TestGenerateContentOrchestrator:
             "mode": "FULL_CONTEXT",
             "id": "b2",
             "snapshot_version": 3,
-            # F-block format matches ``re.search(r"\[SỰ KIỆN ĐÃ XÁC MINH\s*[-–—]\s*nguồn:([^\]]+)\]"``
+                                                                                                      
             # plus a follow-up section that the regex parser strips cleanly.
             "C": (
                 "[SỰ KIỆN ĐÃ XÁC MINH — nguồn:test]\n"

@@ -1,19 +1,6 @@
-"""Pricing Policy API — T1.3.
 
-Endpoints:
-  PriceList CRUD + workflow  (PRODUCT_ADMIN, SYSTEM_ADMIN → write;
-                              any authenticated → read)
-  DiscountPolicy CRUD + workflow
-  Rule Engine  GET /policies/active
-  Approval queue  GET /policies/pending
 
-RBAC:
-  - create / update / delete / submit  → PRODUCT_ADMIN, SYSTEM_ADMIN
-  - approve / expire                   → SALES_MANAGER, SYSTEM_ADMIN
-  - GET (all)                         → any authenticated role
-  - GET /active                       → any authenticated role (used by sales-web)
-  - GET /pending                      → SALES_MANAGER, SYSTEM_ADMIN
-"""
+
 from __future__ import annotations
 
 from datetime import datetime
@@ -176,7 +163,7 @@ async def delete_price_list(
     policy_id: str,
     actor: dict = Depends(_policy_admin()),
 ):
-    """Delete a PriceList. Blocked if Approved (BR-09)."""
+
     from repositories.policies import price_list_repo
     row = await policy_service.get_price_list(policy_id)
     if not row:
@@ -322,7 +309,7 @@ async def delete_discount_policy(
     policy_id: str,
     actor: dict = Depends(_policy_admin()),
 ):
-    """Delete a DiscountPolicy. Blocked if Approved (BR-09)."""
+
     from repositories.policies import discount_policy_repo
     row = await policy_service.get_discount_policy(policy_id)
     if not row:
@@ -354,16 +341,8 @@ async def get_active_policy(
     ),
     actor: dict = Depends(get_current_user),
 ):
-    """BR-06: return the active PriceList + DiscountPolicy + selected tier.
 
-    This is the Rule Engine entry point consumed by:
-    - Frontend admin (PolicyApproval preview)
-    - sales-web (cart checkout price calculation)
-    - LLM Post-Validator (BR-07: all prices must come from here)
 
-    F-block MUST include discount_policy_id + selected_tier so downstream
-    code can trace the exact source of every discount.
-    """
     when = _parse_dt(as_of) or datetime.utcnow()
     result = await policy_service.get_active_policy(
         product_id=product_id,

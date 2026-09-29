@@ -1,4 +1,4 @@
-// Truy vết phiên bản dữ liệu (UC-L02)
+                                       
 import React, { useEffect, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import {

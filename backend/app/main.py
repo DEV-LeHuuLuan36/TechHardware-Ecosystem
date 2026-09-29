@@ -65,8 +65,8 @@ DEMO_SEED_PASSWORDS: tuple[str, ...] = (
 )
 
 
-#: T5.4 — Legacy default passwords that the prod startup guard MUST
-#: also reject. These were used by the pre-T1.1 ``admin/admin123``
+                                                                   
+                                                                  
 #: bootstrap account (removed from the seed script but still worth
 #: catching if someone restores the legacy account manually or
 #: imports a database dump). They live in their own tuple — distinct
@@ -79,19 +79,8 @@ LEGACY_DEFAULT_PASSWORDS: tuple[str, ...] = (
 
 
 async def _verify_no_demo_passwords() -> None:
-    """Hard-fail ENV=prod when any user is still using a seed password.
 
-    We use ``passlib.verify`` (constant-time) against every user's
-    stored ``hashed_password``; a single match aborts startup with a
-    clear message. The check runs only when ``ENV=prod`` so dev and
-    CI never trip on it.
 
-    The function takes no arguments and reads the singleton Mongo
-    client via :func:`core.database.get_database`. Tests that want
-    to exercise the happy/sad path without a live DB should patch
-    ``passlib.context.CryptContext.verify`` directly (see
-    ``tests/test_t54_demo_account_guard.py``).
-    """
     from passlib.context import CryptContext
 
     from core.database import get_database

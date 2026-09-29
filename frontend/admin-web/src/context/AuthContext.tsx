@@ -30,16 +30,7 @@ interface AuthContextValue {
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
-/**
- * AuthProvider — top-level wrapper that keeps the current admin user and JWT
- * token in sync with localStorage and the backend.
- *
- * behaviour:
- * - On mount, hydrate from localStorage if present.
- * - Listen for ``th:auth:401`` events (dispatched by the axios interceptor in
- *   services/api.ts) and force logout + redirect to /login.
- * - Login persists user + token; logout clears both.
- */
+                                                                                                                                                                                                                                                                                                                                                                                                                          
 export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<AdminUser | null>(() => {
     const raw = localStorage.getItem(USER_KEY);

@@ -1,33 +1,6 @@
-"""Pricing API — backward-compatibility read-only adapter.
 
-.. deprecated::
-    This module is a thin read-only adapter that exposes the new T1.3
-    discount data through the legacy ``/api/v1/pricing/policies`` URL
-    shape (``{code, discount_percentage, min_order_amount, ...}``).
 
-    It exists **only** to keep the frozen ``frontend/sales-web``
-    checkout flow working while that frontend is being phased out.
-    Do NOT add new endpoints here — new pricing/discount work must
-    go through ``api/v1/policies.py`` instead.
 
-Mapping rules (legacy shape synthesized from new model):
-
-* Read Approved ``discount_policies`` whose ``effective_from <= as_of``
-  and ``effective_to`` either ``null`` or ``> as_of``.
-* For each policy, fetch child ``discount_tiers`` rows.
-* Pick the tier with the **lowest** ``min_qty`` as the canonical
-  legacy discount.  This matches the sales-web UX which only ever
-  rendered a single ``discount_percentage`` number per promo.
-* ``discount_percentage`` = ``tier.percent`` (float).
-* ``min_order_amount`` = ``0`` (the new model has no order-floor
-  concept; legacy clients can still apply the discount to any order).
-* ``code`` = ``None`` (promo codes are not represented in the new
-  model — the discount is now product/category/tier scoped).
-* ``is_active`` = ``True`` iff the policy is Approved AND inside its
-  effective window.
-
-This endpoint is GET-only. POST and DELETE remain 410 Gone.
-"""
 from datetime import datetime
 from typing import Any, Dict, List
 
@@ -113,12 +86,8 @@ async def _collect_legacy() -> List[Dict[str, Any]]:
 async def list_legacy_policies(
     _user: Dict[str, Any] = Depends(get_current_user),
 ):
-    """Read-only adapter for the frozen sales-web checkout.
 
-    Returns the legacy ``{_id, name, code, discount_percentage,
-    min_order_amount, is_active, description, ...}`` shape, sourced
-    from the new T1.3 ``discount_policies`` collection.
-    """
+
     rows = await _collect_legacy()
     return rows
 

@@ -1,12 +1,6 @@
-"""T4.1 BR-10 fix — acceptance tests for policy citation history integrity.
 
-BR-10: Every answer must retain the policy snapshot at build time.
-After a policy's tiers change in ``discount_policies``, old citations
-MUST still reflect the old tiers — not the new ones.
 
-These tests are end-to-end via the HTTP endpoints so they exercise the
-real wiring (repo → service → route → response). No LLM is called.
-"""
+
 from __future__ import annotations
 
 import os
@@ -68,16 +62,8 @@ def _auth_headers(token: str) -> dict:
 
 @pytest.mark.asyncio
 async def test_br10_policy_citation_preserves_snapshot_tiers(_cleanup):
-    """After policy tiers are updated in discount_policies, old message
-    citations still show the original tiers from the build-time snapshot.
 
-    Steps:
-    1. Create a context_builds row with POL-SI-BAC snapshot = 9% tier.
-    2. Create a messages row referencing that context_build.
-    3. GET /citations — excerpt shows "bậc 20–49: 9.0%".
-    4. Update discount_policies row to "bậc 20–49: 10.0%".
-    5. GET /citations again — excerpt STILL shows "9.0%", not "10.0%".
-    """
+
     db = _cleanup
     client = AsyncIOMotorClient(settings.MONGODB_URI, serverSelectionTimeoutMS=5000)
     db_conn = client[settings.MONGODB_DATABASE]
@@ -224,7 +210,7 @@ async def test_br10_orchestrator_captures_policy_snapshots(_cleanup):
     from services.knowledge_builder import KnowledgeBuilder
     from repositories.context_builds import context_build_repo
 
-    # Ensure a knowledge snapshot exists (build_context requires it).
+                                                                     
     builder = KnowledgeBuilder()
     snapshot = await builder.get_latest()
     if snapshot is None:

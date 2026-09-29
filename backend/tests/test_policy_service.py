@@ -1,11 +1,6 @@
-"""T1.3 Policy Service unit tests.
 
-Tests pure functions (no MongoDB required):
-  - _select_tier(tiers, qty) — tier boundary logic
-  - _tiers_valid(tiers)       — tier overlap validation (BR-04)
-  - _scope_matches(...)        — scope priority (product > category > global)
-  - _dt_overlaps(...)          — datetime interval overlap
-"""
+
+
 from __future__ import annotations
 
 import sys
@@ -30,7 +25,7 @@ def _t(min_qty: int, max_qty: int | None, percent: float) -> Dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
-# _select_tier tests — BR-04 tier boundary
+                                          
 # ---------------------------------------------------------------------------
 
 class TestSelectTier:
@@ -86,7 +81,7 @@ class TestSelectTier:
 
 
 # ---------------------------------------------------------------------------
-# _tiers_valid tests — BR-04 validation
+                                       
 # ---------------------------------------------------------------------------
 
 class TestTiersValid:

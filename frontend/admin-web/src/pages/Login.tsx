@@ -95,9 +95,7 @@ export const Login: React.FC = () => {
             </div>
           </div>
 
-          {/* Demo credentials hint (T1.1 — four roles). Hidden in
-              production builds so the seeded credentials never leak
-              through the public URL (T5.4 gate). */}
+          {                                                                                                                                                                                   }
           {import.meta.env.VITE_ENV !== 'prod' && (
             <div className="p-3 bg-blue-950/40 border border-blue-800/40 rounded-xl text-[11px] text-blue-300 space-y-1.5">
               <div className="font-bold flex items-center gap-1 text-cyan-400">

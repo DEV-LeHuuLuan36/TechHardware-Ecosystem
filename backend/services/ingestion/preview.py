@@ -1,10 +1,5 @@
-"""Preview stage for ingestion (T1.2b).
 
-``PreviewResult`` is the contract the admin UI consumes. It is computed
-without touching the DB — that's the explicit "preview trước khi
-ghi" requirement from T1.2b. The commit endpoint only ever sees a
-``PreviewResult`` that was returned by this module.
-"""
+
 
 from __future__ import annotations
 

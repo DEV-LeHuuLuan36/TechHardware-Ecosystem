@@ -1,8 +1,6 @@
-"""T1.2 Document Lifecycle tests.
 
-Covers the state machine, BR-02 (self-approval forbidden), cache
-invalidation, and AuditLog emission.
-"""
+
+
 from __future__ import annotations
 
 import os
@@ -76,7 +74,7 @@ async def _upload_text_doc(client, token, title: str, body: str, group_id: str =
 
 
 # ---------------------------------------------------------------------------
-# Test 1: UC-D01 — upload creates Document + v1 Draft, token_count set
+                                                                      
 # ---------------------------------------------------------------------------
 @pytest.mark.asyncio
 async def test_upload_creates_draft_version(clean_document_collections):
@@ -94,18 +92,18 @@ async def test_upload_creates_draft_version(clean_document_collections):
         assert version["status"] == "Draft"
         assert version["token_count"] >= 1
         assert version["created_by"] == "product_admin"
-        # N/A (T2.2): PHAN_TICH_THIET_KE_v2.md §6.2 defines
+                                                           
         # ``document_versions`` with ``created_by`` and ``approved_by``
         # only; there is no ``created_by_role`` / ``approved_role``
         # field in the schema. The role is derivable from the joined
-        # ``users`` collection at read time; persisting it would create
+                                                                       
         # a second source of truth that goes stale when a user changes
         # role. We therefore don't assert this and don't add the
-        # field — see TASKLIST §6.2 / §T2.2 rationale.
+                                                      
 
 
 # ---------------------------------------------------------------------------
-# Test 2: UC-D02 — new version, version_no increments, prior version kept
+                                                                         
 # ---------------------------------------------------------------------------
 @pytest.mark.asyncio
 async def test_new_version_increments_keeps_old(clean_document_collections):
@@ -141,7 +139,7 @@ async def test_new_version_increments_keeps_old(clean_document_collections):
 
 
 # ---------------------------------------------------------------------------
-# Test 3: UC-D03 — submit moves Draft → PendingApproval
+                                                       
 # ---------------------------------------------------------------------------
 @pytest.mark.asyncio
 async def test_submit_draft(clean_document_collections):
@@ -161,7 +159,7 @@ async def test_submit_draft(clean_document_collections):
 
 
 # ---------------------------------------------------------------------------
-# Test 4: UC-D04 approve — only SALES_MANAGER / SYSTEM_ADMIN; success path
+                                                                          
 # ---------------------------------------------------------------------------
 @pytest.mark.asyncio
 async def test_sales_manager_approves(clean_document_collections):
@@ -184,16 +182,16 @@ async def test_sales_manager_approves(clean_document_collections):
         v = res.json()
         assert v["status"] == "Approved"
         assert v["approved_by"] == "sales_manager"
-        # N/A (T2.2): ``approved_role`` is not part of the
+                                                          
         # ``document_versions`` schema in §6.2. Same reasoning as in
         # test_upload_creates_draft_version above — the role is
         # derivable from the ``users`` collection and we don't
-        # duplicate it into the version document.
+                                                 
         assert v["approved_at"] is not None
 
 
 # ---------------------------------------------------------------------------
-# Test 5: UC-D04 BR-02 — approver must differ from creator (HTTP 409)
+                                                                     
 # ---------------------------------------------------------------------------
 @pytest.mark.asyncio
 async def test_self_approval_returns_409(clean_document_collections):
@@ -340,7 +338,7 @@ async def test_audit_log_written(clean_document_collections):
 
 
 # ---------------------------------------------------------------------------
-# Test 10: UC-D06 — expire Approved version
+                                           
 # ---------------------------------------------------------------------------
 @pytest.mark.asyncio
 async def test_expire_approved(clean_document_collections):
@@ -402,7 +400,7 @@ async def test_version_diff(clean_document_collections):
 
 
 # ---------------------------------------------------------------------------
-# Test 12: Delete blocked if Approved version exists (BR-09)
+                                                            
 # ---------------------------------------------------------------------------
 @pytest.mark.asyncio
 async def test_delete_blocked_when_approved(clean_document_collections):

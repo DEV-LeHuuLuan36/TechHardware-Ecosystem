@@ -1,19 +1,6 @@
-"""Bước 1 — verify validator so SỐ với SỐ, không so chuỗi.
 
-The 4 invariants from the user's spec (mỗi cái một test):
-  1. "819.000.000 đồng" vs 819000000  → không sửa (chênh 0)
-  2. "30.000.000đ"      vs 30000000   → không sửa (chênh 0)
-  3. "819,000,000 VNĐ"  vs 819000000  → không sửa (chênh 0)
-  4. "850.000.000"      vs 819000000  → sửa thành 819.000.000 (closest
-                                         F-block number, KHÔNG PHẢI 0)
 
-Plus the FALLBACK guard:
-  5. answer có "0 sp" sau khi validate + F-block có số khác 0
-     → outcome=FALLBACK, corrected_answer lấy từ F-block.
 
-Run with:
-    pytest backend/tests/test_validator_money.py -v
-"""
 from __future__ import annotations
 
 import os
@@ -42,7 +29,7 @@ from services.answer_validator import (
 # F-blocks used in this file
 # ---------------------------------------------------------------------------
 
-# iPhone 30 chiếc — what the real iPhone scenario produces.
+                                                           
 F_BLOCK_IPHONE = (
     "[SỰ KIỆN ĐÃ XÁC MINH — nguồn: snapshot v1]\n"
     "--- GIÁ & CHIẾT KHẤU ---\n"
@@ -113,9 +100,9 @@ def test_closest_in_f_empty_returns_none_not_zero():
 
 
 # ---------------------------------------------------------------------------
-# Invariant 1: "819.000.000 đồng" stays as-is because value == F-block
-# Invariant 2: "30.000.000đ"      stays as-is because value == F-block
-# Invariant 3: "819,000,000 VNĐ"  stays as-is because value == F-block
+                                                                      
+                                                                      
+                                                                      
 # Invariant 4: "850.000.000"      replaces with 818.727.000, NOT 0
 # ---------------------------------------------------------------------------
 
@@ -130,9 +117,8 @@ def _answers_with(answer: str) -> ValidationOutcome:
 
 
 def test_invariant_1_dotted_thousands_separator_match_unchanged():
-    """Spec invariant 1: 'Tổng tiền 819.000.000 đồng' matches F's
-    819 000 000 (same value, different separator). Must NOT be replaced
-    when F-block contains the same number with a different separator."""
+
+
     F_BLOCK_MATCH = (
         "[SỰ KIỆN ĐÃ XÁC MINH — nguồn: snapshot v1]\n"
         "Thành tiền 30 sp: 819.000.000đ"
@@ -144,7 +130,7 @@ def test_invariant_1_dotted_thousands_separator_match_unchanged():
         citations=CITATION,
         llm_outcome="OK",
     )
-    # The validator parsed the LLM's "819.000.000 đồng" to 819 000 000
+                                                                      
     # and saw the same number in the F-block. No replacement happened.
     assert not any(
         f.rule == RULE_NUMERIC_MISMATCH for f in out.findings
@@ -154,9 +140,8 @@ def test_invariant_1_dotted_thousands_separator_match_unchanged():
 
 
 def test_invariant_2_30tr_niem_yet_match_unchanged():
-    """'Giá niêm yết 30.000.000đ' compares equal to F's 29.990.000
-    within ±10k clamp — but 10 000 apart is exactly the limit. Use a
-    value that IS in F-block."""
+
+
     F_BLOCK_EXACT = (
         "[SỰ KIỆN ĐÃ XÁC MINH — nguồn: snapshot v1]\n"
         "Giá niêm yết: 30.000.000đ/sp\n"
@@ -179,8 +164,8 @@ def test_invariant_2_30tr_niem_yet_match_unchanged():
 
 
 def test_invariant_3_comma_thousands_separator_match_unchanged():
-    """'Tổng tiền 819,000,000 VNĐ' compares equal to F's 819.000.000 when
-    both contain '819 000 000' as a value."""
+
+
     F_BLOCK_EXACT = (
         "[SỰ KIỆN ĐÃ XÁC MINH — nguồn: snapshot v1]\n"
         "Thành tiền 30 sp: 819.000.000đ"
@@ -218,8 +203,8 @@ def test_invariant_4_wrong_total_replaced_with_real_value_not_zero():
 
 
 def test_invariant_4_800k_op_replaced_with_real_value_not_zero():
-    """The op (ốp) was quoted by LLM as 800.000đ — must be replaced with
-    the closest F-block number, which is 27 290 900 (nearest), NOT 0."""
+
+
     out = _answers_with(
         "Ốp chính hãng kèm giá 800.000đ tương thích."
     )
@@ -236,14 +221,12 @@ def test_invariant_4_800k_op_replaced_with_real_value_not_zero():
 # ---------------------------------------------------------------------------
 
 def test_zero_money_guard_triggers_when_validator_corrupts_with_zero():
-    """If the corrected answer (after the validator runs) still contains
-    a standalone 0 monetary amount — '0 sp', '0 đ', '0 chiếc' — the
-    outcome MUST escalate to FALLBACK and the corrected_answer must be
-    the F-block facts."""
+
+
     # Simulate a corrupted pre-validator input (we can't simulate the
     # validator itself producing 0 because the rules won't produce 0
     # when F-block has real numbers — but the GUARD must still fire if
-    # it ever does.)
+                    
     out = validate_answer(
         answer="Giá niêm yết: 0 sp. Bảo hành 12 tháng.",
         build=None,

@@ -1,6 +1,6 @@
-"""T3.1 — verify NFR-08: no Draft/PendingApproval document ever
-lands in a built context.
-"""
+
+
+
 from __future__ import annotations
 
 import pytest

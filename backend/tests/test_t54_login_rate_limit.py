@@ -1,19 +1,6 @@
-"""T5.4 — Login route rate limiting + reset on success.
 
-Both tests send ``CF-Connecting-IP`` (not just ``X-Forwarded-For``)
-because :func:`core.client_ip.real_client_ip` prefers the Cloudflare
-header and only falls back to ``X-Forwarded-For`` when no valid CF
-header is present. Without the CF header the helper falls back to
-``request.client.host`` — Starlette's ``TestClient`` uses the literal
-string ``"testclient"`` for that field, so every test that omits the
-CF header shares a single bucket. That made the suite pass when
-``_reset_rate_limiters`` cleared the dict at every test but fail in
-the original single-test invocation order: an earlier test had
-already burned the bucket under the key ``"testclient"``.
 
-Using a unique CF-Connecting-IP per test isolates the bucket and
-makes the assertion order-independent.
-"""
+
 from __future__ import annotations
 
 import pytest

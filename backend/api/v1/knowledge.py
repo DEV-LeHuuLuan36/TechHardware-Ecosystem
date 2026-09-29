@@ -106,7 +106,7 @@ async def generate_knowledge_for_group(group_id: str, user: dict = Depends(requi
 
 
 # ----------------------------------------------------------------------
-# KnowledgeSnapshot routes (UC-C01)
+                                   
 #
 # POST /knowledge/rebuild
 #     SYSTEM_ADMIN or SALES_MANAGER only. Scans the live state of the
@@ -130,13 +130,8 @@ async def generate_knowledge_for_group(group_id: str, user: dict = Depends(requi
 async def rebuild_snapshot(
     user: dict = Depends(require_role(Role.SYSTEM_ADMIN, Role.SALES_MANAGER)),
 ):
-    """Force a rebuild of the knowledge snapshot.
 
-    In normal operation the lifecycle service (T1.2) rebuilds
-    automatically when a DocumentVersion is approved or expired.
-    This endpoint exists so an admin can force a fresh snapshot
-    without waiting for the next lifecycle event.
-    """
+
     try:
         snapshot = await knowledge_builder.rebuild()
     except Exception as exc:
@@ -154,13 +149,8 @@ async def rebuild_snapshot(
 
 @router.get("/snapshot", response_model=KnowledgeSnapshotResponse)
 async def get_snapshot(user: dict = Depends(get_current_user)):
-    """Return the most recent knowledge snapshot.
 
-    Any authenticated role can read it (BR-10 transparency: every
-    role needs to know which sources are currently live). Returns
-    404 if no snapshot has been built yet — this is the normal state
-    immediately after a fresh seed.
-    """
+
     snapshot = await knowledge_builder.get_latest()
     if snapshot is None:
         raise HTTPException(
@@ -172,11 +162,8 @@ async def get_snapshot(user: dict = Depends(get_current_user)):
 
 @router.get("/snapshot/versions", response_model=KnowledgeSnapshotVersionsResponse)
 async def list_snapshot_versions(user: dict = Depends(get_current_user)):
-    """List every snapshot_version ever produced, newest first.
 
-    Debugging helper for ops + the BR-12 regression test ("snapshot
-    version bumped when a new version was approved").
-    """
+
     versions = await knowledge_snapshot_repo.list_versions(limit=200)
     return KnowledgeSnapshotVersionsResponse(
         versions=versions,

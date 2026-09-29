@@ -20,26 +20,8 @@ def get_password_hash(password: str) -> str:
 
 
 def create_access_token(data: Dict[str, Any], expires_delta: Optional[timedelta] = None) -> str:
-    """Mint a signed JWT for ``data``.
 
-    Args:
-        data: Claims to embed in the token. Must NOT contain ``exp`` —
-            the ``exp`` claim is owned by this function and computed
-            from ``expires_delta`` (or the default ``JWT_EXPIRE_MINUTES``
-            from settings).
-        expires_delta: Optional override for the token lifetime. If
-            ``None``, ``settings.JWT_EXPIRE_MINUTES`` is used.
 
-    Raises:
-        ValueError: if ``data`` already contains an ``exp`` claim. The
-            caller should either remove it or pass the desired lifetime
-            via ``expires_delta``. Silently overwriting ``exp`` was a
-            silent-correctness bug: ``tests/test_rbac.py::test_expired_jwt_returns_401``
-            used to pass ``{"exp": past_datetime}`` and expect a 401,
-            but the override made the token valid for another 8 hours.
-
-    Reference: TASKLIST.md T1.1 (NFR-09: JWT lifetime ≤ 8 hours).
-    """
     if "exp" in data:
         raise ValueError(
             "create_access_token() owns the 'exp' claim; pass the "
@@ -86,11 +68,11 @@ async def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(s
 # ---------------------------------------------------------------------------
 # Legacy role-checking helpers (T0.x compat).
 #
-# Modules outside the scope of T1.1 still call ``require_admin`` and
+                                                                    
 # ``require_staff_or_admin`` (products, categories, knowledge, documents,
 # pricing, orders, warranty). Refactoring all of those is OUT OF SCOPE for
-# ("khong refactor thu ngoai pham vi ke hoach"). Instead, these
-# wrappers map the legacy 3-role world to the new T1.1 RBAC:
+                                                               
+                                                            
 #
 #   require_admin            -> require_role(SYSTEM_ADMIN)
 #   require_staff_or_admin   -> require_role(SALES, PRODUCT_ADMIN,

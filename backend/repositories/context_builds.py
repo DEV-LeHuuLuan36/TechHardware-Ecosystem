@@ -1,34 +1,6 @@
-"""T3.1 — Repository for the ``context_builds`` collection.
 
-Schema mirrors PHAN_TICH_THIET_KE_v2.md §6.2:
 
-    {
-      _id, created_at,
-      snapshot_version,
-      mode,                       # "FULL_CONTEXT" | "DOS_RAG" | "NO_DATA"
-      token_budget,               # B_EFF at the time of build
-      tokens_used,                # sum of tokens in C
-      segments: [
-          {
-            source_type,          # "doc" | "product" | "policy" | "fact"
-            source_id,
-            version_no,           # never null for included segments (NFR-06)
-            original_order_index, # monotonic in the build output
-            token_count,
-          }
-      ],
-      build_latency_ms,
-      query,
-      F_size, R_size, P_size, D_size,
-      policy_snapshots: [      # T4.1 BR-10 fix — immutable snapshot
-          { policy_id, version_no, title, approved_at, tiers }
-      ],
-    }
 
-``context_builds`` is append-only. The CAA orchestrator writes one row
-per ``build_context`` call so every AI message downstream can be
-traced back to the exact prompt that produced it (BR-10 / BR-12).
-"""
 from __future__ import annotations
 
 from datetime import datetime

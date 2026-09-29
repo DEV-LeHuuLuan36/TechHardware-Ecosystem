@@ -5,12 +5,7 @@ import { useAuth, Role, ROLES } from '../context/AuthContext';
 
 interface ProtectedRouteProps {
   children: ReactNode;
-  /**
-   * Optional role allow-list. If omitted, only authentication is required.
-   * If the user's role is not in this list, render the 403 page instead of
-   * redirecting (so the user knows it's a permissions issue, not a login
-   * issue).
-   */
+                                                                                                                                                                                                                                                               
   allowedRoles?: Role[];
 }
 

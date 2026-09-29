@@ -1,22 +1,6 @@
-"""T1.2b — commit_ingestion file-hash guard (BR-T12B-COMMIT).
 
-Before this fix, ``POST /api/v1/ingestion/commit`` accepted any
-``payload.sha256`` and ``payload.file_path`` combination. An operator
-could ``/preview`` a clean PDF, then ``/commit`` with ``file_path``
-pointing at an attacker-supplied file: hash on the response looked
-fine, but the bytes persisted to the DocumentVersion came from the
-attacker's file. The preview-commit hash chain existed in the schema
-but was never enforced.
 
-Three tests cover the rule:
 
-1. ``test_commit_accepts_matching_hash`` — happy path.
-2. ``test_commit_rejects_mismatched_hash`` — /preview file A,
-   /commit with file_path for file B → 409 FILE_HASH_MISMATCH,
-   nothing written.
-3. ``test_commit_rejects_missing_file`` — file deleted between
-   preview and commit → 400 MISSING_TMP_FILE (existing branch).
-"""
 from __future__ import annotations
 
 import io

@@ -1,29 +1,6 @@
-"""Policy Service — T1.3.
 
-Implements the Pricing & Discount Policy lifecycle:
 
-  Draft → PendingApproval → Approved | Rejected
-  Approved → Superseded (full-scope overlap approved) | Expired
 
-BR-03 (overlap):
-  - Full scope overlap + time overlap  → auto-supersede previous Approved
-    (scope: same product_ids OR same category_ids, and time windows intersect)
-  - Partial scope overlap + time overlap → HTTP 409 block (caller must resolve)
-
-BR-06: only Approved + within [effective_from, effective_to] is used by
-  get_active_policy().
-
-Priority for active discount policy selection:
-  product_ids match  >  category_ids match  >  global (empty scope)
-  Within same priority tier → newest created_at wins.
-
-Rule Engine contract (written to F-block, BẮT BUỘC):
-  get_active_policy() MUST return discount_policy_id + version_no + selected_tier
-  so downstream consumers can trace the exact source of the discount.
-
-This service does NOT import services.ai — it is pure Rule Engine.
-LLM is only allowed to consume the output (not compute it).
-"""
 from __future__ import annotations
 
 from datetime import datetime
@@ -472,28 +449,8 @@ class PolicyService:
         category_id: Optional[str] = None,
         as_of: Optional[datetime] = None,
     ) -> Dict[str, Any]:
-        """Return the active pricing for product_id + qty.
 
-        BR-06: only Approved + within effective window is considered.
 
-        Returns:
-            {
-              "product_id": ...,
-              "qty": ...,
-              "as_of": ...,
-              "price_list": PriceList dict or None,
-              "discount_policy_id": policy_id or None,
-              "discount_policy_title": ... or None,
-              "selected_tier": tier dict or None,
-              "unit_price_before_discount": float,
-              "discount_percent": float,
-              "unit_price_after_discount": float,
-              "total_price": float,
-            }
-
-        The F-block MUST include discount_policy_id + selected_tier so that
-        downstream code can trace the exact source of every price/discount.
-        """
         if qty < 1:
             raise HTTPException(400, "qty must be >= 1")
         now = as_of or _now()

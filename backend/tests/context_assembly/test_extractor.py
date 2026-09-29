@@ -1,13 +1,6 @@
-"""T3.1 — tests for :mod:`services.context_assembly.extractor`.
 
-Pure sync tests — no DB, no LLM. Five cases:
 
-  1. Empty/whitespace query → empty Entities.
-  2. Scenario Vietnamese query → qty, intents, keywords detected.
-  3. SKU literal → sku_mentions captured, keywords not duplicated.
-  4. Pricing-only query → pricing intent detected, no product keywords.
-  5. Nonsense English query → treated as no signal (BR-08).
-"""
+
 from __future__ import annotations
 
 import pytest
@@ -45,7 +38,7 @@ def test_scenario_query_extracts_qty_intents_keywords():
 def test_sku_literal_captured_and_not_duplicated_as_keyword():
     e = extract("SKU-IP18-256-BLK-VN còn hàng không?")
     assert e.sku_mentions == ["SKU-IP18-256-BLK-VN"]
-    # SKU must not appear twice in keywords (it should be excluded from there).
+                                                                               
     upper_keywords = [k for k in e.product_keywords if k.upper() in e.sku_mentions]
     assert upper_keywords == []
     assert IntentKind.STOCK in e.intents
@@ -60,14 +53,14 @@ def test_pricing_only_query():
 
 def test_nonsense_query_has_no_signal():
     # English noise without any product mention — extractor should NOT
-    # route this to the LLM (BR-08).
+                                    
     e = extract("asdf qwer zxcv")
     assert not e.has_signal
 
 
 def test_qty_patterns():
     # These queries may or may not have signal (no product noun). The
-    # qty parser is the underlying primitive — call it directly so
+                                                                  
     # we don't depend on has_signal returning True for the assertion.
     from services.context_assembly.extractor import _detect_qty
     assert _detect_qty("mua 5 cái") == 5

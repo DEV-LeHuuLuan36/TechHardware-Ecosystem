@@ -1,19 +1,5 @@
-"""Image handler for product ingestion (T1.2b).
 
-Goals
------
-- Reject anything that isn't a real image by sniffing the first few
-  bytes (magic number), not just the user-supplied extension.
-- Save the image to ``<UPLOAD_DIR>/products/<sku>/<sha16>.<ext>``. The
-  DB only stores the relative ``path`` string — Mongo never sees the
-  binary. See T1.2b spec line "Ảnh lưu ngoài Mongo, DB chỉ giữ đường dẫn".
-- Best-effort 256×256 thumbnail if Pillow is importable. A missing
-  Pillow never blocks the commit — the operator just gets no thumb.
 
-Public API
-----------
-``save_image(file_path, content_type, sku)`` → ``ImageMeta``
-"""
 
 from __future__ import annotations
 
@@ -64,7 +50,7 @@ _SKU_SAFE_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
 
 
 class ImageValidationError(ValueError):
-    """Raised when an uploaded file is rejected before it hits disk."""
+    pass
 
 
 def _detect_format(head: bytes) -> tuple[str, str]:
@@ -108,23 +94,8 @@ def save_image(
     sku: str,
     upload_root: Optional[str] = None,
 ) -> ImageMeta:
-    """Validate ``file_path`` and copy/rename it under the products tree.
 
-    Parameters
-    ----------
-    file_path : str
-        Absolute path to the temporary uploaded file. The caller is
-        responsible for having written it there. We re-read + re-write
-        so the final filename is a deterministic SHA-256 hash.
-    content_type : str | None
-        MIME type provided by the caller (e.g. ``image/jpeg``). Used as
-        a sanity check; the magic-number sniff is authoritative.
-    sku : str
-        Product SKU the image belongs to. Must match ``^[A-Za-z0-9_.-]+$``
-        so we never expose a path traversal.
-    upload_root : str | None
-        Override the upload root (defaults to ``core.config.UPLOAD_DIR``).
-    """
+
     if not _SKU_SAFE_RE.match(sku):
         raise ImageValidationError(
             f"sku {sku!r} contains characters not allowed in file paths"
@@ -175,8 +146,8 @@ def save_image(
     target_path = os.path.join(target_dir, f"{sha[:16]}.{ext}")
 
     # Idempotency: if the exact byte content already exists under the
-    # right hash, don't write it again. (T1.2b "Import lại cùng file →
-    # cập nhật, không nhân đôi".)
+                                                                      
+                                 
     if os.path.exists(target_path):
         rel = os.path.relpath(target_path, upload_root)
         return ImageMeta(

@@ -1,13 +1,6 @@
-"""T4.3 — Content marketing service tests (no LLM call).
 
-Strategy:
-  - Test schema gating at the HTTP layer (422 for missing target ids).
-  - Test that ``_run_br09_spec_check`` is invoked only for marketing
-    types and the warnings are surfaced on the response.
-  - Test prompt construction includes the BR-09 anti-fabrication clause.
 
-Following the T4.2 convention — never call the LLM in unit tests.
-"""
+
 from __future__ import annotations
 
 import asyncio
@@ -31,8 +24,7 @@ from schemas import ContentConsultRequest  # noqa: E402
 # ===========================================================================
 
 class TestContentTypeLiteralExtended:
-    """T4.2's three content types must still validate; T4.3's two new ones
-    must validate too."""
+
 
     def test_legacy_customer_reply_still_valid(self) -> None:
         req = ContentConsultRequest(
@@ -68,8 +60,7 @@ class TestContentTypeLiteralExtended:
 # ===========================================================================
 
 class TestMarketingPromptConstruction:
-    """Marketing prompts must (a) embed the BR-09 anti-fabrication
-    language and (b) include channel + tone."""
+
 
     def _template(self, kind: str) -> str:
         from services.content_consult import _INSTRUCTIONS
@@ -95,7 +86,7 @@ class TestMarketingPromptConstruction:
         assert "Facebook" in rendered
 
     def test_num_predict_is_tuned_per_type(self) -> None:
-        """T4.3 review note: 1500 was too generous. 700 covers both."""
+
         from services.content_consult import _NUM_PREDICT_BY_TYPE
         assert _NUM_PREDICT_BY_TYPE["marketing_post"] == 700
         assert _NUM_PREDICT_BY_TYPE["marketing_description"] == 700
@@ -127,8 +118,7 @@ def _llm_ok(answer: str) -> SimpleNamespace:
 
 
 class TestSpecCheckWiring:
-    """Confirm the marketing path actually invokes the BR-09 validator
-    and surfaces its warnings; confirm non-marketing paths do NOT."""
+
 
     def _user(self):
         return {"id": "u1", "username": "sales", "role": "SALES"}
@@ -181,7 +171,7 @@ class TestSpecCheckWiring:
 
     @pytest.mark.asyncio
     async def test_customer_reply_does_not_invoke_br09(self) -> None:
-        """T4.2's legacy path must be untouched — no spec check, empty list."""
+
         from services import content_consult
 
         mock_build = SimpleNamespace(

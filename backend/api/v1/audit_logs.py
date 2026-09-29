@@ -1,8 +1,6 @@
-"""AuditLog read API — T1.2.
 
-Append-only log of every state-changing action performed by an admin.
-SYSTEM_ADMIN can read; other roles get 403.
-"""
+
+
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, Query

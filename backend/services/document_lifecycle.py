@@ -1,30 +1,6 @@
-"""Document Lifecycle Service — T1.2.
 
-Implements the state machine described in PHAN_TICH_THIET_KE_v2.md §5.4:
 
-    Draft  ──submit──▶  PendingApproval  ──approve──▶  Approved  ──┐
-                          │                                         │
-                          └──reject──▶  Rejected                    │
-                                                                     ▼
-                                              Approved ──expire──▶  Expired
-                                                                ──supersede──▶ Superseded
-                                          (when a new version is approved)
 
-Business rules enforced here:
-- BR-02: approver must differ from the version's creator. Raises 409.
-- BR-12: ``ai_service.refresh_context()`` is called whenever the set of
-  Approved versions changes (approve, expire). It is NOT called on
-  reject — rejected versions were never in the live context.
-- BR-09: a Document with any Approved version cannot be deleted. This
-  rule lives in the API layer (delete endpoint) but is also asserted
-  here for defense-in-depth.
-- Every state transition writes both an ``ApprovalRecord`` and an
-  ``AuditLog`` entry.
-
-The service does NOT depend on FastAPI — it raises ``HTTPException``
-through the FastAPI layer when used from a router, but it can also be
-called directly from tests / scripts.
-"""
 from __future__ import annotations
 
 import difflib
@@ -96,23 +72,8 @@ async def _audit(
     return await audit_log_repo.create(entry)
 
 def _count_tokens(text: str) -> int:
-    """Count ``token_count`` using the real Llama-3.1 BPE tokenizer.
 
-    Source of truth is :func:`services.document_lifecycle` writing
-    the same column back at upload time. The previous implementation
-    used ``len(text) / 3.5`` (a T0.1a-era heuristic) which drifted
-    10-30% from the real Llama-3.1 count on Vietnamese prose and
-    silently broke the BR-11 invariant when the snapshot's
-    ``total_tokens`` was summed.
 
-    The real tokenizer is fast (BPE in pure Rust) and never blocks on
-    Ollama: a few hundred short Vietnamese paragraphs encode in a
-    few ms, well under the upload latency budget.
-
-    The calibration script ``scripts/calibrate_tokenizer.py`` proves
-    the local count matches ``prompt_eval_count`` from a live
-    llama3.1:8b chat request to within 0% on 10 sample strings.
-    """
     if not text:
         return 0
     from core.local_tokenizer import LocalLlamaTokenizer  # local to avoid cycles
@@ -295,7 +256,7 @@ class DocumentLifecycleService:
         _validate_status(version["status"], allowed=("PendingApproval",))
 
         # Self-approval is forbidden: the person who wrote the version
-        # cannot be the one to approve it. We surface this as a 409.
+                                                                    
         if version["created_by"] == actor.get("username"):
             raise HTTPException(
                 409,
@@ -508,7 +469,7 @@ class DocumentLifecycleService:
                 rendered.append(line)
             elif line.startswith("? "):
                 # Intra-line marker — emit for full fidelity, frontend
-                # can hide it.
+                              
                 rendered.append(line)
             else:
                 rendered.append(line)

@@ -1,14 +1,6 @@
-"""T2.1 — BR-05 (Discontinued) verification against the REAL database.
 
-These tests prove that ``seed_data.py`` actually inserts rows with
-``status="Discontinued"`` and that the rule engine respects them in
-production (not just in unit-test mocks). They talk to
-``tech_hardware_db`` directly, the same database the backend serves from.
 
-Pre-condition: ``scripts/seed_data.py`` has been run. If the seed has
-not been run yet, these tests are skipped (we never silently pretend
-they passed).
-"""
+
 from __future__ import annotations
 
 import os
@@ -45,7 +37,7 @@ async def db() -> AsyncIterator:
 # ---------------------------------------------------------------------------
 
 async def test_seed_produced_discontinued_products(db):
-    """If this fails, ``scripts/seed_data.py`` was not (re-)run after T2.1."""
+
     n = await db["products"].count_documents({"status": "Discontinued"})
     if n < 2:
         pytest.skip(
@@ -56,7 +48,7 @@ async def test_seed_produced_discontinued_products(db):
 
 
 async def test_migration_backfilled_active_for_legacy_rows(db):
-    """Every product row that existed BEFORE T2.1 must now have status='Active'."""
+
     legacy = await db["products"].count_documents({"status": {"$exists": False}})
     assert legacy == 0, (
         f"Found {legacy} product(s) without a status field. "
@@ -91,8 +83,8 @@ async def test_real_active_product_passes_check(db):
 
 
 async def test_facts_block_discontinued_no_price_line(db):
-    """facts.render_facts must emit a BR-05 line AND suppress price/discount
-    for a real Discontinued product."""
+
+
     from schemas import BuildItem
     from services.rule_engine.facts import render_facts
 

@@ -1,13 +1,4 @@
-/**
- * ErrorBoundary — class-based error boundary used by the protected
- * Shell so a render-time exception in any page no longer tears down
- * Header/Footer. The user sees a short localized message plus a
- * reload button instead of a blank screen.
- *
- * Placement: one instance, mounted inside <Shell> via the page slot.
- * The Header and Footer themselves render OUTSIDE the boundary, so
- * the chrome stays visible even when the page content explodes.
- */
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                           
 import React from 'react';
 import { AlertTriangle, RotateCw } from 'lucide-react';
 import { useTranslation } from '../context/I18nContext';

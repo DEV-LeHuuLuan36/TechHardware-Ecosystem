@@ -1,19 +1,4 @@
-/**
- * Lightweight i18n provider + useTranslation hook for the admin-web
- * frontend.
- *
- * Same shape as `frontend/sales-web/src/context/I18nContext.tsx` so the
- * two apps feel consistent, but with two intentional differences for
- * the Admin Portal per MASTER_CONTEXT_admin_portal_ui_fix_v1.md §A6:
- *
- *   * Default locale is `en` (the operator-facing copy is English).
- *   * Storage key is the same `TH_LOCALE` as Sales Portal so a Sales
- *     user who later opens Admin sees their last selection honoured.
- *
- * No third-party dependency: a 50-line Context + dot-notation lookup is
- * enough for the ~400 keys this app actually uses. The dictionary
- * files live in `src/i18n/` and are imported eagerly.
- */
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          
 import React, {
   createContext,
   useCallback,

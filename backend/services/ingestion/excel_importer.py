@@ -1,34 +1,5 @@
-"""Excel / CSV importer for T1.2b product ingestion.
 
-The Excel file is the import format. Required and optional columns:
 
-+-----------------+----------+-----------------------------------------+
-| Column          | Required | Notes                                   |
-+=================+==========+=========================================+
-| sku             | yes      | BR-04 unique SKU at the *model* level   |
-| name            | yes      | display name                            |
-| model_family    | yes      | "iPhone 18 Pro", "Galaxy S26" ...       |
-| category_slug   | yes      | must already exist in ``categories``    |
-| brand           | yes      |                                         |
-| variant_sku     | no       | STORAGE-COLOR-REGION; absent = no variant |
-| price           | no       | float VND                               |
-| stock_qty       | no       | int                                     |
-| accessory_fits  | no       | semicolon-separated model_family list   |
-| warranty_months | no       | default 12                              |
-| warranty_type   | no       | ChinhHang (default) / NhapKhau          |
-| status          | no       | Active (default) / Discontinued (BR-05) |
-| short_desc      | no       |                                         |
-| description     | no       |                                         |
-+-----------------+----------+-----------------------------------------+
-
-Rows with the same ``sku`` are *merged* into a single product record:
-same ``variant_sku`` ⇒ update price/stock; new ``variant_sku`` ⇒ append
-variant. This is the T1.2b "Import lại cùng file → cập nhật, không
-nhân đôi (khớp theo sku)" requirement. Category validation against
-``categories`` is *not* performed at parse time — only at preview/commit
-time when MongoDB is reachable — so the importer stays pure and can be
-unit-tested without DB.
-"""
 
 from __future__ import annotations
 

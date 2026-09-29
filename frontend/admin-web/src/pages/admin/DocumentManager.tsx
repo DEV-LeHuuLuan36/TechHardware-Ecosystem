@@ -42,14 +42,7 @@ const STATUS_STYLE: Record<string, string> = {
   Expired: 'bg-slate-700/30 text-slate-500 border-slate-700/30',
 };
 
-/**
- * DocumentManager — T1.2 UC-D01, D02, D03, D05 (Product Admin view).
- *
- * Lists all documents, lets the user upload a new one (creates v1 Draft)
- * or a new version of an existing one (v(N+1) Draft), submit a Draft
- * for approval, view its full content, and compare two versions via
- * VersionDiff. Delete is intentionally not exposed here; see ApprovalQueue.
- */
+                                                                                                                                                                                                                                                                                                                                                                                         
 export const DocumentManager: React.FC = () => {
   const { user: actor } = useAuth();
   const { t } = useTranslation();

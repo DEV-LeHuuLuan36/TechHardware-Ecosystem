@@ -13,7 +13,7 @@ from core.database import connect_to_mongo, close_mongo_connection
 
 
 async def _login(client: httpx.AsyncClient, username: str, password: str) -> str:
-    """T5.3 helper: log in and return the bearer token."""
+
     res = await client.post(
         "/api/v1/auth/login",
         json={"username": username, "password": password},
@@ -43,7 +43,7 @@ async def test_health_endpoint():
 
 @pytest.mark.asyncio
 async def test_admin_login():
-    """T1.1: legacy admin/admin123 is gone. Login with the new SYSTEM_ADMIN."""
+
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         res = await client.post("/api/v1/auth/login", json={
@@ -123,20 +123,8 @@ async def test_compatibility_checker():
 
 @pytest.mark.asyncio
 async def test_ai_grounded_fallback_when_ollama_offline(monkeypatch):
-    """T5.11-freeze: with Ollama down, the /ai/chat fallback narrative
-    must be the single neutral sentence — no PC keyword, no Ryzen/RTX/
-    DDR4 facts. The numeric facts for the live catalog now come from
-    the Rule Engine F-block, not from the fallback narrative.
 
-    Note: ``LlamaTokenizer.count`` calls Ollama directly to establish
-    a baseline before the fallback narrative is rendered. When the
-    baseline probe fails (Ollama really down), the token-counter
-    raises RuntimeError which propagates out of ``ai_service.chat``
-    and the ASGI test transport re-raises it. The neutral sentence
-    itself is verified separately in
-    ``tests/services/test_hardware_advisory_fallback.py`` (or any
-    direct unit test against ``HardwareAdvisoryFallbackProvider``).
-    """
+
     from services.ai import ai_service
     monkeypatch.setattr(
         ai_service.ollama_provider, "base_url", "http://127.0.0.1:54321"

@@ -21,12 +21,8 @@ router = APIRouter(prefix="/auth", tags=["auth"])
 
 @router.post("/register", response_model=UserResponse, status_code=status.HTTP_201_CREATED)
 async def register(user_in: UserCreate):
-    """Public registration endpoint (UC-A01 partial).
 
-    NOTE: T1.1 keeps public registration but the default role is ``SALES``
-    (lowest privilege). SYSTEM_ADMIN/PRODUCT_ADMIN/SALES_MANAGER must be
-    created by an existing SYSTEM_ADMIN via ``POST /users/`` (UC-A04).
-    """
+
     db = get_database()
     existing = await db["users"].find_one({
         "$or": [{"username": user_in.username}, {"email": user_in.email}]
@@ -59,13 +55,8 @@ async def login(
     credentials: UserLogin,
     request: Request,
 ):
-    """UC-A02: authenticate with username (or email) + password.
 
-    T5.4 — the route is gated by ``rate_limit_login_dep`` which
-    counts every call. A successful login resets the per-IP counter
-    so legitimate retries (typo in the username field) do not eat
-    into the 5-attempts-per-15-minutes budget.
-    """
+
     db = get_database()
     user = await db["users"].find_one({
         "$or": [{"username": credentials.username}, {"email": credentials.username}]
@@ -88,7 +79,7 @@ async def login(
 
     # Successful login — clear the counter so a legitimate user is
     # not penalised by their next visit. The dep has already
-    # incremented for this call; ``reset`` wipes it.
+                                                    
     await login_fail_limiter.reset(ip)
 
     user["id"] = str(user["_id"])
@@ -109,13 +100,8 @@ async def get_me(current_user: dict = Depends(get_current_user)):
 
 @router.post("/change-password", status_code=status.HTTP_204_NO_CONTENT)
 async def change_password(payload: PasswordChange, current_user: dict = Depends(get_current_user)):
-    """UC-A03: change the current user's own password.
 
-    Requires the plaintext current password for authorization. After a
-    successful change the user must log in again with the new password.
 
-    Returns 204 No Content on success. The new password is NOT echoed back.
-    """
     db = get_database()
     # Always re-fetch the freshest record; ``current_user`` may be a stale
     # cache if the password was changed in another tab.

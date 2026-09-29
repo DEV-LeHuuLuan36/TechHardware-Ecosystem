@@ -1,15 +1,6 @@
-"""Repositories for T1.2 Document Lifecycle.
 
-Collections:
-- ``documents``           — logical document (title, file_type, group_id, ...)
-- ``document_versions``   — one row per upload iteration (Draft → ... → Approved)
-- ``approval_records``    — append-only log of state transitions
-- ``audit_logs``          — cross-cutting audit trail for SYSTEM_ADMIN review
 
-All four collections are MongoDB-native (no ORM). Repositories expose a
-narrower surface than ``BaseRepository`` so that the lifecycle service
-cannot accidentally mutate fields it shouldn't.
-"""
+
 from __future__ import annotations
 
 from datetime import datetime
@@ -131,12 +122,7 @@ class ApprovalRecordRepository(BaseRepository):
 
 
 class AuditLogRepository(BaseRepository):
-    """Append-only audit trail.
 
-    ``AuditLog`` rows are written from the lifecycle service via ``record()``
-    and never updated or deleted by application code. SYSTEM_ADMIN reads
-    them via the ``/audit-logs`` API.
-    """
 
     def __init__(self) -> None:
         super().__init__("audit_logs")

@@ -1,29 +1,6 @@
-"""Shared pytest fixtures for the TechHardware backend.
 
-Seeds the four T1.1 RBAC demo users into the test database so that
-lifecycle tests have known-good fixtures to work with.
 
-T3.1b: tests MUST use a dedicated ``tech_hardware_test`` database
-isolated from the dev database ``tech_hardware_db``. Sharing a
-database meant a passing test could destroy real ingested
-knowledge documents (T1.2 lifecycle collections are wiped by some
-fixtures, ``knowledge_snapshots`` is wiped by
-:func:`tests.test_knowledge_snapshot._clean_test_collections`, etc).
-That is the same failure mode as T1.1/T1.2 where green tests masked
-broken HTTP behaviour.
 
-The override happens BEFORE ``core.config`` is imported because
-``pydantic_settings.BaseSettings`` reads environment variables at
-import time. Anything imported above this block that calls into
-``settings`` will see the production database; nothing in this
-project does.
-
-T2.1-fix: this fixture used to be ``scope="session"`` which conflicted
-with ``pytest.ini``'s ``asyncio_default_fixture_loop_scope = function``
-(``ScopeMismatch`` on every test). We make it function-scoped and keep
-the upsert idempotent so per-test seeding is cheap and the constraint
-that every test sees the four demo users holds.
-"""
 import os
 import sys
 from datetime import datetime
@@ -38,8 +15,8 @@ os.environ.setdefault("OLLAMA_HTTP_TIMEOUT", "5")
 
 # route tests to a dedicated database so they NEVER touch
 # ``tech_hardware_db``. The dev database carries ingested knowledge
-# documents from manual demos and the ingest scripts — wiping it
-# would lose real T2.1b data. Setter must run before ``settings`` is
+                                                                
+                                                                    
 # imported anywhere, including by transitive imports below.
 os.environ["MONGODB_DATABASE"] = os.environ.get(
     "TEST_MONGODB_DATABASE", "tech_hardware_test"
@@ -53,7 +30,7 @@ from motor.motor_asyncio import AsyncIOMotorClient
 # collect real HTTP traffic by hand (curl transcripts, screenshot
 # checklists, etc). They are not pytest tests — they live under
 # ``tests/`` only so they ship next to the test fixtures they
-# reproduce. Without this guard pytest would try to import them
+                                                               
 # and fail on the first ``print("paste curl here")`` line.
 collect_ignore_glob = ["manual_evidence/*"]
 
@@ -135,7 +112,7 @@ def _isolate_test_database() -> None:
 # Pydantic Settings caches the constructed instance for the
 # lifetime of the process. When a test mutates ``os.environ`` (e.g.
 # ``ENV=prod`` for the JWT-guard test) the singleton does not pick
-# it up, which makes the runtime guard see a stale ``settings.ENV``.
+                                                                    
 # Tests that need to flip ``ENV``/``JWT_SECRET``/``MONGODB_URI_PROD``
 # should depend on this fixture so the cached ``settings`` module
 # attribute is reset and a fresh instance is bound.
@@ -201,33 +178,8 @@ async def _seed_demo_users() -> AsyncIterator[None]:
 
 @pytest_asyncio.fixture(autouse=True)
 async def _seed_catalog() -> AsyncIterator[None]:
-    """Seed the product/category catalog at the start of each test.
 
-    Runs AFTER ``_seed_demo_users`` so demo users are already in place,
-    and BEFORE any test that depends on a populated catalog (rule
-    engine tests, ``test_list_products_and_categories``, etc).
 
-    Uses the same :func:`scripts.seed_data.seed` coroutine the CLI
-    invocation runs, so the test catalog always matches what an
-    operator gets after ``python scripts/seed_data.py``.
-
-    Function-scoped (the seed is idempotent — it wipes products and
-    categories then re-inserts). Per-test seeding is the only way to
-    guarantee a test that mutates the catalog never sees stale data
-    from the previous test.
-
-    The :class:`MONGODB_DATABASE` env override set in conftest top
-    routes this seed into ``tech_hardware_test`` — production data is
-    never touched.
-
-    T5.2 conftest-fix: wipe the THREE collections this seed touches
-    (``products``, ``categories``, ``discount_policies``) BEFORE the
-    seed runs, on the same fixture, so catalog state is identical
-    regardless of test ordering. Previously, ``discount_policies``
-    leaked between tests and ``products`` could hit ``DuplicateKeyError``
-    on ``slug_1`` when a previous test had already inserted the same
-    slug under a different ``_id``.
-    """
     client = AsyncIOMotorClient(settings.MONGODB_URI, serverSelectionTimeoutMS=5000)
     try:
         db = client[settings.MONGODB_DATABASE]
@@ -248,20 +200,8 @@ async def _seed_catalog() -> AsyncIterator[None]:
 
 @pytest_asyncio.fixture(autouse=True)
 async def _reset_rate_limiters() -> AsyncIterator[None]:
-    """Wipe in-memory rate-limiter buckets before each test.
 
-    T5.4 ships three module-level singletons
-    (``login_fail_limiter``, ``assistant_call_limiter``,
-    ``assistant_local_limiter``) whose buckets live in process
-    memory. Without this fixture, tests share state — e.g. the 6th
-    login attempt from a test fixture IP gets a stale ``RATE_LIMITED``
-    verdict because an earlier test already burned the budget for
-    the same key.
 
-    Each limiter's ``_buckets`` dict is the only state that needs
-    resetting; the lock, max_calls and window are read-only config.
-    Clearing the dict drops all recorded timestamps.
-    """
     from middleware.rate_limit import (
         assistant_call_limiter,
         assistant_local_limiter,
@@ -294,27 +234,8 @@ async def _reset_rate_limiters() -> AsyncIterator[None]:
 
 @pytest_asyncio.fixture(autouse=True)
 async def _reset_assistant_queue() -> AsyncIterator[None]:
-    """Rebuild the AssistantQueue before each test.
 
-    T5.4 — the lazy module-level ``_queue`` in ``api.v1.assistant``
-    creates an ``asyncio.Lock`` bound to whichever event loop
-    happens to run first. With pytest-asyncio's
-    ``asyncio_mode = auto`` and ``asyncio_default_fixture_loop_scope
-    = function``, every test gets a fresh loop. The cached lock
-    from test #1 then raises ``asyncio.Lock [locked] is bound to a
-    different event loop`` on test #2 — and the previous test's
-    queue (if it was cancelled mid-generation) also leaks a held
-    lock, hence the ``[locked]`` modifier on top of the loop
-    mismatch.
 
-    Forcing a fresh ``AssistantQueue`` instance here means each
-    test gets a lock bound to its own loop and starts with empty
-    ``_waiters`` / ``_active`` state. The fixture is autouse so
-    every test that touches the assistant endpoint (or imports
-    ``api.v1.assistant`` which lazily calls
-    ``get_assistant_queue()``) gets a clean slate without having
-    to remember to opt in.
-    """
     try:
         from api.v1 import assistant as _assistant_module
     except Exception:
@@ -326,7 +247,7 @@ async def _reset_assistant_queue() -> AsyncIterator[None]:
     _assistant_module._queue = None
     yield
     # Drop the reference again on teardown so the next test does
-    # not accidentally inherit it.
+                                  
     _assistant_module._queue = None
 
 
@@ -343,7 +264,7 @@ async def db():
 
 @pytest_asyncio.fixture
 async def clean_document_collections(db):
-    """Wipe T1.2 collections before each document-lifecycle test."""
+
     for coll in ("documents", "document_versions", "approval_records", "audit_logs"):
         await db[coll].delete_many({})
     yield

@@ -1,17 +1,4 @@
-/**
- * Content Studio (Soạn nội dung tư vấn).
- *
- * Wires the frontend to ``POST /api/v1/content/consult`` (UC-I03) and
- * the two companion routes ``PATCH`` (UC-I04) + ``GET`` (list).
- *
- * Flow:
- *   1. Sales picks one of three content types, types a query, clicks "Tạo nội dung".
- *   2. The backend calls CAA -> LLM -> Post-Validator, then saves both
- *      ``content_generated`` (AI output, never mutated) and
- *      ``content_final`` (initially the same; editable).
- *   3. Sales can edit the textarea freely, then click "Lưu bản sửa" to PATCH.
- *   4. The right-hand panel lists drafts so Sales can re-open and copy.
- */
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  
 import React, { useEffect, useState } from 'react';
 import {
   ClipboardCopy,

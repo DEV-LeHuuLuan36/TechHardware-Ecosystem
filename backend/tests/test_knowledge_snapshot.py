@@ -1,20 +1,6 @@
-"""T2.2 — KnowledgeSnapshot tests.
 
-The hard requirements this test file proves:
 
-- BR-03: only DocumentVersion rows with status="Approved" (and inside
-  their effective window) make it into ``included_doc_versions``.
-  A Draft row MUST NOT appear.
-- BR-12: a rebuild that observes no change vs the previous snapshot
-  does NOT bump ``snapshot_version``. After a new approval,
-  the next rebuild DOES bump.
-- NFR-09 / BR-11: ``total_tokens`` is the sum of token counts taken
-  from the same LlamaTokenizer that the inference path uses.
 
-Tests intentionally do NOT call Ollama. ``LlamaTokenizer.count`` is
-monkeypatched in the tests that need a known token count; the
-fallback path (``len(text)//4``) covers the rest.
-"""
 from __future__ import annotations
 
 import asyncio
@@ -154,7 +140,7 @@ async def _isolate():
 
 
 # ----------------------------------------------------------------------
-# 1. Approved-only filter (BR-03)
+                                 
 # ----------------------------------------------------------------------
 
 
@@ -181,7 +167,7 @@ async def test_rebuild_returns_only_approved_in_effect_versions():
 
 
 # ----------------------------------------------------------------------
-# 2. Token counter reads document_versions.token_count (T3.1b fix)
+                                                                  
 # ----------------------------------------------------------------------
 
 
@@ -205,7 +191,7 @@ async def test_total_tokens_reads_from_document_versions():
     )
 
     # If rebuild EVER calls LlamaTokenizer.count the patch fires and
-    # this assertion fails — the test is the guardrail for T3.1b.
+                                                                 
     # The patch targets ``core.tokenizer`` directly (the actual module)
     # because rebuild.py no longer imports LlamaTokenizer at all —
     # a guarantee we want to preserve by failing any future
@@ -228,7 +214,7 @@ async def test_total_tokens_reads_from_document_versions():
 
 
 # ----------------------------------------------------------------------
-# 3. Idempotent rebuild does not bump snapshot_version (BR-12 baseline)
+                                                                       
 # ----------------------------------------------------------------------
 
 
@@ -244,7 +230,7 @@ async def test_idempotent_rebuild_does_not_bump_version():
 
 
 # ----------------------------------------------------------------------
-# 4. Approving a new document bumps snapshot_version (BR-12)
+                                                            
 # ----------------------------------------------------------------------
 
 
@@ -270,7 +256,7 @@ async def test_approving_new_document_bumps_snapshot_version():
 
 
 # ----------------------------------------------------------------------
-# 5. Draft versions are NEVER in the snapshot (BR-03)
+                                                     
 # ----------------------------------------------------------------------
 
 
@@ -286,7 +272,7 @@ async def test_draft_version_excluded_from_snapshot():
 
 
 # ----------------------------------------------------------------------
-# 6. Effective window filter (BR-03)
+                                    
 # ----------------------------------------------------------------------
 
 

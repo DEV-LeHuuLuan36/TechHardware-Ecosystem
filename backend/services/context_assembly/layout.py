@@ -1,27 +1,6 @@
-"""T3.1 — GIAI ĐOẠN 5: Layout(C).
 
-Composes the final prompt string according to §7.3.2 of the design
-doc:
 
-    ┌─ ĐẦU — TĨNH, cache được ──────────────────┐
-    │ System prompt + ràng buộc chống bịa       │
-    │ D — Các đoạn tài liệu, THEO THỨ TỰ GỐC    │
-    │ R — Bảng thông số sản phẩm liên quan      │
-    ├─ CUỐI — ĐỘNG, mỗi truy vấn một khác ──────┤
-    │ P — Chính sách đang hiệu lực              │
-    │ F — Sự kiện đã tính (tương thích, giá,    │
-    │     chiết khấu)                           │
-    │ Nhắc lại ràng buộc + câu hỏi q            │
-    └───────────────────────────────────────────┘
 
-Static sections (D, R) come first so the LLM's KV cache can be reused
-across queries. Dynamic sections (P, F, q) come last so they're
-adjacent to the question — the strongest retrieval position.
-
-The function returns the prompt string AND a parallel list of
-``SegmentMeta`` records that downstream stages (pinning) need to
-record traceability (BR-10).
-"""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -31,8 +10,8 @@ from services.context_assembly.collector import PolicyVersion, ProductRecord
 from services.context_assembly.dos_rag import DocSegment
 
 if TYPE_CHECKING:  # pragma: no cover - import-cycle guard
-    # ``budgeter`` imports :data:`SYSTEM_PROMPT` from this module so it
-    # can deduct the system half out of ``B_EFF`` *before* it picks a
+                                                                       
+                                                                     
     # single D segment. A module-level import here would be circular.
     # ``BuildPlan`` is only ever used as an annotation on
     # :func:`compose`, and ``from __future__ import annotations`` makes
@@ -58,14 +37,14 @@ class SegmentMeta:
     #: user clicks a citation. Not stored on the ContextBuild document;
     #: the prompt string itself is the canonical record.
     text: str | None = None
-    #: T4.3-fix — parsed specs for product segments so the BR-09
+                                                                
     #: post-validator (services.answer_validator) can substitute
     #: fabricated specs with the REAL values from the DB instead of
-    #: the generic ``[chưa có trong hệ thống]`` sentinel. The text-
+                                                                   
     #: only R-block fallback (``_parse_specs_from_r_text``) is kept
     #: as a safety net.
     specs: List[dict] | None = None
-    #: T4.3-regression — variants[] lives here so the validator can
+                                                                   
     #: ground storage / color / region attributes that the data model
     #: stores on ``variants[]`` rather than ``specs[]``. ``None`` for
     #: non-product segments.
@@ -76,20 +55,20 @@ class SegmentMeta:
 #: the question, where retrieval is strongest. Required by the design
 #: doc to combat hallucination.
 #:
-#: T5.11 — positive-example rewrite of the voice block.
+                                                       
 #:
-#: T5.6 → T5.10 relied on a hard-coded banned-openers list
-#: (``Câu hỏi của bạn…``, ``Cảm ơn…``, ``Để tính giá…``, …). Live 512GB
+                                                          
+                                                                       
 #: runs kept drifting toward those openers (the model still opened with
-#: "Để tính giá sỉ cho 30 chiếc iPhone 18 Pro 512GB…" on the next
-#: iteration after T5.10), so the negative list is no longer earning
+                                                                 
+                                                                    
 #: its tokens. Drop the bans and give the model ONE concrete wanted
-#: example to imitate — "Dạ, em tính nhanh cho anh/chị nhé!" — plus the
-#: two real wins the brief cares about: keep it short, and don't restate.
+                                                                       
+                                                                         
 #:
 #: Ordering stays load-bearing: voice block first, guard second,
 #: question last. The anti-fabrication rules still MUST be the LAST
-#: thing before ``=== CÂU HỎI ===`` — only the voice half changes.
+                                                                  
 _ANTI_HALLUCINATION_TAIL = (
     "[GIỌNG]\n"
     "- Mở đầu ngắn và niềm nở, ví dụ: 'Dạ, em tính nhanh cho anh/chị nhé!' (≤1 emoji ở câu mở đầu).\n"
@@ -137,14 +116,8 @@ def _render_D(segments: List[DocSegment]) -> tuple[str, List[SegmentMeta]]:
 
 
 def _render_R(records: List[ProductRecord]) -> tuple[str, List[SegmentMeta]]:
-    """Render the R block (products).
 
-    T4.3-fix — also attach the parsed ``specs`` list onto each
-    SegmentMeta so the BR-09 post-validator can substitute fabricated
-    specs with the real values from the DB (A14 Bionic → A19 Pro,
-    128GB → 256GB / 512GB, ...). The text blob in ``rec.body`` is the
-    safety-net path for cases where the structured attribute is empty.
-    """
+
     if not records:
         return "", []
     parts = ["=== BẢNG SẢN PHẨM (R) ==="]
@@ -193,8 +166,8 @@ def _render_F(F: str) -> tuple[str, List[SegmentMeta]]:
     if not F or not F.strip():
         return "", []
     # The F text from `render_facts()` already starts with the
-    # ``[SỰ KIỆN ĐÃ XÁC MINH — nguồn: snapshot vN]`` header — we
-    # don't double-prefix it here. Just emit it verbatim.
+                                                                
+                                                         
     return F, [SegmentMeta(
         source_type="fact",
         source_id="rule_engine_facts",
@@ -211,21 +184,8 @@ def compose(
     query: str,
     F_token_count: int = 0,
 ) -> tuple[str, List[SegmentMeta]]:
-    """Compose the final prompt string and segment metadata list.
 
-    Layout (per §7.3.2):
-        [HEADER] snapshot=…  mode=…
-        === TÀI LIỆU (D) ===
-        === BẢNG SẢN PHẨM (R) ===
-        === CHÍNH SÁCH (P) ===
-        === SỰ KIỆN ĐÃ XÁC MINH (F) ===
-        === RÀNG BUỘC ===
-        === CÂU HỎI ===
-        q
 
-    Returns ``(C, segments)``. The caller (pinning) attaches the
-    segment ``original_order_index`` values to the final ContextBuild.
-    """
     header = (
         f"[CONTEXT BUILD — snapshot_version={plan.snapshot_version}  "
         f"mode={plan.mode}  B_eff={plan.B_eff}]"
@@ -281,33 +241,8 @@ def compose(
 
 
 def split_system_and_prompt(prompt: str) -> tuple[str, str]:
-    """Split a composed prompt into (system rules, user content).
 
-    T5.6 regression fix. The voice block and the anti-fabrication guard
-    were riding inside the *user* message, and the local 8B model treated
-    them as quoted material to analyse rather than as instructions to
-    follow: it opened with "Câu hỏi của bạn ...", echoed the question
-    back, and closed with "Hy vọng thông tin này sẽ giúp bạn!" — every
-    one of those patterns explicitly banned in the rules it had just been
-    given. Rules delivered as a ``system`` message are obeyed; the same
-    text inside the user turn is not.
 
-    The split point is the ``=== RÀNG BUỘC ===`` header. The instruction
-    half runs from there up to (but excluding) ``=== CÂU HỎI ===``; the
-    question goes back into the user turn, right after the data, so the
-    final message the model reads is still "facts, then the question".
-
-    The retrieved data stays in the user turn on purpose: that ordering
-    is what gives the Rule-Engine facts (block F) the strongest
-    retrieval position, right next to the question. Moving D/R/P/F into
-    the system turn would demote them and risk the fabrication guards
-    that BR-09 depends on.
-
-    If either header is missing — a prompt composed by something other
-    than :func:`compose` — the whole string is returned as user content
-    with an empty system half, so callers degrade instead of raising or
-    silently answering a different question.
-    """
     idx = prompt.find(_GUARD_HEADER)
     if idx == -1:
         return "", prompt
@@ -328,18 +263,18 @@ def split_system_and_prompt(prompt: str) -> tuple[str, str]:
     return system_part, user_part
 
 
-#: T5.7 — the constant system half, in isolation from any prompt.
+                                                                 
 #:
 #: ``split_system_and_prompt`` extracts this exact text from every
-#: composed prompt (it is the ``=== RÀNG BUỘC ===`` … up-to-the-
+                                                                
 #: question slice). The budgeter deducts its cost from ``B_EFF`` before
-#: it selects a single D segment, so the two can never drift apart:
+                                                                   
 #: both read this one definition. If the tail is ever rewritten, the
-#: budget moves with it automatically.
+                                      
 #:
-#: Measured cost: 174 tokens (real Llama-3.1 BPE). It is a fixed cost
-#: per request, not per segment, which is exactly why it has to be
-#: subtracted up front — the old code folded it into a synthetic
+                                                                     
+                                                                  
+                                                                
 #: placeholder estimate and so could not prove the subtraction
 #: happened before selection.
 SYSTEM_PROMPT = (
@@ -350,26 +285,8 @@ SYSTEM_PROMPT = (
 
 
 def split_and_count(prompt: str) -> tuple[str, str, int, int, int]:
-    """Split ``prompt`` and tokenise both halves with the real BPE.
 
-    Returns ``(system, user, n_system, n_user, n_total)`` where
-    ``n_total = n_system + n_user``.
 
-    T5.7. The pinned ``tokens_used`` used to be ``count(C)`` — the
-    token count of the *joined* blob. But the gateway never sends
-    ``C``: it sends ``system`` and ``user`` as two chat messages, and
-    Ollama's ``prompt_eval_count`` is the sum of the two. Measuring
-    the joiner string instead of the wire format happens to land within
-    ±1 token on every case measured, which is close enough to look
-    right and too loose to be *provably* right: ``count(C)`` is an
-    approximation of the wire cost, never a measurement of it.
-
-    The BR-11 invariant is stated over the wire, so it has to be
-    measured there. Both halves are counted separately and summed.
-
-    Empty system text degrades to ``n_system = 0`` (the NO_DATA path
-    never composes a guard block), and the sum is still well-defined.
-    """
     from core.local_tokenizer import LocalLlamaTokenizer
 
     system, user = split_system_and_prompt(prompt)

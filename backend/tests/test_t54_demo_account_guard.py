@@ -1,23 +1,6 @@
-"""T5.4 — Demo account / startup guard.
 
-The production build MUST refuse to start when any user still has
-one of the four seed passwords from ``scripts/seed_users.py``.
-The guard verifies with ``bcrypt.verify`` (constant-time) rather
-than comparing hashes directly — bcrypt salts each hash so the
-same password yields a different hash every time, so a string
-compare would always fail to detect the leak.
 
-Coverage:
 
-* ``_verify_no_demo_passwords`` exists and is importable.
-* When ``ENV=prod`` and any user still uses a seed password, the
-  guard must raise ``RuntimeError`` whose message lists the
-  offending username(s).
-* When ``ENV=dev`` (or no DB), the guard is a no-op.
-* ``DEMO_SEED_PASSWORDS`` matches the four accounts seeded by
-  ``scripts/seed_users.py`` so a future drift between the seed
-  script and the guard trips a test.
-"""
 from __future__ import annotations
 
 import os
@@ -44,14 +27,8 @@ def test_demo_seed_passwords_matches_seed_users_script():
 
 @pytest.mark.asyncio
 async def test_verify_no_demo_passwords_no_db_is_noop(monkeypatch):
-    """Without a DB the guard must skip silently (test fixture).
 
-    The conftest session-scoped fixture connects Mongo on the first
-    test that needs it, so a real DB handle may already be cached on
-    ``core.database.db_instance`` when this test runs. We patch the
-    handle to ``None`` so we exercise the "no DB at startup" path
-    the guard takes in unit tests / minimal apps.
-    """
+
     import app.main as m
     from core import database as db_mod
 
@@ -143,13 +120,8 @@ async def test_verify_no_demo_passwords_passes_when_clean(db, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_verify_no_demo_passwords_flags_legacy_admin123(db, monkeypatch):
-    """T5.4 — A user whose password is the legacy ``admin123`` MUST
-    also be flagged in ENV=prod. The legacy default is not part of
-    the four demo seed passwords but lives in
-    :data:`app.main.LEGACY_DEFAULT_PASSWORDS` so an operator who
-    restores the pre-T1.1 ``admin/admin123`` account from a backup
-    cannot slip it into production.
-    """
+
+
     from passlib.context import CryptContext
 
     from app.main import LEGACY_DEFAULT_PASSWORDS, _verify_no_demo_passwords

@@ -1,39 +1,6 @@
-"""T5.4 — In-process sliding-window rate limiter.
 
-Implementation choices, with the constraints that drove them:
 
-* **In-memory** — no Redis, no external cache. The deployment is a
-  single backend instance reachable through Cloudflare Tunnel; the
-  spec says NO cloud, NO VPS. State loss on restart is acceptable
-  for a soft DoS guard (callers can retry).
 
-* **Sliding window via ``OrderedDict``** — every call appends a
-  timestamp to a per-key deque and the limiter drops expired entries
-  before counting. This bounds the worst-case memory at
-  ``max_calls`` per active key, which is what we want for a guard
-  that lives next to a 4 GB Ollama.
-
-* **Per-process** — multiple workers would each maintain their own
-  counters and a user could effectively multiply the limit by the
-  number of workers. We surface this in the docstring and in
-  ``TRANG_THAI.md`` so the next reader knows not to scale horizontally
-  without revisiting the design.
-
-The ``RateLimiter`` class is policy-agnostic: it exposes a single
-``allow(key)`` method that returns ``(allowed, retry_after)``. The
-two FastAPI dependencies (``rate_limit_login_dep`` and
-``rate_limit_assistant_dep``) wrap it with the contract values from
-``TASKLIST.md §T5.4``:
-
-* ``/auth/login`` — 5 failed attempts per IP per 15 minutes
-* ``/assistant/ask`` — 60 calls per user per hour through the tunnel
-  (was 10 in an earlier iteration; flipped in ``t5.4-fix-hourly-limit-
-  direction`` to match the approved spec). Local callers have NO
-  hourly cap; the queue's per-user one-in-flight gate plus its
-  global FIFO queue is the only local-side policy.
-* ``/assistant/ask`` — 1 in-flight per user (enforced by the queue,
-  not this module — see ``services/assistant_queue.py``)
-"""
 from __future__ import annotations
 
 import asyncio
@@ -96,7 +63,7 @@ class RateLimiter:
                                  remaining=0)
 
             bucket.append(now)
-            # Cap the dict size: if a key goes silent, drop it on the
+                                                                     
             # next access so memory does not grow unbounded for
             # attackers that spray many IPs.
             if len(self._buckets) > 10_000:
@@ -184,14 +151,14 @@ assistant_call_limiter = RateLimiter(
     max_calls=settings.ASSISTANT_HOURLY_LIMIT_TUNNEL,
     window_seconds=60 * 60,
 )
-# Local callers are NOT throttled by an hourly cap (T5.4 fix). The
+                                                                  
 # assistant queue already serialises requests to one-in-flight per
 # user and parks the rest, so a second guard on top would only
 # throttle internal QA + the T6 experiment runner (which legitimately
 # fires ~180 short questions/hour against a warm local model).
 # We keep the limiter object around so the dependency signature and
 # the conftest reset still resolve, but its max_calls is set so high
-# that no realistic load trips it. The dependency branch that uses
+                                                                  
 # this limiter is also short-circuited (see below).
 assistant_local_limiter = RateLimiter(
     max_calls=10**9,
@@ -199,20 +166,14 @@ assistant_local_limiter = RateLimiter(
 )
 # Hard switch — when True, ``rate_limit_assistant_dep`` lets local
 # requests through without touching the bucket. Defaults to True; the
-# tests that explicitly want to exercise the local branch set it to
+                                                                   
 # False to keep their assertions honest.
 ASSISTANT_LOCAL_HOURLY_CAP_DISABLED: bool = True
 
 
 def _is_tunnel_request(request: Request) -> bool:
-    """True when the request arrived through the Cloudflare Tunnel.
 
-    We require ``CF-Connecting-IP`` to parse cleanly as an IPv4/IPv6
-    address (see ``core.client_ip._is_valid_ip``). A missing or
-    malformed header means we cannot be sure the request came
-    through the tunnel, so we conservatively treat it as a local
-    caller and apply the looser rate-limit bucket.
-    """
+
     from core.client_ip import _is_valid_ip
     raw = request.headers.get("cf-connecting-ip")
     if not raw:
@@ -221,19 +182,8 @@ def _is_tunnel_request(request: Request) -> bool:
 
 
 async def rate_limit_login_dep(request: Request):
-    """FastAPI dependency. Checks (and increments) the budget for this
-    IP, then rejects with 429 if it is over the cap.
 
-    The login route is responsible for calling
-    ``login_fail_limiter.reset(ip)`` on success so legitimate users
-    are not penalised. The dep increments on every call (success or
-    fail) so the count reflects the total volume of password attempts
-    seen from this IP — the 5-attempt cap is meant as a brute-force
-    throttle, not a "5 wrong passwords" rule.
 
-    We short-circuit by raising ``HTTPException`` so the login handler
-    never runs for an already-locked-out IP.
-    """
     from fastapi import HTTPException
 
     ip = real_client_ip(request)

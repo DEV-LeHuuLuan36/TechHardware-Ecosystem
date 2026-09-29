@@ -1,9 +1,6 @@
-"""MUC 4 ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â print real response bodies for T5.4 evidence.
 
-Run with:
-    cd backend
-    pytest tests/manual_evidence/test_t54_real_bodies.py -v -s
-"""
+
+
 from __future__ import annotations
 
 import asyncio
@@ -19,7 +16,6 @@ from api.v1 import assistant as assistant_module
 from api.v1 import auth as auth_module
 from core.runtime_guard import install_runtime_guards
 from middleware.rate_limit import login_fail_limiter
-
 
 
 def _wait_event(ev, timeout):

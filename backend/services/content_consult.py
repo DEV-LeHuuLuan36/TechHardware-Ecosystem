@@ -1,30 +1,6 @@
-"""T4.2 — Service layer for content consultation (UC-I03 + UC-I04).
 
-T4.3 extended this service with two new ``content_type`` values:
-``marketing_post`` and ``marketing_description``. Both go through the
-same CAA + LLM Gateway + Post-Validator pipeline, but T4.3 adds:
 
-* a tighter R-set filter (per-product, not the whole R-block) for
-  ``marketing_description`` and for ``marketing_post`` with explicit
-  ``target_product_id``;
-* an extra validator pass against the Post-Validator's new
-  ``RULE_HALLUCINATED_SPEC`` rule (BR-09). The Post-Validator already
-  supports per-segment spec matching; we just route the result into
-  ``spec_warnings`` on the response and the persisted document.
 
-The existing three T4.2 content types behave exactly as before.
-
-Generates content using the full CAA context (F + R + P + D) and
-stores both the raw LLM output and the Sales-edited version.
-
-BR-07: Every numeric fact (price, discount, warranty) in the output is
-sourced from the F-block produced by ``build_context``; the LLM only
-generates language.
-
-BR-09: The Post-Validator (T3.3) scans the LLM answer for unsupported
-specs before returning — T4.3 surfaces the warnings under
-``spec_warnings`` so the FE can flag them.
-"""
 from __future__ import annotations
 
 import logging
@@ -45,14 +21,14 @@ _TONE_LABEL = {
     "friendly": "thân thiện, gần gũi",
     "formal": "trang trọng, lịch sự",
     "concise": "ngắn gọn, đi thẳng vào vấn đề",
-    # marketing tones. Defaults fall back to "thuyết phục" so a
+                                                               
     # typo still produces something sensible.
     "persuasive": "thuyết phục",
     "informative": "thông tin, rõ ràng",
     "playful": "vui nhộn, gần gũi",
 }
 
-#: T4.3 — channel hints surfaced into the prompt template.
+                                                          
 _CHANNEL_LABEL = {
     "facebook": "Facebook / Fanpage",
     "website": "Website bán hàng",
@@ -131,8 +107,8 @@ CHỉ dùng thông tin từ [NGỮ CẢNH ĐÃ DUYỆT]. Không bịa thêm thô
 # Marketing instructions.
 #
 # Critical: both templates EXPLICITLY bind the LLM to the
-# ``[NGỮ CẢNH ĐÃ DUYỆT]`` block. They repeat the BR-09 anti-fabrication
-# rule and ask the model to leave a sentinel "[chưa có trong hệ thống]"
+                                                                       
+                                                                       
 # marker instead of inventing a value. This is the prompt half of the
 # contract — the validator half lives in
 # ``services.answer_validator`` (``RULE_HALLUCINATED_SPEC``).
@@ -196,10 +172,10 @@ _INSTRUCTIONS = {
     "marketing_description": MARKETING_DESCRIPTION_INSTRUCTION,
 }
 
-#: T4.3 — content types where BR-09 spec validation MUST run.
+                                                             
 _MARKETING_TYPES = {"marketing_post", "marketing_description"}
 
-#: Per-type num_predict overrides. T4.3 review note: 1500 was too
+                                                                 
 #: generous — a 150–300 word Facebook post only needs 400–600 tokens,
 #: doubling the cap doubles the wait on a 4GB card. 700 covers both
 #: ``marketing_post`` and ``marketing_description`` comfortably.
@@ -226,28 +202,8 @@ async def generate_content(
     channel: str | None = None,
     context_build_id: str | None = None,
 ) -> dict[str, Any]:
-    """Generate one content draft (UC-I03).
 
-    Steps
-    -----
-    1. If ``context_build_id`` is provided, load that ContextBuild from
-       MongoDB.  Otherwise build a fresh context from ``source_query``.
-    2. If build mode is ``NO_DATA`` (BR-08), return early without calling LLM.
-    3. T4.3 — when ``content_type`` is ``marketing_*``, narrow the
-       effective R-set to the target product(s) so the spec validator
-       does not allow cross-product contamination (see plan T4.3 §3).
-    4. Compose the prompt: system prompt + full C (F+R+P+D) + instruction.
-    5. Call ``llm_gateway.ask``.
-    6. Run T3.3 Post-Validator (BR-07 + BR-09 anti-hallucination).
-    7. Persist to ``generated_contents`` with both
-       ``content_generated`` (LLM output) and ``content_final=None``.
-    8. Return the stored document.
 
-    Returns
-    -------
-    dict matching ``ContentConsultResponse`` fields, plus the
-    ``spec_warnings`` list (T4.3).
-    """
     t_start = time.perf_counter()
 
     # ---- 1. Build or load context ------------------------------------
@@ -257,7 +213,7 @@ async def generate_content(
         selected_product_ids=selected_product_ids,
     )
 
-    # ---- 2. NO_DATA path (BR-08) --------------------------------------
+                                                                         
     if build is None or build.mode == "NO_DATA":
         latency_ms = int((time.perf_counter() - t_start) * 1000)
         doc = {
@@ -290,7 +246,7 @@ async def generate_content(
 
     # instruction template can take channel/tone placeholders
     # for marketing types. The other three content types are kept
-    # identical to T4.2 (they only use {query}).
+                                                
     if content_type in _MARKETING_TYPES:
         instruction = _INSTRUCTIONS[content_type].format(
             query=source_query,
@@ -308,7 +264,7 @@ async def generate_content(
     # Bug-fix: outcome must reflect LLM availability, not just validator
     # outcome. Previously a failed LLM call (ok=False) fell through with
     # outcome="OK" and content="" — exactly the silent-OK-with-empty-content
-    # bug surfaced by the T4.3 close-out. Default is FALLBACK; only the
+                                                                       
     # successful path can promote to OK/CORRECTED.
     outcome = "FALLBACK"
     validation_warnings: list[str] = []
@@ -335,7 +291,7 @@ async def generate_content(
         latency_ms,
     )
 
-    # ---- 5. Post-Validator (BR-07 + BR-09) ----------------------------
+                                                                         
     spec_warnings: list[str] = []
     corrected_answer = llm_result.answer or ""
 
@@ -407,10 +363,10 @@ async def generate_content(
             llm_result.error_class,
         )
 
-    # Bug-fix invariant: content_generated rỗng không bao giờ được đi
-    # kèm outcome=OK. Nếu validator không can thiệp được (LLM đã trả
-    # rỗng mà vẫn ok=True — Ollama bug, hoặc response bị scrub hết),
-    # ép outcome=FALLBACK tại đây, đây là lưới an toàn cuối cùng.
+                                                                     
+                                                                    
+                                                                    
+                                                                 
     final_generated = llm_result.answer or ""
     if not final_generated.strip() and outcome == "OK":
         outcome = "FALLBACK"
@@ -460,7 +416,7 @@ async def _load_or_build_context(
         if row:
             # Reconstruct minimal ContextBuild-like object
             from services.context_assembly.orchestrator import ContextBuild
-            # The full C prompt is not stored; rebuild it
+                                                         
             pass  # fall through to build_fresh
         # Fall through to build fresh if not found
     return await _build_fresh_context(source_query, selected_product_ids)
@@ -504,7 +460,7 @@ def _to_response(doc: dict[str, Any], content_type: str) -> dict[str, Any]:
         "completion_tokens": doc.get("completion_tokens"),
         "latency_ms": doc.get("latency_ms") or 0,
         "warnings": doc.get("warnings") or [],
-        # surfacing BR-09 spec warnings to the FE so the
+                                                        
         # MarketingStudio can highlight individual hallucinations.
         "spec_warnings": doc.get("spec_warnings") or [],
         "snapshot_version": doc.get("snapshot_version") or 0,
@@ -523,26 +479,10 @@ def _run_br09_spec_check(
     selected_product_ids: list[str] | None,
     original_answer: str | None = None,
 ) -> list[str]:
-    """Run ``RULE_HALLUCINATED_SPEC`` against the LLM output (read-only).
 
-    The scrubbing (physical replacement of offending tokens) is the
-    Post-Validator's job — see ``validate_answer`` and
-    ``_detect_hallucinated_specs(scrub=True)``. This helper only
-    formats the per-finding text the FE shows under
-    ``spec_warnings``. We deliberately re-run detection against the
-    ORIGINAL answer (not the scrubbed one) so the warnings list is
-    still populated when the validator has already removed the
-    offending tokens — otherwise the FE would show "no warnings" on
-    a CORRECTED article, which is misleading.
 
-    The R-set is narrowed to the **target product** (single product
-    for ``marketing_description``, or ``selected_product_ids`` for
-    ``marketing_post``).  Falling back to the full R-set is explicitly
-    NOT done — that would re-introduce the cross-product contamination
-    bug caught in plan T4.3 §3.
-    """
     # Lazy import to keep this module importable without the full
-    # validator stack (some T4.2 tests load only the prompt layer).
+                                                                   
     from services.answer_validator import _detect_hallucinated_specs
 
     target_ids: list[str] = []

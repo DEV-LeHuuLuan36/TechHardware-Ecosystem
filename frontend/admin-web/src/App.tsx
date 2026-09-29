@@ -72,7 +72,7 @@ export const App: React.FC = () => {
           }
         />
 
-        {/* Product knowledge management — T1.2 / T1.3 will refine */}
+        {                                                            }
         <Route
           path="/products"
           element={
@@ -167,7 +167,7 @@ export const App: React.FC = () => {
           }
         />
 
-        {/* T5.2 — Quality Dashboard (UC-L03, UC-L04). Manager + Admin only. */}
+        {                                                                      }
         <Route
           path="/quality"
           element={

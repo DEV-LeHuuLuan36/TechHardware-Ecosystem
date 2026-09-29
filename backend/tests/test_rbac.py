@@ -1,24 +1,6 @@
-"""T1.1 RBAC tests.
 
-Covers the six checklist items in TASKLIST.md §T1.1:
 
-- [x] 4 demo accounts, one per role (conftest.py seeds them)
-- [x] SALES calls admin API -> HTTP 403 (BR-01)
-- [x] change-password requires current password
-- [x] passwords are bcrypt-hashed in DB (verified via direct query)
-- [x] JWT expired -> 401 (verified by injecting expired token, see
-      ``test_expired_jwt_returns_401`` and the parameterized sweep
-      ``test_expired_jwt_returns_401_on_every_protected_route``)
-- [x] ``admin/admin123`` legacy seed is gone (verified by query)
 
-T2.2-fix: ``test_expired_jwt_returns_401`` was previously green only
-by accident — ``create_access_token`` silently overwrote a caller-
-supplied ``exp`` claim, so the supposedly-expired token was actually
-valid for another 8 hours. The test now forges the expired token with
-``jose.jwt.encode`` directly, and ``create_access_token`` rejects
-``exp`` in its ``data`` argument to prevent the silent-override class
-of bug from recurring.
-"""
 import os
 import sys
 from datetime import datetime, timedelta, timezone
@@ -80,7 +62,7 @@ async def test_four_roles_can_login():
 
 
 # ---------------------------------------------------------------------------
-# Test 2: SALES calling admin API -> 403 (BR-01)
+                                                
 # ---------------------------------------------------------------------------
 @pytest.mark.asyncio
 async def test_sales_cannot_create_user():
@@ -142,7 +124,7 @@ async def test_change_password_rejects_wrong_current():
 
 @pytest.mark.asyncio
 async def test_change_password_accepts_correct_current():
-    """T1.1 checklist 3 + 4 (hashed in DB after change)."""
+
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         # Login as sysadmin so we don't break the shared sales account for
@@ -221,23 +203,8 @@ async def test_no_legacy_admin_admin123():
 # ---------------------------------------------------------------------------
 @pytest.mark.asyncio
 async def test_expired_jwt_returns_401():
-    """A token whose ``exp`` is in the past must be rejected.
 
-    T2.2-fix: the previous version of this test forged the expired
-    token via ``create_access_token({"sub": ..., "exp": past})`` and
-    expected a 401. ``create_access_token`` *overwrote* the supplied
-    ``exp`` with ``now + JWT_EXPIRE_MINUTES`` (8 hours), so the
-    supposedly-expired token was actually valid for the next 8 hours,
-    and ``GET /api/v1/users/`` returned 200. The auth path was never
-    exercised — we only confirmed that ``get_current_user`` is willing
-    to hand a user back when given a real bearer.
 
-    We now forge the expired token directly with ``jose.jwt.encode`` so
-    the ``exp`` claim actually lands in the past. ``create_access_token``
-    has been hardened to reject ``exp`` in its ``data`` argument, so
-    this is also the only supported way to mint a custom-lifetime
-    token from tests.
-    """
     expired = datetime.now(timezone.utc) - timedelta(minutes=5)
     token = jose_jwt.encode(
         {"sub": "sysadmin", "role": "SYSTEM_ADMIN", "exp": expired},
@@ -254,7 +221,7 @@ async def test_expired_jwt_returns_401():
 
 
 # ---------------------------------------------------------------------------
-# Test 7: SYSTEM_ADMIN cannot self-demote (T1.1 plan)
+                                                     
 # ---------------------------------------------------------------------------
 @pytest.mark.asyncio
 async def test_admin_cannot_self_demote():
@@ -310,23 +277,23 @@ async def test_admin_can_create_user_with_role():
 # parameterised sweep over every protected route.
 #
 # The single-endpoint ``test_expired_jwt_returns_401`` only proves that
-# ``GET /api/v1/users/`` rejects an expired JWT. It tells us nothing
-# about ``/api/v1/documents/``, ``/api/v1/audit_logs/``, etc. T1.1's
+                                                                    
+                                                                    
 # checklist said "JWT expired -> 401" and was ticked green on the
 # strength of ``/auth/me`` plus this single admin route, while
 # ``GET /api/v1/users/`` quietly bypassed auth because the test was
 # forging an expired token the wrong way. This sweep makes the
 # regression impossible to repeat in silence: a single pytest run
 # calls every protected read endpoint with the same forged-expired
-# token and asserts 401 on all of them.
+                                       
 #
 # We intentionally use GET-only paths because:
 #   - GET endpoints return a deterministic auth response without
 #     requiring valid request bodies.
 #   - POST/PUT/DELETE endpoints with path params need real ObjectIds
-#     or JSON bodies; getting them all to validate is more brittle
+                                                                  
 #     than the security check we are trying to perform.
-# If a new read-only protected route is added, append it here.
+                                                              
 # ---------------------------------------------------------------------------
 import pytest  # noqa: E402
 
@@ -354,16 +321,8 @@ _PROTECTED_GET_ROUTES = [
 @pytest.mark.parametrize("verb,protected_path", _PROTECTED_GET_ROUTES)
 @pytest.mark.asyncio
 async def test_expired_jwt_returns_401_on_every_protected_route(verb, protected_path):
-    """Forge an expired JWT and call every protected route.
 
-    All of them MUST return 401. Any 200/404/500 means an endpoint
-    accepted (or responded to) a token whose ``exp`` is in the past —
-    that is the auth bypass the original single-endpoint test missed.
 
-    The list is generated by ``scripts/dev/list_protected_routes.py``
-    (a one-shot introspection over ``api/v1/*.py``). Keep it in sync
-    when adding new protected endpoints.
-    """
     expired = datetime.now(timezone.utc) - timedelta(minutes=5)
     token = jose_jwt.encode(
         {"sub": "sysadmin", "role": "SYSTEM_ADMIN", "exp": expired},

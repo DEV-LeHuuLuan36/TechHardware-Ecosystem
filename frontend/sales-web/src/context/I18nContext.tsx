@@ -1,16 +1,4 @@
-/**
- * Lightweight i18n provider + useTranslation hook for both sales-web and
- * admin-web frontends.
- *
- * No third-party dependency: a 50-line Context + dot-notation lookup is
- * enough for the ~150 keys this app actually uses. The dictionary files
- * (`vi.json` / `en.json`) live in `src/i18n/` and are imported eagerly.
- *
- * Persistence: the selected locale is stored in localStorage under
- * `TH_LOCALE` and re-hydrated on mount. The default is `vi` per the
- * project spec — every first-time visitor sees Vietnamese, then can
- * switch to English via the `VI | EN` toggle in the nav bar.
- */
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  
 import React, {
   createContext,
   useCallback,

@@ -1,12 +1,6 @@
-"""T2.1b — Warranty resolution (pure function).
 
-Một sản phẩm có thể có 2 kênh phân phối (ChinhHang / NhapKhau) với
-chính sách bảo hành khác nhau. Hàm này đọc ``warranty`` từ product
-dict và trả về ``WarrantyResult``.
 
-Nếu ``product.warranty`` thiếu, fallback về 12 tháng ChinhHang
-(mặc định an toàn, BR-05 ngầm định không đề xuất sp Discontinued).
-"""
+
 from __future__ import annotations
 
 from dataclasses import dataclass

@@ -1,4 +1,4 @@
-"""T2.1b — Schema tests for the new product schema (model_family, variants[], etc.)."""
+
 from __future__ import annotations
 
 import os

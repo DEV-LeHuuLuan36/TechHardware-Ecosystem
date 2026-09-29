@@ -7,18 +7,7 @@ import {
 import { ingestionAPI, getErrorMessage } from '../../services/api';
 import { useTranslation } from '../../context/I18nContext';
 
-/* T1.2b — Multi-format ingestion entry point.
-
-   Three tabs:
-   - Sản phẩm  (Excel/CSV)        preview → commit
-   - Tài liệu  (PDF/DOCX)         upload-document shortcut
-   - Hình ảnh  (PNG/JPG/...)      upload-images shortcut
-
-   The preview/commit protocol mirrors what T1.2 already uses for
-   documents: parse without writing (preview), operator confirms,
-   then we hit /commit. Required by T1.2b:
-   "Preview trước khi ghi, người dùng xác nhận mới lưu".
-*/
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            
 
 type Kind = 'products' | 'document' | 'image';
 

@@ -1,16 +1,6 @@
-"""T4.3 — Unit tests for the BR-09 spec hallucination rule.
 
-Coverage targets (from plan T4.3 §5):
-  1. Fabricated spec ("Wi-Fi 7" against a Wi-Fi 6 product) → FLAG.
-  2. Real spec on the wrong product (iPhone article quoting Galaxy's
-     Wi-Fi 7) → FLAG (the cross-product contamination bug from plan §3).
-  3. Vietnamese thousands separator ("5.000 mAh" vs DB "5000") → no flag.
-  4. Style/case variants ("Wifi 7" / "WiFi 7" / "wi-fi 7") → single flag.
-  5. Article only with stylistic adjectives → 0 flags.
-  6. Article that quotes only known specs → 0 flags.
 
-All tests use FIXED articles (no LLM call) per TRANG_THAI.md §3.
-"""
+
 from __future__ import annotations
 
 import os
@@ -45,13 +35,8 @@ def _seg_with_variants(
     body: str = "",
     variants: list[dict] | None = None,
 ) -> SimpleNamespace:
-    """Build a product segment that also carries the product's ``variants[]``.
 
-    The T2.1b collector stores storage / color / region on
-    ``variants[]`` rather than on ``specs[]``. After the T4.3 fix
-    these values are surfaced into the R-block; tests must reflect
-    that real shape or the regression cannot be locked in.
-    """
+
     return SimpleNamespace(
         source_type="product",
         source_id=source_id,
@@ -299,13 +284,13 @@ def test_chip_name_fabrication_is_flagged():
 
 
 # ---------------------------------------------------------------------------
-# Test 9 — T4.3-fix / BR-09 BLOCKING behaviour
+                                              
 # ---------------------------------------------------------------------------
 #
 # Bug caught on 2026-09-22: an iPhone 18 Pro article that contained
 # ``chip A14 Bionic`` (the iPhone 12's chip — fabricated by the LLM)
 # was being returned to Sales with ``outcome="OK"``. The validator
-# detected the fabrication and listed it under ``spec_warnings`` but
+                                                                    
 # did NOT scrub the answer and did NOT escalate ``outcome``.
 #
 # These two tests lock the new contract in:
@@ -484,18 +469,18 @@ def test_validate_answer_escalates_to_corrected_when_spec_is_fabricated():
 # ---------------------------------------------------------------------------
 #
 # Bug caught on 2026-09-22: iPhone 18 Pro's storage (256GB / 512GB)
-# lives on ``variants[].storage``, not on ``specs[]``. The T3.1
+                                                               
 # collector emitted ``specs{...}`` from ``specs[]`` only, so the
 # validator flagged "256GB" as fabricated even though the LLM was
 # right. These tests lock the fix:
 #
 #   * Collector must surface ``variants[].storage`` into R-block
-#     ``specs{...}`` blob AND carry them as a structured attribute.
+                                                                   
 #   * Validator's allowed norms include ``variants[].storage`` /
 #     ``color`` / ``region`` for the target product.
-#   * When ``256GB`` / ``512GB`` appears in the article it must NOT
+                                                                   
 #     be flagged.
-#   * When ``128GB`` appears it IS flagged and rewritten as
+                                                           
 #     ``256GB / 512GB``.
 
 IPHONE_PRO_REAL_R = (
@@ -509,14 +494,8 @@ IPHONE_PRO_REAL_R = (
 
 
 def _real_iphone_build() -> SimpleNamespace:
-    """Build a segment list that mirrors the real DB document shape.
 
-    ``specs[]`` holds screen / chip / wattage / port / weight (the
-    fixed attributes). ``variants[]`` holds storage / color / region
-    (the variable attributes). The R-text mirrors what the T4.3-fix
-    collector will emit once ``_render_product_record`` learns to
-    pull variants into the ``specs{...}`` blob.
-    """
+
     seg = _seg_with_variants(
         "ip18p",
         "iPhone 18 Pro 256GB",
@@ -543,11 +522,8 @@ def _real_iphone_build() -> SimpleNamespace:
 
 
 def test_real_iphone_storage_256gb_is_not_flagged():
-    """Article that mentions a real variant storage must NOT be flagged.
 
-    The product's ``variants[].storage`` includes 256GB; the article
-    quotes 256GB. Validator must allow it.
-    """
+
     build = _real_iphone_build()
     article = "iPhone 18 Pro 256GB — flagship 2026, bộ nhớ 256GB."
     findings, _ = _detect_hallucinated_specs(

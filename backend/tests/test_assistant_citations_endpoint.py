@@ -1,16 +1,6 @@
-"""T4.1 — HTTP tests for ``GET /api/v1/assistant/messages/{id}/citations``.
 
-Validates the CitationPanel backend contract:
 
-    * 401 / 403 when no Bearer token is provided.
-    * 404 when ``message_id`` does not exist.
-    * 200 returns ``message_id`` + ``citations[]`` enriched with
-      ``title``, ``approved_at`` and ``source_label``.
 
-The ``snapshot_ready`` fixture is reused from the existing assistant
-test suite — but since the endpoint only reads from ``messages`` we
-do NOT require a snapshot; we just need a valid sales user.
-"""
 from __future__ import annotations
 
 import os

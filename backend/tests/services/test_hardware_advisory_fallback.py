@@ -1,4 +1,4 @@
-"""T5.11-freeze: HardwareAdvisoryFallbackProvider returns a single neutral sentence for ANY query."""
+
 import asyncio
 from services.ai import HardwareAdvisoryFallbackProvider
 

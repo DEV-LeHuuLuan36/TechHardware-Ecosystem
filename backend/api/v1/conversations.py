@@ -1,19 +1,6 @@
-"""T5.1 — Conversation history (UC-L01) and trace (UC-L02) endpoints.
 
-Scope (TASKLIST.md §T5.1):
-  UC-L01  GET  /api/v1/conversations                  — history list (RBAC-filtered)
-  UC-L01  GET  /api/v1/conversations/{message_id}   — one message detail
-  UC-L02  GET  /api/v1/messages/{id}/trace          — BR-10 provenance trail
 
-RBAC (PHAN_TICH_THIET_KE_v2.md §6.1 BUC-02):
-  UC-L01  SALES       → own messages only (IDOR: 404 for others)
-  UC-L01  SM / SA    → all messages
-  UC-L02  SM / SA    → trace (SALES cannot see the data trail)
 
-No "conversation" entity is created. Each assistant message is listed
-independently; the FE groups them by session. See §6 of the design
-doc for the reasoning.
-"""
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -80,12 +67,9 @@ async def get_conversation_message(
     message_id: str,
     current_user: dict[str, Any] = Depends(_sales_or_manager()),
 ) -> MessageListItem:
-    """Return one assistant message by id (UC-L01 detail).
 
-    SALES → 404 if the message belongs to another user (IDOR protection).
-    SM / SA → can read any message.
-    """
-    # Reuse the history service; it already filters by user_id for SALES.
+
+                                                                         
     items, _ = await get_message_history(
         current_user=current_user,
         limit=200,
@@ -111,18 +95,8 @@ async def get_message_trace_endpoint(
     message_id: str,
     current_user: dict[str, Any] = Depends(get_current_user),
 ) -> TraceResponse:
-    """Return the full provenance trail for one assistant message (BR-10).
 
-    RBAC: SALES_MANAGER or SYSTEM_ADMIN only.
-    SALES receives HTTP 403 (BR-01).
 
-    The response includes:
-      - message metadata (query, answer, outcome, tokens)
-      - context build identity (snapshot_version, built_at, mode)
-      - included document versions from the knowledge snapshot
-      - included policy snapshots from the context build (BR-10)
-      - per-citation segment tokens and snippets
-    """
     # Explicit role check so we return 403 (not 404) for unauthorized roles.
     if not (current_user.get("role") in (Role.SALES_MANAGER.value, Role.SYSTEM_ADMIN.value)):
         raise HTTPException(

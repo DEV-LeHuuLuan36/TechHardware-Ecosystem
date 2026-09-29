@@ -1,12 +1,6 @@
-"""T4.1 — HTTP tests for ``POST /api/v1/assistant/messages/{id}/feedback``.
 
-Validates UC-I06:
 
-    * 401 / 403 when no Bearer token is provided.
-    * 404 when ``message_id`` does not exist.
-    * 200 with ``{ok: true, message_id: ...}`` on success.
-    * Persisted feedback is retrievable from MongoDB.
-"""
+
 from __future__ import annotations
 
 import os

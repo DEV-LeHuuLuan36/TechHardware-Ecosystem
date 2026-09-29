@@ -1,20 +1,6 @@
-"""T2.1b — Compatibility checks for finished consumer electronics (pure functions).
 
-Four checks, each with one public function returning ``Issue | None``:
 
-  - ``check_accessory_fits``  — phụ kiện (ốp, dây đồng hồ) có vừa model không
-  - ``check_charger_wattage`` — củ sạc có đủ công suất cho thiết bị
-  - ``check_band_size``       — dây đồng hồ có khớp kích thước vỏ
-  - ``check_cable_type``      — cáp có khớp cổng thiết bị
 
-Also keeps ``check_discontinued`` (BR-05) from T2.1 — unchanged.
-
-Issue levels:
-  "error"   — incompatibility, the sale must NOT proceed
-  "warning" — physical / electrical limit, proceed with care
-  "info"    — neutral confirmation
-  "blocker" — BR-05; product is Discontinued, must not be suggested
-"""
 from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
@@ -81,8 +67,8 @@ def _parse_watt(value: Optional[str]) -> Optional[int]:
 def check_discontinued(
     product: Optional[Dict[str, Any]],
 ) -> Optional[CompatibilityIssue]:
-    """Emit a blocker fact for Discontinued products so the Rule Engine
-    suppresses pricing facts and the post-validator cannot quote them."""
+
+
     if not product:
         return None
     status = product.get("status")
@@ -104,12 +90,8 @@ def check_accessory_fits(
     accessory: Optional[Dict[str, Any]],
     target_product: Optional[Dict[str, Any]],
 ) -> Optional[CompatibilityIssue]:
-    """Ốp / dây đồng hồ / phụ kiện: trả về Issue nếu không vừa model.
 
-    Cả hai sản phẩm có thể cùng là accessory, hoặc accessory + thiết bị.
-    Nếu sản phẩm không có trường ``accessory_fits``, coi như không phải
-    phụ kiện tương thích — không phát hành issue (tránh false-positive).
-    """
+
     if not accessory or not target_product:
         return None
     fits = _accessory_fits_of(accessory)
@@ -143,13 +125,8 @@ def check_charger_wattage(
     charger: Optional[Dict[str, Any]],
     device: Optional[Dict[str, Any]],
 ) -> Optional[CompatibilityIssue]:
-    """Củ sạc phải có công suất >= công suất sạc tối đa của thiết bị.
 
-    Mức cảnh báo:
-      charger_w < device_max_w  → error (sạc chậm / không đủ)
-      charger_w > device_max_w   → warning (nóng / sạc quá mức)
-      đủ                         → info
-    """
+
     if not charger or not device:
         return None
     charger_w = _parse_watt(_spec_value(charger, "wattage") or _spec_value(charger, "power"))
@@ -193,7 +170,7 @@ def check_band_size(
     band: Optional[Dict[str, Any]],
     watch: Optional[Dict[str, Any]],
 ) -> Optional[CompatibilityIssue]:
-    """Dây đồng hồ có kích thước bằng cổ tay / vỏ đồng hồ hay không."""
+
     if not band or not watch:
         return None
     band_size = _parse_watt(_spec_value(band, "band_size_mm"))
@@ -224,7 +201,7 @@ def check_cable_type(
     cable: Optional[Dict[str, Any]],
     device: Optional[Dict[str, Any]],
 ) -> Optional[CompatibilityIssue]:
-    """Cáp USB-C, Lightning, MagSafe — so khớp với cổng thiết bị."""
+
     if not cable or not device:
         return None
     cable_type = _spec_value(cable, "connector") or _spec_value(cable, "type")

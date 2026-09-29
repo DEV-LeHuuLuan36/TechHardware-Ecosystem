@@ -1,24 +1,6 @@
-"""T2.1 — Pricing / discount logic (pure functions + async facade).
 
-Three layers:
 
-  1. BR-04 + scope + datetime pure functions: ``select_tier``,
-     ``tiers_valid``, ``scope_matches``, ``dt_overlaps``.
-     These used to live as private helpers inside ``services.policy_service``.
-     T2.1 promotes them to public so downstream callers (T3.1 ContextBuild)
-     can import the kernel without dragging the policy lifecycle service.
 
-  2. ``PricingResult`` dataclass: a structured return value that always
-     carries traceability fields (policy_id + policy_version_no +
-     tier_min_qty + tier_max_qty) so that ``facts.py`` can render the
-     F-block aligned with §7.4 of the design doc.
-
-  3. ``compute_pricing`` async facade: looks up the approved PriceList
-     and DiscountPolicy for a product and assembles a PricingResult.
-     BR-05 (Discontinued): returns a PricingResult with ``discontinued=True``
-     and ``total_price=None`` -- the list_price is preserved (the historical
-     record still has a price) but no transaction value is computed.
-"""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -27,7 +9,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 
 # ---------------------------------------------------------------------------
-# Pure helpers (moved from services.policy_service as PUBLIC, T2.1)
+                                                                   
 # ---------------------------------------------------------------------------
 
 def dt_overlaps(
@@ -36,12 +18,8 @@ def dt_overlaps(
     b_from: Optional[datetime],
     b_to: Optional[datetime],
 ) -> bool:
-    """Half-open interval overlap: [a_from, a_to] ∩ [b_from, b_to] != ∅.
 
-    None end  = unbounded (no upper limit).
-    None start = "not yet started" → never overlaps (caller should treat
-    missing effective_from as inactive per BR-06).
-    """
+
     if a_from is None or b_from is None:
         return False
     a_end = a_to or datetime.max
@@ -52,16 +30,8 @@ def dt_overlaps(
 def select_tier(
     tiers: List[Dict[str, Any]], qty: int
 ) -> Optional[Dict[str, Any]]:
-    """Return the single best tier for quantity ``qty``.
 
-    Rules:
-      - qty must be >= 1.
-      - Tier is selected if: min_qty <= qty <= (max_qty or infinity).
-      - Tiers must NOT overlap (enforced at create time by BR-04).
-      - If qty is below the lowest tier's min_qty → None (no discount).
-      - If qty is above all tiers → None (no discount, no fallback).
-      - Returns the FIRST matching tier (tiers must be sorted by min_qty asc).
-    """
+
     if qty < 1:
         return None
     for tier in sorted(tiers, key=lambda t: t["min_qty"]):
@@ -118,7 +88,7 @@ def scope_matches(
 
 
 # ---------------------------------------------------------------------------
-# PricingResult (T2.1)
+                      
 # ---------------------------------------------------------------------------
 
 @dataclass
@@ -132,18 +102,18 @@ class PricingResult:
     product_id: str
     qty: int
     list_price: float                       # never 0 for a known product
-    #: T5.7-fix — ``True`` when neither ``product.price`` nor any variant
-    #: carries a positive price. The F-block must render a "giá sản phẩm
-    #: chưa hợp lệ" line and the assistant must return FALLBACK rather
-    #: than let the LLM echo "0 đồng" to Sales.
+                                                                         
+                                                                        
+                                                                      
+                                               
     data_error: bool = False
     discount_percent: float = 0.0
     unit_price_after_discount: Optional[float] = None
-    total_price: Optional[float] = None     # None == "không áp dụng"
+    total_price: Optional[float] = None                              
     discontinued: bool = False
 
     # Source traceability — all three MUST be set for any line emitted
-    # in the F-block (BR-10).
+                             
     price_list_id: Optional[str] = None
     price_list_version_no: Optional[int] = None
     discount_policy_id: Optional[str] = None
@@ -165,24 +135,24 @@ class PricingResult:
 
     @property
     def can_emit_price_line(self) -> bool:
-        """BR-05: a Discontinued product MUST NOT emit a price line."""
+
         return not self.discontinued
 
-    #: T5.8-fix — when the question narrowed to a specific variant
+                                                                  
     #: (e.g. "iPhone 18 Pro 256GB"), this carries the exact variant
-    #: dict used for pricing. ``facts.py`` uses it to scope the unit
+                                                                    
     #: price line with the variant's SKU/color/storage label.
     selected_variant: Optional[Dict[str, Any]] = None
 
-    #: T5.8-fix — when the question did NOT narrow to a specific variant
-    #: and the product has multiple variants, this carries all of them so
+                                                                        
+                                                                         
     #: ``facts.py`` can enumerate each with its own price line instead
-    #: of collapsing them to one representative price.
+                                                      
     all_variants: List[Dict[str, Any]] = field(default_factory=list)
 
 
 # ---------------------------------------------------------------------------
-# compute_pricing facade (T2.1)
+                               
 # ---------------------------------------------------------------------------
 
 def _utcnow() -> datetime:
@@ -195,27 +165,15 @@ async def compute_pricing(
     qty: int,
     category_id: Optional[str] = None,
     as_of: Optional[datetime] = None,
-    #: T5.8-fix — when the query resolved a specific variant_sku (e.g. from
-    #: the ProductRecord.variant_sku field in the collector), pass it here so
+                                                                           
+                                                                             
     #: we price the EXACT variant rather than the first positive price in
     #: ``variants[]``. When ``None`` the function falls back to the old
     #: first-positive-price behaviour.
     selected_variant: Optional[Dict[str, Any]] = None,
 ) -> PricingResult:
-    """Compute the PricingResult for a (product, qty) pair.
 
-    BR-05: if the product is Discontinued, return a PricingResult with
-        discontinued=True, discount_percent=0, total_price=None and
-        list_price preserved. NO MongoDB query for discount policies is
-        made in that case (the product is not for sale).
 
-    BR-06: only Approved + within effective window is considered for the
-        discount policy. Same for the price list.
-
-    The function expects ``price_list_repo`` and ``discount_policy_repo``
-    to expose ``get_active(product_id=, as_of=, category_id=)`` matching
-    the existing T1.3 contract.
-    """
     if qty < 1:
         raise ValueError("qty must be >= 1")
     if not product:
@@ -237,12 +195,12 @@ async def compute_pricing(
     #       and there is NO root-level ``price`` field at all
     #
     # The old code only knew about (a) and silently returned 0 for every
-    # canonical product, which made the F-block print "Giá niêm yết: 0đ/sp"
+                                                                           
     # and made the LLM echo "0" verbatim. Try (a) first, then walk
     # ``variants`` for the first valid price; if both paths are empty
     # flag the product as a data error and force ``list_price = 0``
-    # so the F-block can render a "giá sản phẩm chưa hợp lệ" line
-    # instead of pretending the answer is "0 đồng".
+                                                                 
+                                                   
     root_price = product.get("price")
     list_price: Optional[float] = None
     if root_price is not None:
@@ -273,7 +231,7 @@ async def compute_pricing(
     data_error = False  # set explicitly below for each branch
 
     if selected_variant is not None:
-        # (b) exact variant, price it
+                                     
         vp = selected_variant.get('price')
         if vp is not None:
             try:
@@ -345,7 +303,7 @@ async def compute_pricing(
     # ------------------------------------------------------------------
     pl = await price_list_repo.get_active(product_id=product_id, as_of=now)
     if pl:
-        # price_lists may carry their own list_price override; if so, use it.
+                                                                             
         pl_price = pl.get("list_price")
         if pl_price is not None:
             try:

@@ -1,23 +1,6 @@
-"""Documents API — T1.2 Document Lifecycle.
 
-Endpoints (UC-D01…D06):
-- POST   /api/v1/documents                       UC-D01 (multipart upload, creates v1 Draft)
-- POST   /api/v1/documents/{doc_id}/versions     UC-D02 (multipart upload, creates v(N+1) Draft)
-- POST   /api/v1/documents/{doc_id}/versions/{vid}/submit    UC-D03 (Draft → PendingApproval)
-- POST   /api/v1/documents/{doc_id}/versions/{vid}/approve   UC-D04 (PendingApproval → Approved | Rejected)
-- POST   /api/v1/documents/{doc_id}/versions/{vid}/expire    UC-D06 (Approved → Expired)
-- GET    /api/v1/documents                                   List documents
-- GET    /api/v1/documents/{doc_id}                          Document detail
-- GET    /api/v1/documents/{doc_id}/versions                 UC-D05 list versions
-- GET    /api/v1/documents/{doc_id}/versions/{vid}           Version detail (with content)
-- GET    /api/v1/documents/{doc_id}/versions/{v1}/diff/{v2} UC-D05 diff text
-- DELETE /api/v1/documents/{doc_id}                         BR-09: blocked if any Approved version exists
 
-Legacy compatibility:
-- The pre-T1.2 ``POST /upload`` endpoint is preserved as a thin wrapper
-  that forwards to ``POST /`` for backward compatibility with the old
-  Documents.tsx and any clients built against the v0.x API.
-"""
+
 from __future__ import annotations
 
 import os
@@ -51,7 +34,7 @@ router = APIRouter(prefix="/documents", tags=["documents"])
 
 
 # Allowed file extensions for upload. Enforced at the API layer so a
-# caller cannot bypass it by hitting /upload directly.
+                                                      
 ALLOWED_EXTENSIONS = frozenset({"txt", "md", "pdf", "docx"})
 
 
@@ -158,7 +141,7 @@ async def create_document(
     group_id: Optional[str] = Form(None),
     actor: dict = Depends(require_role(Role.PRODUCT_ADMIN, Role.SYSTEM_ADMIN)),
 ):
-    """UC-D01 — upload a new document. Creates Document + v1 Draft."""
+
     if not _is_allowed_extension(file.filename or ""):
         raise HTTPException(
             400,
@@ -205,7 +188,7 @@ async def create_new_version(
     file: UploadFile = File(...),
     actor: dict = Depends(require_role(Role.PRODUCT_ADMIN, Role.SYSTEM_ADMIN)),
 ):
-    """UC-D02 — upload a new version of an existing document."""
+
     if not _is_allowed_extension(file.filename or ""):
         raise HTTPException(
             400,
@@ -240,7 +223,7 @@ async def submit_version(
     version_id: str,
     actor: dict = Depends(require_role(Role.PRODUCT_ADMIN, Role.SYSTEM_ADMIN)),
 ):
-    """UC-D03 — submit Draft for approval."""
+
     return DocumentVersionResponse(
         **await document_lifecycle_service.submit_for_approval(
             document_id=doc_id, version_id=version_id, actor=actor
@@ -256,7 +239,7 @@ async def decide_version(
     payload: ApprovalDecision,
     actor: dict = Depends(require_role(Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
 ):
-    """UC-D04 — approve or reject a PendingApproval version."""
+
     return DocumentVersionResponse(
         **await document_lifecycle_service.approve_or_reject(
             document_id=doc_id,
@@ -276,7 +259,7 @@ async def expire_version(
     payload: ExpireRequest,
     actor: dict = Depends(require_role(Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
 ):
-    """UC-D06 — expire an Approved version."""
+
     return DocumentVersionResponse(
         **await document_lifecycle_service.expire(
             document_id=doc_id,
@@ -292,12 +275,8 @@ async def delete_document(
     doc_id: str,
     actor: dict = Depends(get_current_user),
 ):
-    """Delete a document. BLOCKED if any version is currently Approved.
 
-    BR-09: removing a document with a live Approved version would silently
-    invalidate the AI knowledge cache and leave the chat UI citing
-    removed content. Force the operator to expire versions first.
-    """
+
     doc = await document_repo.get_by_id(doc_id)
     if not doc:
         raise HTTPException(404, "Không tìm thấy tài liệu")
@@ -363,8 +342,8 @@ async def upload_document_legacy(
     group_id: Optional[str] = Form(None),
     actor: dict = Depends(require_role(Role.PRODUCT_ADMIN, Role.SYSTEM_ADMIN)),
 ):
-    """Deprecated alias of ``POST /documents/`` (kept for backward
-    compatibility with the pre-T1.2 frontend)."""
+
+
     return await create_document(
         file=file, title=title, group_id=group_id, actor=actor
     )

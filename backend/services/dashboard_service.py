@@ -1,14 +1,6 @@
-"""T5.2 — Quality Dashboard Service.
 
-Computes four metric groups from real data in MongoDB:
-  1. Usage        — total queries, active users, queries/day
-  2. Quality      — citation rate, feedback rate, NO_DATA rate, CORRECTED rate
-  3. Performance  — p50/p95 latency, context utilisation ratio
-  4. Data quality — expired docs, pending docs, top-N NO_DATA queries
 
-Excludes synthetic / test data by default (source != "test").
-Documents marked is_synthetic=True are also excluded.
-"""
+
 from __future__ import annotations
 
 import os
@@ -19,13 +11,8 @@ from motor.motor_asyncio import AsyncIOMotorClient
 
 
 def _client() -> AsyncIOMotorClient:
-    """Module-level Motor client for the dashboard service.
 
-    The FastAPI request lifecycle owns its own client; this is a separate
-    connection used by the service so it can also be called from background
-    scripts (``scripts/verify_t52_*.py``) without going through the app
-    request scope.
-    """
+
     from core.config import settings
 
     return AsyncIOMotorClient(settings.MONGODB_URI)
@@ -206,7 +193,7 @@ async def performance_metrics(
         latency_p50 = 0
         latency_p95 = 0
 
-    # TTFT — available only when streaming is implemented (T0.1e)
+                                                                 
     ttft_match = {**match, "ttft_ms": {"$exists": True, "$ne": None}}
     ttft_rows = await _aggregate("messages", [
         {"$match": ttft_match},
@@ -315,7 +302,7 @@ async def data_quality_metrics(
 
 
 # ---------------------------------------------------------------------------
-# Group 5 — AI Edit Rate (from generated_contents, T4.2)
+                                                        
 # ---------------------------------------------------------------------------
 
 async def ai_edit_metrics(

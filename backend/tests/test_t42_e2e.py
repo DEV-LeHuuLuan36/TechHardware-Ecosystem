@@ -1,14 +1,6 @@
-"""T4.2 — E2E live test.
 
-Calls each of the three content_type EXACTLY ONCE so the LLM budget is
-3 calls total, as per the task constraint (each Ollama call is ~110s).
 
-Prereqs: backend running at http://127.0.0.1:8000, MongoDB at
-localhost:27017, Ollama at 127.0.0.1:11434, seed already applied.
 
-Run:
-    RUN_E2E=1 python -m pytest backend/tests/test_t42_e2e.py -v -s
-"""
 from __future__ import annotations
 
 import os
@@ -95,5 +87,5 @@ class TestT42E2E:
 
         # Cleanup
         for cid in created_ids:
-            # We don't expose DELETE; leave them in DB. Tests are idempotent.
+                                                                             
             pass

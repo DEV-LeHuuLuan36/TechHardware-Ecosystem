@@ -1,10 +1,6 @@
-"""T3.1 — GIAI ĐOẠN 6: build immutable ContextBuild metadata.
 
-Produces the trace record that downstream code (T4.x message store,
-audit log, TN-03 heatmap) reads to answer "what data did the model
-see when it answered?". Persists one row to the ``context_builds``
-collection (append-only) so every AI message can be re-traced.
-"""
+
+
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
@@ -32,28 +28,28 @@ class ContextBuild:
     R_size: int
     P_size: int
     D_size: int
-    #: T5.7 — the two halves as actually sent to the gateway.
+                                                             
     #:
-    #: The LLM never receives ``C``. It receives ``system_prompt`` as
+                                                                     
     #: the system message and ``user_prompt`` as the user message, and
     #: Ollama counts their SUM (``prompt_eval_count``). Storing both
     #: makes the stored record match the wire, so the transparency
     #: tool shows what was really sent instead of a joined blob that
     #: never existed on the wire.
     #:
-    #: ``C`` is kept alongside them for the full-prompt view and for
-    #: back-compat with rows written before T5.7.
+                                                                    
+                                                 
     system_prompt: str = ""
     user_prompt: str = ""
     system_tokens: int = 0
     user_tokens: int = 0
-    #: T4.1 BR-10 fix — immutable snapshot of the DiscountPolicy
+                                                                
     #: rows that were rendered into the P-block. Stored alongside
     #: ``segments`` so the trace endpoint can answer "what tier did
     #: the model see?" without re-reading ``discount_policies``.
     policy_snapshots: List[Dict[str, Any]] = field(default_factory=list)
-    #: T5.9-fix — the structured PricingResult list that fed the
-    #: F-block text (``C``). The post-validator (BR-07 / BR-09)
+                                                                
+                                                               
     #: uses these for VND/% matching so a format change in the
     #: F-block text cannot silently disable the guard. Stored as
     #: plain dicts so they survive MongoDB round-trips.
@@ -114,37 +110,17 @@ def build_metadata(
     policy_snapshots: Optional[List[Dict[str, Any]]] = None,
     F_pricing_results: Optional[List[Dict[str, Any]]] = None,
 ) -> ContextBuild:
-    """Construct a ContextBuild in memory (no DB write).
 
-    Used by the orchestrator which then calls :func:`persist` once.
 
-    The ``tokens_used`` field is the conservative runtime estimate for
-    the absolute constraint #1 (``token(system) + token(user) <=
-    B_eff``). Since T5.7 it is measured the way the constraint is
-    stated: both chat halves are tokenised with the real BPE (no
-    Ollama call) and summed, because that sum is exactly what Ollama
-    reports as ``prompt_eval_count``. See :func:`split_and_count`.
-
-    Per calibration results/tokenizer_accuracy.md (2026-09-19), the
-    BPE local counter is consistently ~3% ABOVE the runtime Ollama
-    count. This direction is the safe one: ``tokens_used`` is the
-    upper bound, so BR-11 (``tokens(C) <= B_eff``) is never violated
-    because the budget was set against a conservative number.
-
-    If this number exceeds ``B_eff``, the budgeter has under-counted
-    layout overhead (heading lines, system prompt, tail constraint
-    block, question). The orchestrator subtracts that overhead from
-    ``B_eff`` before segment selection; see :mod:`budgeter`.
-    """
     # ``tokens_used`` is the sum of tokens on the wire,
     # not a tokenisation of the joiner string ``C``.
     #
     # Old behaviour: ``tokens_used = count(C)``. That was an
-    # approximation of ``prompt_eval_count`` — close, but it counted
+                                                                    
     # the joiner text between the system half and the user half,
     # which the gateway never sends. The difference was within
-    # ±1 token on every measured case, but it was structurally
-    # wrong: the BR-11 invariant is over the wire, so the
+                                                              
+                                                         
     # measurement must be over the wire too.
     #
     # ``split_and_count`` runs the same BPE on the system half and

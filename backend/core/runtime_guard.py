@@ -1,38 +1,6 @@
-"""T5.4 — Runtime guards installed as ASGI middleware.
 
-Two responsibilities:
 
-1. **Loopback bind invariant.** When ``ENV=prod`` the backend must
-   accept connections ONLY on the loopback interface (``127.0.0.1``
-   or ``::1``). Anything else means the operator launched uvicorn
-   with ``--host 0.0.0.0`` (or equivalent) and the tunnel is no
-   longer the sole ingress — every other host on the LAN can now
-   reach the API without the ``CF-Connecting-IP`` header and the
-   tunnel allowlist is bypassed. We refuse such requests with a
-   single 503 response and log the offending peer.
 
-   ``settings.BACKEND_HOST`` is NOT trusted for this check: the env
-   var can be set without the operator actually restarting uvicorn
-   on the new interface, or someone could bind to a non-loopback
-   address while the env var still says ``127.0.0.1``. The single
-   source of truth is the ``server`` field of the ASGI scope
-   (``request.scope["server"][0]``) which uvicorn populates from
-   the socket it actually bound.
-
-2. **Tunnel route allowlist.** When the request arrived through the
-   Cloudflare Tunnel (``CF-Connecting-IP`` present), only a small
-   whitelist of routes is exposed:
-
-   - ``POST /api/v1/auth/login``
-   - ``GET  /api/v1/auth/me``
-   - ``POST /api/v1/auth/change-password``
-   - any path matching ``/api/v1/assistant/*``
-   - ``GET  /api/v1/health``, ``GET /healthz``, ``GET /api/v1/health/*``
-
-   Anything else gets a 403 with the unified error envelope. Local
-   callers (no header) are unaffected — pytest, ``curl 127.0.0.1``
-   and ``run-dev.ps1`` continue to work normally.
-"""
 from __future__ import annotations
 
 import logging
@@ -102,13 +70,7 @@ def _error_envelope(code: str, message: str, detail, status: int) -> JSONRespons
 
 
 class RuntimeGuardMiddleware:
-    """Pure ASGI middleware. Runs before any FastAPI routing logic.
 
-    The middleware is intentionally a raw ASGI app (not the
-    ``BaseHTTPMiddleware`` helper) so that it can short-circuit
-    requests without spinning up a full response cycle — important
-    because we want to reject unsafe binds on the very first packet.
-    """
 
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
@@ -191,12 +153,8 @@ class RuntimeGuardMiddleware:
 
 
 def install_runtime_guards(app) -> None:
-    """Attach :class:`RuntimeGuardMiddleware` to a FastAPI ``app``.
 
-    Imported and called from ``app.main`` so the wiring lives next to
-    the other middleware registrations. Calling this function twice
-    is a no-op so test fixtures can call it freely.
-    """
+
     app.add_middleware(RuntimeGuardMiddleware)
 
 

@@ -121,11 +121,7 @@ export const Dashboard: React.FC = () => {
         </div>
       </div>
 
-      {/* Recent Orders Table — the legacy "System Status Banner"
-          (MongoDB / FastAPI / AI Assistant / Configure AI Engine) was
-          removed per A2: those rows leaked internal connection strings
-          and pointed at /ai-settings from a global banner. Metrics
-          above and the orders table below now stand on their own. */}
+      {                                                                                                                                                                                                                                                                                                                                                   }
 
       <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden shadow-xl">
         <div className="p-5 border-b border-slate-800 flex items-center justify-between">

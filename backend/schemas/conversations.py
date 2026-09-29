@@ -1,23 +1,6 @@
-"""T5.1 — Schemas for conversation history and trace endpoints.
 
-Defines the HTTP contract for:
 
-  GET  /api/v1/conversations                 UC-L01  (list, RBAC-filtered)
-  GET  /api/v1/conversations/{message_id}  UC-L01  (detail of one "conversation")
-  GET  /api/v1/messages/{id}/trace          UC-L02  (BR-10 trace)
 
-Design decisions (PHAN_TICH_THIET_KE_v2.md §6.2):
-  - No "conversation" entity is created — every assistant message is
-    independent. The list endpoint returns individual message rows
-    sorted by ``created_at`` descending, grouped by the FE as sessions.
-  - Trace endpoint is at ``/messages/{id}/trace`` (not
-    ``/conversations/{id}/trace``) because tracing is per-message:
-    one conversation has N user+assistant message pairs, each with its
-    own context_build.
-  - Only SALES_MANAGER and SYSTEM_ADMIN can call the trace endpoint;
-    Sales Staff can view their own history but not the provenance
-    trail of other users' answers.
-"""
 from __future__ import annotations
 
 from datetime import datetime
@@ -66,7 +49,7 @@ class TraceCitation(BaseModel):
 
 
 # ---------------------------------------------------------------------------
-# GET  /api/v1/conversations  (UC-L01)
+                                      
 # ---------------------------------------------------------------------------
 
 class MessageListItem(BaseModel):
@@ -103,17 +86,12 @@ class MessageListResponse(BaseModel):
 
 
 # ---------------------------------------------------------------------------
-# GET  /api/v1/messages/{id}/trace  (UC-L02)
+                                            
 # ---------------------------------------------------------------------------
 
 class TraceResponse(BaseModel):
-    """Full provenance trail for one assistant message.
 
-    Returns the ``context_build`` data alongside the message metadata
-    so the FE can display what data the model saw when it answered.
 
-    RBAC: SALES_MANAGER or SYSTEM_ADMIN only (UC-L02).
-    """
     model_config = ConfigDict(populate_by_name=True)
 
     # --- message identity ---
@@ -125,7 +103,7 @@ class TraceResponse(BaseModel):
     content: Optional[str] = None
     outcome: Optional[str] = None
 
-    # --- context build identity (BR-10 contract) ---
+                                                     
     context_build_id: Optional[str] = None
     snapshot_version: int = 0
     snapshot_built_at: Optional[str] = None   # ISO datetime string
@@ -133,7 +111,7 @@ class TraceResponse(BaseModel):
     # --- included doc versions ---
     included_doc_versions: List[dict[str, Any]] = Field(default_factory=list)
 
-    # --- included policy versions (BR-10) ---
+                                              
     included_policy_versions: List[TracePolicySnapshot] = Field(default_factory=list)
 
     # --- product data hash ---

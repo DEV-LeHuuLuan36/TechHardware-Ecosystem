@@ -1,11 +1,6 @@
-"""T4.2 — Standalone E2E runner. Skips the project's conftest seed/print
-to keep PowerShell stdout clean (cp1252).
 
-Calls each of the three content_type EXACTLY ONCE.  Total LLM calls = 3.
 
-Run:
-    RUN_E2E=1 python backend/tests/run_t42_e2e.py
-"""
+
 import os
 import sys
 import requests
