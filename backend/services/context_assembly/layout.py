@@ -81,6 +81,16 @@ class SegmentMeta:
 #: rules MUST stay the LAST thing before ``=== CÂU HỎI ===`` so they sit
 #: exactly where they were before the tone change.
 #:
+#: T5.10 — banned-openers list extended with the two natural-language
+#: phrasings the Sales copilot has been reaching for in 512GB tests
+#: ("Để tính giá...", "ta cần xem xét..."). They are not wrong, they are
+#: just SO dry that the whole answer feels like an audit log instead of
+#: a friendly consultation, and they showed up because the brief asked
+#: for "warm, conversational" without naming the catch-phrases to avoid.
+#: Naming the phrasing verbatim at this level (a wanted-example plus a
+#: banned list) is the same pattern that already pinned the T5.6
+#: regressions out of the prompt.
+#:
 #: LENGTH BUDGET (the brief's hard rule: the total must not grow). Both
 #: blocks were rewritten to de-duplicate — the numeric-pinning rule moved
 #: out of the guard, and every clause is now a fragment instead of a full
@@ -99,12 +109,13 @@ class SegmentMeta:
 #: — correct tone, still padded, and padding is NFR-10 latency.
 _ANTI_HALLUCINATION_TAIL = (
     "[GIỌNG]\n"
-    "- Mở đầu đúng 1 câu vui vẻ như 'để tính giúp ngay ạ' (≤1 emoji); KHÔNG mở kiểu 'Câu hỏi của bạn...', 'Cảm ơn...', 'Hy vọng...'.\n"
-    "- Không lặp câu hỏi, lặp kết luận, lặp cụm từ, khen quá mức.\n"
+    "- Mở đầu 1 câu vui ngắn, ví dụ 'để tính giúp ngay ạ' (≤1 emoji); "
+    "KHÔNG mở 'Câu hỏi của bạn…', 'Cảm ơn…', 'Hy vọng…', 'Để tính giá…', 'ta cần xem xét…', 'Để em kiểm tra…'.\n"
+    "- Không lặp câu hỏi/kết luận/cụm từ; không khen quá mức.\n"
     "[RÀNG BUỘC BẮT BUỘC]\n"
     "- CHỈ dùng số/tên SP trong C; KHÔNG tự bịa giá, chiết khấu, thông số.\n"
     "- Giá/chiết khấu/bảo hành/tương thích giữ nguyên, khớp khối F.\n"
-    "- Nếu thông tin không có, trả lời: 'Hiện chưa có dữ liệu trong cơ sở tri thức.'\n"
+    "- Thiếu dữ liệu: 'Hiện chưa có dữ liệu trong cơ sở tri thức.'\n"
 )
 
 #: Section headers that delimit the instruction half of a composed

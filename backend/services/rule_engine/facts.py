@@ -381,6 +381,47 @@ def _pricing_result_to_facts(result: PricingResult) -> List[Fact]:
           because that would imply one representative price when the
           product genuinely has multiple.
 
+    T5.10 — the discount line now reads as a clean Vietnamese
+    description (``Chiết khấu 9% (áp dụng cho đơn từ 20 đến 49
+    chiếc)``) instead of leaking the internal policy title, version
+    number and tier bracket. The validator no longer reads the
+    F-block text for VND/% matching (T5.9 — it consumes the
+    structured PricingResult list), so this prose rewrite cannot
+    re-introduce the 2026-09-28 silent-breakage mode.
+    """
+
+
+def _format_discount_line(result: PricingResult) -> str:
+    """Render the discount line for the F-block.
+
+    T5.10 — clean Vietnamese, no internal codes::
+
+        Chiết khấu 9% (áp dụng cho đơn từ 20 đến 49 chiếc)
+
+    No policy title, no ``v1``, no ``[20–49]`` bracket. The
+    validator reads numbers from the structured PricingResult list
+    (T5.9), not from this prose, so the rewrite cannot break BR-07.
+    """
+    pct = result.discount_percent
+    mn = result.tier_min_qty
+    mx = result.tier_max_qty
+    if mx is None:
+        range_clause = f"từ {mn} chiếc trở lên"
+    else:
+        range_clause = f"từ {mn} đến {mx} chiếc"
+    return f"Chiết khấu {pct:g}% (áp dụng cho đơn {range_clause})"
+
+
+def _pricing_result_to_facts(result: PricingResult) -> List[Fact]:
+    """Convert a PricingResult to Fact lines.
+
+    T5.8-fix — three cases:
+
+      (a) ``all_variants`` is set → enumerate every variant with its
+          price and stock; no single-unit "Giá niêm yết" line is emitted
+          because that would imply one representative price when the
+          product genuinely has multiple.
+
       (b) ``selected_variant`` is set → emit exactly that variant's price
           in the unit line, scoped to its SKU/color/storage so the
           LLM knows exactly which line applies to the user's question.
@@ -388,6 +429,14 @@ def _pricing_result_to_facts(result: PricingResult) -> List[Fact]:
       (c) Neither → the question did not narrow to a variant; emit the
           single unit price (the first positive price in the product).
           This is the old behaviour, preserved for generic questions.
+
+    T5.10 — the discount line now reads as a clean Vietnamese
+    description (``Chiết khấu 9% (áp dụng cho đơn từ 20 đến 49
+    chiếc)``) instead of leaking the internal policy title, version
+    number and tier bracket. The validator no longer reads the
+    F-block text for VND/% matching (T5.9 — it consumes the
+    structured PricingResult list), so this prose rewrite cannot
+    re-introduce the 2026-09-28 silent-breakage mode.
     """
     facts_out: List[Fact] = []
 
@@ -463,20 +512,13 @@ def _pricing_result_to_facts(result: PricingResult) -> List[Fact]:
             return facts_out
 
         # Discount line for the qty, shared by all variants of this product.
+        # T5.10 — natural Vietnamese phrasing, no internal codes (no
+        # policy title, no ``vN``, no bracket). The validator reads
+        # numbers from the structured PricingResult list, not this prose.
         if result.has_discount:
-            bounds = f"[{result.tier_min_qty}"
-            if result.tier_max_qty is not None:
-                bounds += f"–{result.tier_max_qty}"
-            bounds += "]"
-            policy_label = (
-                result.discount_policy_title or result.discount_policy_id or "?"
-            )
             facts_out.append(
                 Fact.make(
-                    f"Bậc chiết khấu áp dụng (SL={result.qty}): "
-                    f"{result.discount_percent:g}% — "
-                    f"chính sách \"{policy_label}\" "
-                    f"v{result.discount_policy_version_no}, bậc {bounds}.",
+                    _format_discount_line(result),
                     source_kind="discount_policy",
                     source_id=result.discount_policy_id,
                     source_version_no=result.discount_policy_version_no,
@@ -534,17 +576,13 @@ def _pricing_result_to_facts(result: PricingResult) -> List[Fact]:
     if not result.can_emit_price_line:
         return facts_out  # BR-05: Discontinued → no price line
 
+    # T5.10 — same natural Vietnamese phrasing as in the multi-variant
+    # branch. ``_format_discount_line`` is the single source of truth
+    # so the two branches cannot drift apart.
     if result.has_discount:
-        bounds = f"[{result.tier_min_qty}"
-        if result.tier_max_qty is not None:
-            bounds += f"–{result.tier_max_qty}"
-        bounds += "]"
-        policy_label = result.discount_policy_title or result.discount_policy_id or "?"
         facts_out.append(
             Fact.make(
-                f"Bậc chiết khấu áp dụng (SL={result.qty}): {result.discount_percent:g}% — "
-                f"chính sách \"{policy_label}\" v{result.discount_policy_version_no}, "
-                f"bậc {bounds}.",
+                _format_discount_line(result),
                 source_kind="discount_policy",
                 source_id=result.discount_policy_id,
                 source_version_no=result.discount_policy_version_no,

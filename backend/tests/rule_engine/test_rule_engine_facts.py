@@ -312,7 +312,15 @@ class TestPricingFacet:
             snapshot_version=1,
             pricing_lookup=_stub_pricing_lookup(pricing_result),
         )
-        assert "Bậc chiết khấu" in text
-        assert "9%" in text
-        assert "Sỉ theo bậc" in text
-        assert "[20–49]" in text
+        # T5.10 — the F-block now renders the discount as a clean
+        # Vietnamese phrase instead of leaking the policy title /
+        # version / bracket. The validator already reads the
+        # structured PricingResult, so this prose-only rewrite is
+        # safe (see commit-message note).
+        assert "Chiết khấu 9%" in text
+        assert "từ 20 đến 49 chiếc" in text
+        # The previous leakage markers MUST NOT appear.
+        assert "Bậc chiết khấu áp dụng" not in text
+        assert "[20–49]" not in text
+        assert "Sỉ theo bậc" not in text
+        assert "v2," not in text and "v2." not in text

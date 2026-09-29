@@ -327,11 +327,48 @@ def _render_specs_blob(specs: list) -> str:
 
 
 def _render_policy_record(policy: Dict[str, Any], idx: int) -> PolicyVersion:
-    body_lines = [f"- Chính sách: {policy.get('title','?')} (v{policy.get('version_no','?')})"]
+    """Render the policy block (P) of the composed prompt.
+
+    T5.10 — the rendered body now reads as a clean, Sales-facing
+    Vietnamese description instead of leaking internal codes:
+
+      before:
+        - Chính sách: Chiết khấu sỉ theo số lượng (T2.1b) (v1)
+          • tier [1..9] → -0.0%
+          • tier [10..19] → -5.0%
+          ...
+      after:
+        - Áp dụng bậc chiết khấu theo số lượng:
+          • 1–9 chiếc: 0%
+          • 10–19 chiếc: 5%
+          • 20–49 chiếc: 9%
+          • từ 50 chiếc trở lên: 13%
+
+    The display title is read from the policy row's ``display_title``
+    if present (set by the operator-facing policy edit screen) and
+    falls back to ``title``. The Rule Engine still keys the policy
+    by its ``_id`` and ``version_no``; the P-block never prints those
+    codes because they have no Sales-facing meaning.
+    """
+    display_title = (
+        policy.get("display_title")
+        or policy.get("title")
+        or "Chính sách chiết khấu"
+    )
+    body_lines = [f"- {display_title}:"]
     for t in policy.get("tiers", []) or []:
+        mn = t.get("min_qty")
+        mx = t.get("max_qty")
+        pct = t.get("percent")
+        if mn is None or pct is None:
+            continue
+        # Vietnamese range label — ``None`` max becomes "từ N chiếc trở lên".
+        if mx is None:
+            range_label = f"từ {mn} chiếc trở lên"
+        else:
+            range_label = f"{mn}–{mx} chiếc"
         body_lines.append(
-            f"  • tier [{t.get('min_qty','?')}..{t.get('max_qty') if t.get('max_qty') is not None else '∞'}] "
-            f"→ -{t.get('percent','?')}%"
+            f"  • {range_label}: {pct:g}%"
         )
     body = "\n".join(body_lines)
     # T4.1 BR-10 fix — keep the live tiers + approved_at on the

@@ -716,7 +716,12 @@ ACCESSORIES = [
 DISCOUNT_POLICY = {
     "_id": "POL-SI-BAC",  # stable id for idempotency
     "name": "Sỉ theo bậc",
-    "title": "Chiết khấu sỉ theo số lượng (T2.1b)",
+    # T5.10 — drop the internal "(T2.1b)" tag from the rendered title.
+    # The previous form leaked a code name into the Sales-visible
+    # answer text whenever the LLM copied the F-block verbatim. The
+    # Rule Engine still owns the policy under POL-SI-BAC v1 in
+    # ``discount_policies``; this is only the display title.
+    "title": "Chiết khấu sỉ theo số lượng",
     "version_no": 1,
     "product_ids": [],
     "category_ids": [],
