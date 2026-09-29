@@ -132,7 +132,7 @@ export const Login: React.FC = () => {
         </form>
 
         <div className="text-center pt-2 border-t border-slate-800 text-slate-500 text-[11px]">
-          {t('login.brandFooter')}
+          {t('login.brandSubtitle')}
         </div>
       </div>
     </div>

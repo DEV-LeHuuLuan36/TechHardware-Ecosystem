@@ -6,6 +6,7 @@ import { AIAssistantModal } from './components/AIAssistantModal';
 import { AuthProvider } from './context/AuthContext';
 import { I18nProvider } from './context/I18nContext';
 import { ProtectedRoute } from './components/ProtectedRoute';
+import { ErrorBoundary } from './components/ErrorBoundary';
 
 // Pages
 import { Assistant } from './pages/Assistant';
@@ -19,12 +20,17 @@ import { TraceView } from './pages/TraceView';
 
 /**
  * Shell — wraps protected pages with Header/Footer + the (currently closed)
- * AI assistant modal slot.
+ * AI assistant modal slot. The page slot is wrapped in an ErrorBoundary so
+ * a render-time exception in any single page no longer blanks out the
+ * whole screen: header/footer stay visible and the page area shows a
+ * localized error + reload button.
  */
 const Shell: React.FC<{ children: React.ReactNode }> = ({ children }) => (
   <>
     <Header />
-    <main className="flex-1">{children}</main>
+    <main className="flex-1">
+      <ErrorBoundary>{children}</ErrorBoundary>
+    </main>
     <Footer />
     <AIAssistantModal isOpen={false} onClose={() => undefined} />
   </>

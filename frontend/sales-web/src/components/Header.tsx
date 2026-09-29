@@ -9,38 +9,19 @@ import {
   Bot,
   FileText,
   Package,
-  LogOut,
-  User,
   Sparkles,
   Megaphone,
   History as HistoryIcon,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useTranslation } from '../context/I18nContext';
-import { LanguageSwitcher } from './LanguageSwitcher';
+import { UserMenu } from './UserMenu';
 
 interface HeaderProps {}
 
-const ROLE_BADGE_CLS: Record<string, string> = {
-  SALES: 'bg-blue-500/20 text-blue-300 border-blue-500/40',
-  PRODUCT_ADMIN: 'bg-purple-500/20 text-purple-300 border-purple-500/40',
-  SALES_MANAGER: 'bg-amber-500/20 text-amber-300 border-amber-500/40',
-  SYSTEM_ADMIN: 'bg-rose-500/20 text-rose-300 border-rose-500/40',
-};
-
-const RoleBadge: React.FC<{ role: string }> = ({ role }) => {
-  const { t } = useTranslation();
-  const cls = ROLE_BADGE_CLS[role] ?? 'bg-slate-500/20 text-slate-300 border-slate-500/40';
-  return (
-    <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border uppercase ${cls}`}>
-      {t(`role.${role}`, role)}
-    </span>
-  );
-};
-
 export const Header: React.FC<HeaderProps> = () => {
   const { t } = useTranslation();
-  const { user, logout, isAuthenticated } = useAuth();
+  const { isAuthenticated, logout } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
   const [searchTerm, setSearchTerm] = useState('');
@@ -56,22 +37,22 @@ export const Header: React.FC<HeaderProps> = () => {
 
   const isActive = (path: string) => location.pathname === path;
 
+  // Single source of truth for the navigation items.
+  // Hover/focus uses the same surface tone as the page (slate-700/40)
+  // and the active item gets a consistent cyan accent.
+  const navItemBase =
+    'flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-sm font-medium whitespace-nowrap transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500/60';
+  const navItemIdle = 'text-slate-300 hover:text-cyan-300 hover:bg-slate-800/70';
+  const navItemActive = 'text-cyan-300 bg-slate-800/70';
+
   return (
     <header className="sticky top-0 z-40 bg-slate-900/95 backdrop-blur-md border-b border-slate-800 text-slate-100">
-      {/* Top micro banner */}
+      {/* Top micro banner — strips the Admin Portal link per H3.3. */}
       <div className="bg-slate-950 px-4 py-1.5 text-xs text-slate-400 border-b border-slate-800/80">
-        <div className="max-w-7xl mx-auto flex items-center justify-between">
+        <div className="max-w-7xl mx-auto flex items-center justify-start">
           <span className="flex items-center gap-1 text-emerald-400">
             <CheckCircle2 className="w-3.5 h-3.5" /> {t('header.bannerTop')}
           </span>
-          <a
-            href="http://127.0.0.1:5174"
-            target="_blank"
-            rel="noreferrer"
-            className="text-cyan-400 hover:text-cyan-300 font-medium transition-colors"
-          >
-            {t('header.openAdmin')}
-          </a>
         </div>
       </div>
 
@@ -105,66 +86,48 @@ export const Header: React.FC<HeaderProps> = () => {
             </div>
           </form>
 
-          <nav className="hidden lg:flex items-center gap-6 text-sm font-medium text-slate-300">
+          <nav className="hidden lg:flex items-center gap-1 text-sm">
             <Link
               to="/lookup"
-              className={`flex items-center gap-1.5 hover:text-cyan-400 transition-colors ${isActive('/lookup') ? 'text-cyan-400 font-semibold' : ''}`}
+              className={`${navItemBase} ${isActive('/lookup') ? navItemActive : navItemIdle}`}
             >
               <Package className="w-4 h-4" /> {t('header.navLookup')}
             </Link>
             <Link
               to="/quote"
-              className={`flex items-center gap-1.5 hover:text-cyan-400 transition-colors ${isActive('/quote') ? 'text-cyan-400 font-semibold' : ''}`}
+              className={`${navItemBase} ${isActive('/quote') ? navItemActive : navItemIdle}`}
             >
               <FileText className="w-4 h-4" /> {t('header.navQuote')}
             </Link>
             <Link
               to="/content"
-              className={`flex items-center gap-1.5 hover:text-cyan-400 transition-colors ${isActive('/content') ? 'text-cyan-400 font-semibold' : ''}`}
+              className={`${navItemBase} ${isActive('/content') ? navItemActive : navItemIdle}`}
             >
               <Sparkles className="w-4 h-4" /> {t('header.navContent')}
             </Link>
             <Link
               to="/marketing"
-              className={`flex items-center gap-1.5 hover:text-violet-400 transition-colors ${isActive('/marketing') ? 'text-violet-400 font-semibold' : ''}`}
+              className={`${navItemBase} ${isActive('/marketing') ? 'text-violet-300 bg-slate-800/70' : 'text-slate-300 hover:text-violet-300 hover:bg-slate-800/70'}`}
             >
               <Megaphone className="w-4 h-4" /> {t('header.navMarketing')}
             </Link>
             <Link
               to="/history"
-              className={`flex items-center gap-1.5 hover:text-emerald-400 transition-colors ${isActive('/history') ? 'text-emerald-400 font-semibold' : ''}`}
+              className={`${navItemBase} ${isActive('/history') ? 'text-emerald-300 bg-slate-800/70' : 'text-slate-300 hover:text-emerald-300 hover:bg-slate-800/70'}`}
             >
               <HistoryIcon className="w-4 h-4" /> {t('header.navHistory')}
             </Link>
             <Link
               to="/assistant"
-              className={`flex items-center gap-2 px-3 py-1.5 rounded-lg bg-gradient-to-r from-blue-600 to-cyan-600 hover:from-blue-500 hover:to-cyan-500 text-white font-semibold ${isActive('/assistant') ? 'ring-2 ring-cyan-400' : ''}`}
+              className={`${navItemBase} bg-gradient-to-r from-blue-600 to-cyan-600 text-white shadow-md shadow-blue-500/20 hover:from-blue-500 hover:to-cyan-500 ${
+                isActive('/assistant') ? 'ring-2 ring-cyan-400' : ''
+              }`}
             >
               <Bot className="w-4 h-4" /> {t('header.navAssistant')}
             </Link>
           </nav>
 
-          <div className="flex items-center gap-3">
-            <LanguageSwitcher />
-            {isAuthenticated && user && (
-              <div className="hidden lg:flex items-center gap-3 px-3 py-1.5 rounded-lg bg-slate-800/80 border border-slate-700">
-                <div className="flex items-center gap-2">
-                  <User className="w-4 h-4 text-slate-400" />
-                  <span className="text-xs text-slate-200 font-medium max-w-[120px] truncate">
-                    {user.full_name || user.username}
-                  </span>
-                  <RoleBadge role={user.role} />
-                </div>
-                <button
-                  onClick={() => { logout(); navigate('/login'); }}
-                  title={t('header.logoutTitle')}
-                  className="p-1.5 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer"
-                >
-                  <LogOut className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            )}
-
+          <div className="flex items-center gap-2">
             <button
               onClick={() => navigate('/assistant')}
               type="button"
@@ -173,12 +136,23 @@ export const Header: React.FC<HeaderProps> = () => {
               <Bot className="w-3.5 h-3.5" />
               <span>{t('header.aiShort')}</span>
             </button>
+            {/* Mobile-only collapse toggle for nav links. The hamburger
+                that opens the user menu (☰) is always visible. */}
             <button
               onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
-              className="lg:hidden p-2 rounded-lg bg-slate-800 text-slate-300 hover:text-white"
+              type="button"
+              aria-label={t('header.userMenuLabel')}
+              className="lg:hidden p-2 rounded-lg bg-slate-800 text-slate-300 hover:text-white hover:bg-slate-700 transition-colors cursor-pointer"
             >
               {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
             </button>
+            {/* User menu: always visible on desktop (≥ lg) for the role
+                badge / language / sign-out. Hidden on mobile because the
+                same surface is reachable from the inline mobile drawer
+                below (the drawer keeps an explicit logout button). */}
+            <div className="hidden lg:block">
+              <UserMenu />
+            </div>
           </div>
         </div>
 
@@ -199,38 +173,34 @@ export const Header: React.FC<HeaderProps> = () => {
       </div>
 
       {mobileMenuOpen && (
-        <div className="lg:hidden bg-slate-900 border-b border-slate-800 px-4 py-3 space-y-2">
-          <Link to="/lookup" onClick={() => setMobileMenuOpen(false)} className="block py-2 text-slate-200 hover:text-cyan-400 font-medium text-sm">
-            {t('header.navLookup')} {t('footer.catAccessory').toLowerCase()}
+        <div className="lg:hidden bg-slate-900 border-b border-slate-800 px-4 py-3 space-y-1">
+          <Link to="/lookup" onClick={() => setMobileMenuOpen(false)} className="block py-2 text-slate-200 hover:text-cyan-300 font-medium text-sm whitespace-nowrap">
+            {t('header.navLookup')}
           </Link>
-          <Link to="/quote" onClick={() => setMobileMenuOpen(false)} className="block py-2 text-slate-200 hover:text-cyan-400 font-medium text-sm">
-            {t('header.navQuote')} {t('marketingStudio.contentType.quote_email').toLowerCase()}
+          <Link to="/quote" onClick={() => setMobileMenuOpen(false)} className="block py-2 text-slate-200 hover:text-cyan-300 font-medium text-sm whitespace-nowrap">
+            {t('header.navQuote')}
           </Link>
-          <Link to="/content" onClick={() => setMobileMenuOpen(false)} className="block py-2 text-slate-200 hover:text-cyan-400 font-medium text-sm">
+          <Link to="/content" onClick={() => setMobileMenuOpen(false)} className="block py-2 text-slate-200 hover:text-cyan-300 font-medium text-sm whitespace-nowrap">
             {t('header.navContent')}
           </Link>
-          <Link to="/marketing" onClick={() => setMobileMenuOpen(false)} className="block py-2 text-slate-200 hover:text-violet-400 font-medium text-sm">
+          <Link to="/marketing" onClick={() => setMobileMenuOpen(false)} className="block py-2 text-slate-200 hover:text-violet-300 font-medium text-sm whitespace-nowrap">
             {t('header.navMarketing')}
           </Link>
-          <Link to="/assistant" onClick={() => setMobileMenuOpen(false)} className="block py-2 text-cyan-400 font-semibold text-sm">
+          <Link to="/history" onClick={() => setMobileMenuOpen(false)} className="block py-2 text-slate-200 hover:text-emerald-300 font-medium text-sm whitespace-nowrap">
+            {t('header.navHistory')}
+          </Link>
+          <Link to="/assistant" onClick={() => setMobileMenuOpen(false)} className="block py-2 text-cyan-300 font-semibold text-sm whitespace-nowrap">
             {t('header.navAssistant')}
           </Link>
-          <div className="pt-2 border-t border-slate-800 flex items-center justify-between">
-            <LanguageSwitcher />
-            <div className="flex items-center gap-2">
-              {isAuthenticated && (
-                <button
-                  onClick={() => { logout(); navigate('/login'); setMobileMenuOpen(false); }}
-                  className="flex items-center gap-2 py-2 text-rose-400 text-sm font-medium"
-                >
-                  <LogOut className="w-4 h-4" /> {t('header.logout')}
-                </button>
-              )}
-            </div>
-          </div>
-          <a href="http://127.0.0.1:5174" target="_blank" rel="noreferrer" className="block py-2 text-cyan-400 text-sm font-semibold">
-            {t('header.openAdminDashboard')}
-          </a>
+          {isAuthenticated && (
+            <button
+              type="button"
+              onClick={() => { logout(); navigate('/login'); setMobileMenuOpen(false); }}
+              className="block py-2 text-rose-400 text-sm font-medium whitespace-nowrap"
+            >
+              {t('header.logout')}
+            </button>
+          )}
         </div>
       )}
     </header>

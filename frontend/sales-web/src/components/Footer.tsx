@@ -68,9 +68,6 @@ export const Footer: React.FC = () => {
           <p className="text-xs text-slate-400 leading-relaxed mb-4">
             {t('footer.tagline')}
           </p>
-          <div className="text-xs text-slate-500">
-            {t('footer.stack')}
-          </div>
         </div>
 
         <div>

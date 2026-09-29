@@ -34,7 +34,6 @@
   },
   "header": {
     "bannerTop": "100% Genuine · Warranty 1–24 months",
-    "openAdmin": "Admin Portal →",
     "searchPlaceholder": "Search iPhone, Galaxy, MacBook...",
     "searchMobilePlaceholder": "Search products...",
     "navLookup": "Lookup",
@@ -46,7 +45,9 @@
     "logout": "Sign out",
     "logoutTitle": "Sign out",
     "aiShort": "AI",
-    "openAdminDashboard": "Open Admin Dashboard →"
+    "userMenuLabel": "Open account menu",
+    "userMenuHeading": "Account",
+    "accountLanguage": "Language"
   },
   "footer": {
     "authenticTitle": "100% Genuine",
@@ -58,7 +59,6 @@
     "aiTitle": "Grounded AI assistant",
     "aiDesc": "Accessory advice & wholesale quotes 24/7",
     "tagline": "Full-stack consumer tech — phones, laptops, watches, earphones, accessories. Advice backed by the Rule Engine.",
-    "stack": "FastAPI · MongoDB · React · Tailwind · Ollama",
     "catHeading": "Categories",
     "catPhone": "Phones",
     "catTablet": "Tablets",
@@ -78,7 +78,6 @@
     "subtitle": "Sign in to use the AI assistant and sales tooling",
     "brandTitle": "Sales Portal",
     "brandSubtitle": "Sign in to use the AI assistant and sales tooling",
-    "brandFooter": "TechStore Sales Portal • FastAPI & MongoDB & Ollama",
     "username": "Username",
     "password": "Password",
     "usernamePlaceholder": "Enter username",
@@ -230,12 +229,12 @@
   "products": {
     "lookupBadge": "Product & variant lookup",
     "lookupTitle": "Product lookup",
-    "lookupDescription": "Sales looks up models, variants (storage, color, market), per-variant price, stock and warranty. This page will be filled in once T4.1 ships."
+    "lookupDescription": "Sales looks up models, variants (storage, color, market), per-variant price, stock and warranty. This feature is under development."
   },
   "orders": {
     "quoteBadge": "Quote builder",
     "quoteTitle": "Bulk-order quotes",
-    "quoteDescription": "Sales picks the product, variant and quantity; the system calls the Rule Engine to apply the discount tier (1–9 / 10–19 / 20–49 / 50+) and produces a grounded quote. The stub will be filled in once T3.1 (Context Assembly) ships."
+    "quoteDescription": "Sales picks the product, variant and quantity; the system calls the Rule Engine to apply the discount tier (1–9 / 10–19 / 20–49 / 50+) and produces a grounded quote. This feature is under development."
   },
   "contentStudio": {
     "badge": "Consultation content studio",
@@ -408,6 +407,11 @@
     "forbiddenTitle": "403 — Access denied",
     "forbiddenRoleLabel": "Current role:",
     "forbiddenBack": "Back to Dashboard"
+  },
+  "routeError": {
+    "title": "This page failed to render",
+    "body": "Something went wrong while loading this page. You can try reloading; if it keeps happening, please contact an admin.",
+    "reload": "Reload page"
   },
   "routing": {
     "login": "Sales Portal"

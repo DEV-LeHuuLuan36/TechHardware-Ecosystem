@@ -34,7 +34,6 @@
   },
   "header": {
     "bannerTop": "100% Chính hãng · Bảo hành từ 1–24 tháng",
-    "openAdmin": "Admin Portal →",
     "searchPlaceholder": "Tìm iPhone, Galaxy, MacBook...",
     "searchMobilePlaceholder": "Tìm sản phẩm...",
     "navLookup": "Tra cứu",
@@ -46,7 +45,9 @@
     "logout": "Đăng xuất",
     "logoutTitle": "Đăng xuất",
     "aiShort": "AI",
-    "openAdminDashboard": "Open Admin Dashboard →"
+    "userMenuLabel": "Mở menu tài khoản",
+    "userMenuHeading": "Tài khoản",
+    "accountLanguage": "Ngôn ngữ"
   },
   "footer": {
     "authenticTitle": "100% Chính hãng",
@@ -58,7 +59,6 @@
     "aiTitle": "Trợ lý AI có căn cứ",
     "aiDesc": "Tư vấn phụ kiện & báo giá sỉ 24/7",
     "tagline": "Thiết bị công nghệ nguyên bộ — điện thoại, laptop, đồng hồ, tai nghe, phụ kiện. Tư vấn có căn cứ bằng Rule Engine.",
-    "stack": "FastAPI · MongoDB · React · Tailwind · Ollama",
     "catHeading": "Danh mục",
     "catPhone": "Điện thoại",
     "catTablet": "Máy tính bảng",
@@ -78,7 +78,6 @@
     "subtitle": "Đăng nhập để sử dụng trợ lý AI và công cụ bán hàng",
     "brandTitle": "Sales Portal",
     "brandSubtitle": "Đăng nhập để sử dụng trợ lý AI và công cụ bán hàng",
-    "brandFooter": "TechStore Sales Portal • FastAPI & MongoDB & Ollama",
     "username": "Username",
     "password": "Password",
     "usernamePlaceholder": "Nhập username",
@@ -230,12 +229,12 @@
   "products": {
     "lookupBadge": "Tra cứu sản phẩm & biến thể",
     "lookupTitle": "Tra cứu sản phẩm",
-    "lookupDescription": "Sales tra cứu model, biến thể (dung lượng, màu, thị trường), giá theo biến thể, tồn kho và bảo hành. Trang này sẽ được fill sau khi T4.1 hoàn tất."
+    "lookupDescription": "Sales tra cứu model, biến thể (dung lượng, màu, thị trường), giá theo biến thể, tồn kho và bảo hành. Chức năng đang được hoàn thiện."
   },
   "orders": {
     "quoteBadge": "Soạn báo giá",
     "quoteTitle": "Báo giá đơn số lượng lớn",
-    "quoteDescription": "Sales chọn sản phẩm, biến thể và số lượng; hệ thống gọi Rule Engine để áp bậc chiết khấu (1–9 / 10–19 / 20–49 / 50+) và sinh báo giá có căn cứ. Stub này sẽ được fill sau khi T3.1 (Context Assembly) hoàn tất."
+    "quoteDescription": "Sales chọn sản phẩm, biến thể và số lượng; hệ thống gọi Rule Engine để áp bậc chiết khấu (1–9 / 10–19 / 20–49 / 50+) và sinh báo giá có căn cứ. Chức năng đang được hoàn thiện."
   },
   "contentStudio": {
     "badge": "Soạn nội dung tư vấn",
@@ -408,6 +407,11 @@
     "forbiddenTitle": "403 — Không có quyền truy cập",
     "forbiddenRoleLabel": "Vai trò hiện tại:",
     "forbiddenBack": "Quay lại Dashboard"
+  },
+  "routeError": {
+    "title": "Trang này gặp lỗi khi hiển thị",
+    "body": "Đã xảy ra lỗi khi tải nội dung. Bạn có thể thử tải lại trang; nếu lỗi lặp lại, vui lòng liên hệ admin.",
+    "reload": "Tải lại trang"
   },
   "routing": {
     "login": "Sales Portal"
