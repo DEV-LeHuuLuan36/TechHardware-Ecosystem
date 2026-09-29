@@ -277,8 +277,22 @@ async def test_sales_cannot_call_trace(_seeded_messages):
 
     assert res.status_code == 403, \
         f"SALES calling trace must be 403, got {res.status_code}"
-    assert "role" in res.json().get("error", {}).get("message", "").lower(), \
-        f"403 message must mention role requirement: {res.json()}"
+    # Assert on the machine-readable code + structured detail, NOT on the
+    # localized ``error.message`` (Vietnamese text — checked separately
+    # by ``test_t53_error_format::test_403_forbidden_envelope``). This
+    # test guards the routing/role-check layer; the message wording is
+    # not its contract.
+    err = res.json().get("error", {})
+    assert err.get("code") == "INSUFFICIENT_ROLE", (
+        f"403 must carry code=INSUFFICIENT_ROLE, got {res.json()}"
+    )
+    detail = err.get("detail") or {}
+    assert "SALES_MANAGER" in detail.get("required_roles", []), (
+        f"detail.required_roles must include SALES_MANAGER, got {detail}"
+    )
+    assert detail.get("current_role") == "SALES", (
+        f"detail.current_role must be SALES, got {detail}"
+    )
 
 
 @pytest.mark.asyncio
