@@ -5,6 +5,7 @@ import {
   AlertCircle, CheckCircle2, RefreshCw, ChevronDown,
 } from 'lucide-react';
 import { ingestionAPI, getErrorMessage } from '../../services/api';
+import { useTranslation } from '../../context/I18nContext';
 
 /* T1.2b — Multi-format ingestion entry point.
 
@@ -44,6 +45,7 @@ interface PreviewState {
 }
 
 export const Ingestion: React.FC = () => {
+  const { t } = useTranslation();
   const [tab, setTab] = useState<Kind>('products');
   const [preview, setPreview] = useState<PreviewState | null>(null);
   const [busy, setBusy] = useState(false);
@@ -76,7 +78,7 @@ export const Ingestion: React.FC = () => {
       const { data } = await ingestionAPI.preview(fd);
       setPreview({ ...data, kind: 'products' });
     } catch (e: any) {
-      setError(getErrorMessage(e, 'Preview failed'));
+      setError(getErrorMessage(e, t('ingestion.previewError')));
     } finally {
       setBusy(false);
     }
@@ -130,7 +132,7 @@ export const Ingestion: React.FC = () => {
       const { data } = await ingestionAPI.uploadDocuments(fd);
       setCommitResult({ documents: data });
     } catch (e: any) {
-      setError(getErrorMessage(e, 'Upload failed'));
+      setError(getErrorMessage(e, t('ingestion.uploadError')));
     } finally {
       setBusy(false);
     }
@@ -154,7 +156,7 @@ export const Ingestion: React.FC = () => {
       const { data } = await ingestionAPI.uploadImages(fd);
       setCommitResult({ images: data.images, skipped: data.skipped });
     } catch (e: any) {
-      setError(getErrorMessage(e, 'Upload failed'));
+      setError(getErrorMessage(e, t('ingestion.uploadError')));
     } finally {
       setBusy(false);
     }
@@ -165,19 +167,16 @@ export const Ingestion: React.FC = () => {
       <header className="flex items-center justify-between">
         <div>
           <h1 className="text-2xl font-semibold text-slate-100">
-            Nhập liệu đa định dạng
+            {t('ingestion.title')}
           </h1>
-          <p className="text-sm text-slate-400 mt-1">
-            Excel/CSV cho sản phẩm · PDF/DOCX cho chính sách · Ảnh cho sản phẩm.
-            Tất cả qua vòng đời Draft → PendingApproval → Approved.
-          </p>
+          <p className="text-sm text-slate-400 mt-1">{t('ingestion.subtitle')}</p>
         </div>
       </header>
 
       <div className="flex gap-2 border-b border-slate-700">
-        <TabButton active={tab === 'products'} onClick={() => { setTab('products'); reset(); }} icon={FileSpreadsheet} label="Sản phẩm (Excel/CSV)" />
-        <TabButton active={tab === 'document'} onClick={() => { setTab('document'); reset(); }} icon={FileText} label="Tài liệu (PDF/DOCX)" />
-        <TabButton active={tab === 'image'} onClick={() => { setTab('image'); reset(); }} icon={ImageIcon} label="Hình ảnh" />
+        <TabButton active={tab === 'products'} onClick={() => { setTab('products'); reset(); }} icon={FileSpreadsheet} label={t('ingestion.tabProducts')} />
+        <TabButton active={tab === 'document'} onClick={() => { setTab('document'); reset(); }} icon={FileText} label={t('ingestion.tabDocument')} />
+        <TabButton active={tab === 'image'} onClick={() => { setTab('image'); reset(); }} icon={ImageIcon} label={t('ingestion.tabImage')} />
       </div>
 
       {error && (

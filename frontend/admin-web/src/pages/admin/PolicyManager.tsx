@@ -5,6 +5,7 @@ import {
 } from 'lucide-react';
 import { policiesAPI, DiscountPolicy, PriceList, DiscountTier, getErrorMessage } from '../../services/api';
 import { useAuth } from '../../context/AuthContext';
+import { useTranslation } from '../../context/I18nContext';
 
 const S: Record<string, string> = {
   Draft: 'bg-slate-500/15 text-slate-300 border border-slate-500/30',
@@ -52,6 +53,7 @@ function TierPreview({ tiers }: { tiers: DiscountTier[] }) {
  */
 export const PolicyManager: React.FC = () => {
   const { user: actor } = useAuth();
+  const { t } = useTranslation();
   const [tab, setTab] = useState<'pl' | 'dp'>('pl');
 
   const [priceLists, setPriceLists] = useState<PriceList[]>([]);
@@ -91,7 +93,7 @@ export const PolicyManager: React.FC = () => {
       setPriceLists(pl.data ?? []);
       setDiscountPolicies(dp.data ?? []);
     } catch (e: any) {
-      setError(getErrorMessage(e, 'Tải thất bại.'));
+      setError(getErrorMessage(e, t('policyManager.loadError')));
     } finally {
       setLoading(false);
     }
@@ -125,7 +127,7 @@ export const PolicyManager: React.FC = () => {
       setShowPL(false);
       await load();
     } catch (e: any) {
-      setError(getErrorMessage(e, 'Lưu thất bại.'));
+      setError(getErrorMessage(e, t('policyManager.saveError')));
     } finally {
       setPlSubmitting(false);
     }
@@ -197,7 +199,7 @@ export const PolicyManager: React.FC = () => {
       setShowDP(false);
       await load();
     } catch (e: any) {
-      setError(getErrorMessage(e, 'Lưu thất bại.'));
+      setError(getErrorMessage(e, t('policyManager.saveError')));
     } finally {
       setDpSubmitting(false);
     }
@@ -215,11 +217,9 @@ export const PolicyManager: React.FC = () => {
         <div>
           <h1 className="text-2xl font-extrabold text-white flex items-center gap-2">
             <BadgePercent className="w-6 h-6 text-amber-400" />
-            Chính sách giá &amp; chiết khấu
+            {t('policyManager.title')}
           </h1>
-          <p className="text-xs text-slate-400 mt-1">
-            Tạo bảng giá niêm yết, chính sách chiết khấu theo bậc số lượng.
-          </p>
+          <p className="text-xs text-slate-400 mt-1">{t('policyManager.subtitle')}</p>
         </div>
         <div className="flex gap-2">
           <button
@@ -228,7 +228,7 @@ export const PolicyManager: React.FC = () => {
               tab === 'pl' ? 'bg-blue-600 text-white border-blue-500' : 'bg-slate-900 text-slate-300 border-slate-700 hover:bg-slate-800'
             }`}
           >
-            Bảng giá
+            {t('policyManager.tabPriceList')}
           </button>
           <button
             onClick={() => setTab('dp')}
@@ -236,7 +236,7 @@ export const PolicyManager: React.FC = () => {
               tab === 'dp' ? 'bg-amber-600 text-white border-amber-500' : 'bg-slate-900 text-slate-300 border-slate-700 hover:bg-slate-800'
             }`}
           >
-            Chiết khấu
+            {t('policyManager.tabDiscount')}
           </button>
         </div>
       </div>
@@ -253,11 +253,11 @@ export const PolicyManager: React.FC = () => {
         <div className="space-y-4">
           <div className="flex justify-end">
             <button onClick={openPL} className="flex items-center gap-2 px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold rounded-xl">
-              <Plus className="w-4 h-4" /> Tạo bảng giá
+              <Plus className="w-4 h-4" /> {t('policyManager.createPriceList')}
             </button>
           </div>
           <Table
-            columns={['Tiêu đề', 'Product ID', 'Giá (VND)', 'Hiệu lực', 'Trạng thái', 'Người tạo', '']}
+            columns={[t('policyManager.colTitle'), t('policyManager.colProductId'), t('policyManager.colPrice'), t('policyManager.colEffective'), t('policyManager.colStatus'), t('policyManager.colCreatedBy'), '']}
             loading={loading}
             rows={priceLists}
             renderRow={(pl) => (
@@ -277,7 +277,7 @@ export const PolicyManager: React.FC = () => {
                   {pl.status === 'Draft' && pl.created_by === actor?.username && (
                     <button onClick={() => sendPL(pl.id)}
                       className="flex items-center gap-1 px-2 py-1 text-[10px] bg-amber-500/20 text-amber-300 hover:bg-amber-500/30 border border-amber-500/30 rounded font-bold ml-auto">
-                      <Send className="w-3 h-3" /> Gửi duyệt
+                      <Send className="w-3 h-3" /> {t('policyManager.submit')}
                     </button>
                   )}
                 </td>
@@ -292,11 +292,11 @@ export const PolicyManager: React.FC = () => {
         <div className="space-y-4">
           <div className="flex justify-end">
             <button onClick={openDP} className="flex items-center gap-2 px-4 py-2 bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold rounded-xl">
-              <Plus className="w-4 h-4" /> Tạo chính sách
+              <Plus className="w-4 h-4" /> {t('policyManager.createPolicy')}
             </button>
           </div>
           <Table
-            columns={['Tiêu đề', 'Phạm vi', 'Số bậc', 'Hiệu lực', 'Trạng thái', 'Người tạo', '']}
+            columns={[t('policyManager.colTitle'), t('policyManager.colScope'), t('policyManager.colTiers'), t('policyManager.colEffective'), t('policyManager.colStatus'), t('policyManager.colCreatedBy'), '']}
             loading={loading}
             rows={discountPolicies}
             renderRow={(dp) => (
@@ -325,7 +325,7 @@ export const PolicyManager: React.FC = () => {
                   {dp.status === 'Draft' && dp.created_by === actor?.username && (
                     <button onClick={() => sendDP(dp.id)}
                       className="flex items-center gap-1 px-2 py-1 text-[10px] bg-amber-500/20 text-amber-300 hover:bg-amber-500/30 border border-amber-500/30 rounded font-bold ml-auto">
-                      <Send className="w-3 h-3" /> Gửi duyệt
+                      <Send className="w-3 h-3" /> {t('policyManager.submit')}
                     </button>
                   )}
                 </td>

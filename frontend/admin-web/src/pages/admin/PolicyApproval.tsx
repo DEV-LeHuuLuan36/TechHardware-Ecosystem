@@ -5,6 +5,7 @@ import {
 } from 'lucide-react';
 import { policiesAPI, DiscountPolicy, getErrorMessage } from '../../services/api';
 import { useAuth } from '../../context/AuthContext';
+import { useTranslation } from '../../context/I18nContext';
 
 const S: Record<string, string> = {
   Draft: 'bg-slate-500/15 text-slate-300 border border-slate-500/30',
@@ -29,6 +30,7 @@ const S: Record<string, string> = {
  */
 export const PolicyApproval: React.FC = () => {
   const { user: actor } = useAuth();
+  const { t } = useTranslation();
   const [items, setItems] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -48,7 +50,7 @@ export const PolicyApproval: React.FC = () => {
       const res = await policiesAPI.listPending();
       setItems(res.data || []);
     } catch (err: any) {
-      setError(getErrorMessage(err, 'Tải hàng đợi thất bại.'));
+      setError(getErrorMessage(err, t('policyApproval.loadError')));
     } finally {
       setLoading(false);
     }
@@ -67,7 +69,7 @@ export const PolicyApproval: React.FC = () => {
   const confirmDecision = async () => {
     if (!modal) return;
     if (modal.decision === 'reject' && !modal.note.trim()) {
-      setError('Phải nhập lý do từ chối.');
+      setError(t('policyApproval.rejectNoteRequired'));
       return;
     }
     setError(null);
@@ -118,7 +120,7 @@ export const PolicyApproval: React.FC = () => {
       setModal(null);
       await load();
     } catch (err: any) {
-      setError(getErrorMessage(err, 'Xác nhận thất bại.'));
+      setError(getErrorMessage(err, t('policyApproval.confirmError')));
       setModal(m => m ? { ...m, submitting: false } : null);
     }
   };
@@ -128,11 +130,9 @@ export const PolicyApproval: React.FC = () => {
       <div>
         <h1 className="text-2xl font-extrabold text-white flex items-center gap-2">
           <ShieldAlert className="w-6 h-6 text-amber-400" />
-          Phê duyệt chính sách
+          {t('policyApproval.title')}
         </h1>
-        <p className="text-xs text-slate-400 mt-1">
-          Duyệt hoặc từ chối bảng giá và chính sách chiết khấu.
-        </p>
+        <p className="text-xs text-slate-400 mt-1">{t('policyApproval.subtitle')}</p>
       </div>
 
       {error && (
@@ -147,7 +147,7 @@ export const PolicyApproval: React.FC = () => {
           onClick={load}
           className="flex items-center gap-1.5 px-3 py-1.5 text-xs text-slate-400 hover:text-white border border-slate-700 rounded-lg"
         >
-          <RefreshCw className="w-3.5 h-3.5" /> Làm mới
+          <RefreshCw className="w-3.5 h-3.5" /> {t('common.refresh')}
         </button>
       </div>
 
@@ -155,25 +155,25 @@ export const PolicyApproval: React.FC = () => {
         <table className="w-full text-left text-xs border-collapse">
           <thead>
             <tr className="border-b border-slate-800 bg-slate-950/70 text-slate-400">
-              <th className="p-4 font-semibold">Loại</th>
-              <th className="p-4 font-semibold">Tiêu đề</th>
-              <th className="p-4 font-semibold">Scope</th>
-              <th className="p-4 font-semibold">Người tạo</th>
-              <th className="p-4 font-semibold">Gửi duyệt lúc</th>
-              <th className="p-4 font-semibold text-right">Hành động</th>
+              <th className="p-4 font-semibold">{t('policyApproval.colType')}</th>
+              <th className="p-4 font-semibold">{t('policyManager.colTitle')}</th>
+              <th className="p-4 font-semibold">{t('policyApproval.colScope')}</th>
+              <th className="p-4 font-semibold">{t('policyApproval.colCreatedBy')}</th>
+              <th className="p-4 font-semibold">{t('policyApproval.colSubmittedAt')}</th>
+              <th className="p-4 font-semibold text-right">{t('policyApproval.colActions')}</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-800/60 text-slate-300">
             {loading ? (
               <tr>
                 <td colSpan={6} className="p-8 text-center text-slate-500">
-                  <Loader2 className="w-4 h-4 inline animate-spin mr-1" /> Đang tải...
+                  <Loader2 className="w-4 h-4 inline animate-spin mr-1" /> {t('common.loading')}
                 </td>
               </tr>
             ) : items.length === 0 ? (
               <tr>
                 <td colSpan={6} className="p-8 text-center text-slate-500">
-                  Không có chính sách nào đang chờ duyệt.
+                  {t('policyApproval.empty')}
                 </td>
               </tr>
             ) : (
@@ -187,24 +187,24 @@ export const PolicyApproval: React.FC = () => {
                           ? 'bg-blue-500/15 text-blue-300 border-blue-500/30'
                           : 'bg-amber-500/15 text-amber-300 border-amber-500/30'
                       }`}>
-                        {item._type === 'price_list' ? 'Bảng giá' : 'Chiết khấu'}
+                        {item._type === 'price_list' ? t('policyManager.tabPriceList') : t('policyManager.tabDiscount')}
                       </span>
                     </td>
                     <td className="p-4 font-bold text-white">{item.title}</td>
                     <td className="p-4 text-slate-400 text-[10px]">
                       {item.product_ids?.length > 0
-                        ? `${item.product_ids.length} sản phẩm`
+                        ? `${item.product_ids.length} ${t('policyApproval.products')}`
                         : item.category_ids?.length > 0
-                          ? `${item.category_ids.length} danh mục`
-                          : <span className="italic text-slate-600">Toàn cục</span>}
+                          ? `${item.category_ids.length} ${t('policyApproval.categories')}`
+                          : <span className="italic text-slate-600">{t('policyApproval.globalScope')}</span>}
                     </td>
                     <td className="p-4">
                       <span className="flex items-center gap-1.5">
                         {item.created_by}
                         {isSelf && (
                           <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-300 border border-rose-500/30"
-                            title="BR-02: không thể tự duyệt">
-                            BẠN
+                            title={t('policyApproval.selfTooltip')}>
+                            {t('policyApproval.selfBadge')}
                           </span>
                         )}
                       </span>
@@ -219,20 +219,20 @@ export const PolicyApproval: React.FC = () => {
                         <button
                           onClick={() => openApprove(item)}
                           disabled={isSelf}
-                          title={isSelf ? 'BR-02: không thể tự duyệt' : 'Duyệt'}
+                          title={isSelf ? t('policyApproval.selfTooltip') : t('policyApproval.approve')}
                           className={`px-2.5 py-1 text-[10px] font-bold rounded border flex items-center gap-1 ${
                             isSelf
                               ? 'bg-slate-800 text-slate-500 border-slate-700 cursor-not-allowed'
                               : 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30 hover:bg-emerald-500/30'
                           }`}
                         >
-                          <CheckCircle2 className="w-3 h-3" /> Duyệt
+                          <CheckCircle2 className="w-3 h-3" /> {t('policyApproval.approve')}
                         </button>
                         <button
                           onClick={() => openReject(item)}
                           className="px-2.5 py-1 text-[10px] font-bold rounded border bg-rose-500/20 text-rose-300 border-rose-500/30 hover:bg-rose-500/30 flex items-center gap-1"
                         >
-                          <XCircle className="w-3 h-3" /> Từ chối
+                          <XCircle className="w-3 h-3" /> {t('policyApproval.reject')}
                         </button>
                       </div>
                     </td>
@@ -249,21 +249,21 @@ export const PolicyApproval: React.FC = () => {
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm">
           <div className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-2xl shadow-2xl p-6 space-y-4">
             <h3 className="font-extrabold text-white text-sm">
-              {modal.decision === 'approve' ? 'Duyệt' : 'Từ chối'} chính sách
+              {modal.decision === 'approve' ? t('policyApproval.approve') : t('policyApproval.reject')} {t('policyApproval.policySuffix')}
             </h3>
             <div className="text-xs text-slate-400 space-y-1">
-              <div><span className="text-slate-500">Loại:</span> {modal.item._type === 'price_list' ? 'Bảng giá' : 'Chiết khấu'}</div>
-              <div><span className="text-slate-500">Tiêu đề:</span> <span className="text-white">{modal.item.title}</span></div>
-              <div><span className="text-slate-500">Người tạo:</span> {modal.item.created_by}</div>
+              <div><span className="text-slate-500">{t('policyApproval.colType')}:</span> {modal.item._type === 'price_list' ? t('policyManager.tabPriceList') : t('policyManager.tabDiscount')}</div>
+              <div><span className="text-slate-500">{t('policyManager.colTitle')}:</span> <span className="text-white">{modal.item.title}</span></div>
+              <div><span className="text-slate-500">{t('policyApproval.colCreatedBy')}:</span> {modal.item.created_by}</div>
             </div>
             <div>
               <label className="block text-xs font-semibold text-slate-300 mb-1">
-                Ghi chú {modal.decision === 'reject' && <span className="text-rose-400">*</span>}
+                {t('policyApproval.noteLabel')} {modal.decision === 'reject' && <span className="text-rose-400">*</span>}
               </label>
               <textarea
                 value={modal.note}
                 onChange={e => setModal({ ...modal, note: e.target.value })}
-                placeholder={modal.decision === 'approve' ? 'Không bắt buộc' : 'Bắt buộc khi từ chối'}
+                placeholder={modal.decision === 'approve' ? t('policyApproval.noteOptional') : t('policyApproval.noteRequired')}
                 rows={3}
                 className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white text-xs focus:outline-none focus:ring-1 focus:ring-blue-500"
               />
@@ -271,7 +271,7 @@ export const PolicyApproval: React.FC = () => {
             <div className="flex justify-end gap-2">
               <button onClick={() => setModal(null)} disabled={modal.submitting}
                 className="px-3 py-1.5 bg-slate-800 text-slate-300 text-xs font-bold rounded-lg hover:bg-slate-700">
-                Huỷ
+                {t('common.cancel')}
               </button>
               <button onClick={confirmDecision} disabled={modal.submitting}
                 className={`px-3 py-1.5 rounded-lg text-xs font-bold text-white ${
@@ -279,7 +279,7 @@ export const PolicyApproval: React.FC = () => {
                     ? 'bg-emerald-600 hover:bg-emerald-500'
                     : 'bg-rose-600 hover:bg-rose-500'
                 } disabled:bg-slate-800`}>
-                {modal.submitting ? 'Đang xử lý...' : modal.decision === 'approve' ? 'Xác nhận duyệt' : 'Xác nhận từ chối'}
+                {modal.submitting ? t('policyApproval.submitting') : modal.decision === 'approve' ? t('policyApproval.confirmApprove') : t('policyApproval.confirmReject')}
               </button>
             </div>
           </div>

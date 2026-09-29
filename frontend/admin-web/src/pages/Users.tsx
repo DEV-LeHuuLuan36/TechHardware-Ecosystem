@@ -9,21 +9,18 @@ import {
 } from 'lucide-react';
 import { usersAPI, AdminUser, Role, ROLES, getErrorMessage } from '../services/api';
 import { useAuth } from '../context/AuthContext';
+import { useTranslation } from '../context/I18nContext';
 
-const ROLE_OPTIONS: { value: Role; label: string; tone: string }[] = [
-  { value: ROLES.SALES, label: 'Sales', tone: 'bg-blue-500/15 text-blue-400 border-blue-500/30' },
-  { value: ROLES.PRODUCT_ADMIN, label: 'Product Admin', tone: 'bg-cyan-500/15 text-cyan-400 border-cyan-500/30' },
-  { value: ROLES.SALES_MANAGER, label: 'Sales Manager', tone: 'bg-amber-500/15 text-amber-400 border-amber-500/30' },
-  { value: ROLES.SYSTEM_ADMIN, label: 'System Admin', tone: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30' },
+const ROLE_OPTIONS: { value: Role; tone: string }[] = [
+  { value: ROLES.SALES, tone: 'bg-blue-500/15 text-blue-400 border-blue-500/30' },
+  { value: ROLES.PRODUCT_ADMIN, tone: 'bg-cyan-500/15 text-cyan-400 border-cyan-500/30' },
+  { value: ROLES.SALES_MANAGER, tone: 'bg-amber-500/15 text-amber-400 border-amber-500/30' },
+  { value: ROLES.SYSTEM_ADMIN, tone: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30' },
 ];
 
 const roleTone = (role: Role): string => {
   const found = ROLE_OPTIONS.find((r) => r.value === role);
   return found?.tone ?? 'bg-slate-800 text-slate-300 border-slate-700';
-};
-const roleLabel = (role: Role): string => {
-  const found = ROLE_OPTIONS.find((r) => r.value === role);
-  return found?.label ?? role;
 };
 
 interface CreateUserForm {
@@ -46,6 +43,7 @@ const emptyForm: CreateUserForm = {
 
 export const Users: React.FC = () => {
   const { user: actor } = useAuth();
+  const { t } = useTranslation();
   const [users, setUsers] = useState<AdminUser[]>([]);
   const [loading, setLoading] = useState(true);
   const [showCreate, setShowCreate] = useState(false);
@@ -71,22 +69,22 @@ export const Users: React.FC = () => {
 
   const handleDelete = async (id: string, username: string) => {
     if (username === actor?.username) {
-      alert('Không thể xoá chính tài khoản đang đăng nhập.');
+      alert(t('users.cannotDeleteSelf'));
       return;
     }
-    if (!window.confirm(`Xoá người dùng ${username}?`)) return;
+    if (!window.confirm(t('users.deleteConfirm', { name: username }))) return;
     try {
       await usersAPI.delete(id);
       loadUsers();
     } catch (err: any) {
       console.error('Delete error', err);
-      alert(getErrorMessage(err, 'Không thể xoá người dùng.'));
+      alert(getErrorMessage(err, t('users.deleteFailed')));
     }
   };
 
   const handleRoleChange = async (id: string, username: string, newRole: Role) => {
     if (username === actor?.username && newRole !== ROLES.SYSTEM_ADMIN) {
-      alert('Không thể tự đổi vai trò của chính mình ra khỏi SYSTEM_ADMIN.');
+      alert(t('users.cannotDemoteSelf'));
       return;
     }
     try {
@@ -94,23 +92,22 @@ export const Users: React.FC = () => {
       loadUsers();
     } catch (err: any) {
       console.error('Update role error', err);
-      alert(getErrorMessage(err, 'Không thể cập nhật vai trò.'));
+      alert(getErrorMessage(err, t('users.roleFailed')));
     }
   };
 
   const handleToggleActive = async (id: string, username: string, isActive: boolean) => {
     if (username === actor?.username) {
-      alert('Không thể tự khoá tài khoản đang đăng nhập.');
+      alert(t('users.cannotLockSelf'));
       return;
     }
     try {
-      // Find current role to keep it intact.
       const target = users.find((u) => u.id === id);
       await usersAPI.updateRole(id, { role: target!.role, is_active: !isActive });
       loadUsers();
     } catch (err: any) {
       console.error('Toggle active error', err);
-      alert(getErrorMessage(err, 'Không thể cập nhật trạng thái.'));
+      alert(getErrorMessage(err, t('users.toggleFailed')));
     }
   };
 
@@ -132,7 +129,7 @@ export const Users: React.FC = () => {
       loadUsers();
     } catch (err: any) {
       console.error('Create user error', err);
-      setSubmitError(getErrorMessage(err, 'Không thể tạo tài khoản.'));
+      setSubmitError(getErrorMessage(err, t('users.createFailed')));
     } finally {
       setSubmitting(false);
     }
@@ -149,18 +146,16 @@ export const Users: React.FC = () => {
         <div>
           <h1 className="text-2xl font-extrabold text-white tracking-tight flex items-center gap-2">
             <UsersIcon className="w-6 h-6 text-cyan-400" />
-            Users & RBAC
+            {t('users.title')}
           </h1>
-          <p className="text-xs text-slate-400 mt-1">
-            Quản lý 4 vai trò: SALES · PRODUCT_ADMIN · SALES_MANAGER · SYSTEM_ADMIN
-          </p>
+          <p className="text-xs text-slate-400 mt-1">{t('users.subtitle')}</p>
         </div>
         <button
           onClick={() => setShowCreate((s) => !s)}
           className="flex items-center gap-2 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold transition-all shadow-lg shadow-blue-500/20"
         >
           <Plus className="w-3.5 h-3.5" />
-          {showCreate ? 'Đóng' : 'Thêm tài khoản'}
+          {showCreate ? t('users.closeForm') : t('users.addNew')}
         </button>
       </div>
 
@@ -171,7 +166,7 @@ export const Users: React.FC = () => {
         >
           <div className="flex items-center gap-2 text-cyan-400 text-xs font-bold">
             <Shield className="w-4 h-4" />
-            Tạo tài khoản mới (UC-A04)
+            {t('users.formHeading')}
           </div>
           {submitError && (
             <div className="p-3 bg-rose-500/10 border border-rose-500/30 rounded-xl text-xs text-rose-400">
@@ -179,7 +174,7 @@ export const Users: React.FC = () => {
             </div>
           )}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
-            <Field label="Username" required>
+            <Field label={t('users.labelUsername')} required>
               <input
                 required
                 minLength={3}
@@ -188,7 +183,7 @@ export const Users: React.FC = () => {
                 className={inputClass}
               />
             </Field>
-            <Field label="Email" required>
+            <Field label={t('users.labelEmail')} required>
               <input
                 required
                 type="email"
@@ -197,14 +192,14 @@ export const Users: React.FC = () => {
                 className={inputClass}
               />
             </Field>
-            <Field label="Họ và tên">
+            <Field label={t('users.labelFullName')}>
               <input
                 value={form.full_name}
                 onChange={(e) => setForm({ ...form, full_name: e.target.value })}
                 className={inputClass}
               />
             </Field>
-            <Field label="Mật khẩu (>= 8 ký tự)" required>
+            <Field label={t('users.labelPassword')} required>
               <input
                 required
                 type="password"
@@ -215,7 +210,7 @@ export const Users: React.FC = () => {
                 autoComplete="new-password"
               />
             </Field>
-            <Field label="Vai trò" required>
+            <Field label={t('users.labelRole')} required>
               <select
                 required
                 value={form.role}
@@ -224,19 +219,19 @@ export const Users: React.FC = () => {
               >
                 {ROLE_OPTIONS.map((r) => (
                   <option key={r.value} value={r.value}>
-                    {r.label}
+                    {t('role.' + r.value)}
                   </option>
                 ))}
               </select>
             </Field>
-            <Field label="Trạng thái">
+            <Field label={t('users.labelActive')}>
               <label className="flex items-center gap-2 text-slate-300 text-xs mt-1.5">
                 <input
                   type="checkbox"
                   checked={form.is_active}
                   onChange={(e) => setForm({ ...form, is_active: e.target.checked })}
                 />
-                Kích hoạt ngay
+                {t('users.labelActive')}
               </label>
             </Field>
           </div>
@@ -246,14 +241,14 @@ export const Users: React.FC = () => {
               onClick={() => setShowCreate(false)}
               className="px-4 py-2 rounded-xl bg-slate-800 text-slate-300 text-xs font-bold border border-slate-700"
             >
-              Huỷ
+              {t('users.cancel')}
             </button>
             <button
               type="submit"
               disabled={submitting}
               className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:bg-slate-800 text-white text-xs font-bold"
             >
-              {submitting ? 'Đang tạo…' : 'Tạo tài khoản'}
+              {submitting ? t('users.submitting') : t('users.submit')}
             </button>
           </div>
         </form>
@@ -264,26 +259,26 @@ export const Users: React.FC = () => {
           <table className="w-full text-left text-xs border-collapse">
             <thead>
               <tr className="border-b border-slate-800 bg-slate-950/70 text-slate-400">
-                <th className="p-4 font-semibold">Username</th>
-                <th className="p-4 font-semibold">Email</th>
-                <th className="p-4 font-semibold">Họ tên</th>
-                <th className="p-4 font-semibold">Vai trò</th>
-                <th className="p-4 font-semibold">Trạng thái</th>
-                <th className="p-4 font-semibold">Ngày tạo</th>
-                <th className="p-4 font-semibold text-right">Hành động</th>
+                <th className="p-4 font-semibold">{t('users.colUsername')}</th>
+                <th className="p-4 font-semibold">{t('users.colEmail')}</th>
+                <th className="p-4 font-semibold">{t('users.colFullName')}</th>
+                <th className="p-4 font-semibold">{t('users.colRole')}</th>
+                <th className="p-4 font-semibold">{t('users.colStatus')}</th>
+                <th className="p-4 font-semibold">{t('users.colCreatedAt')}</th>
+                <th className="p-4 font-semibold text-right">{t('users.colActions')}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800/60 text-slate-300">
               {loading ? (
                 <tr>
                   <td colSpan={7} className="p-8 text-center text-slate-500">
-                    Đang tải…
+                    {t('users.loading')}
                   </td>
                 </tr>
               ) : sortedUsers.length === 0 ? (
                 <tr>
                   <td colSpan={7} className="p-8 text-center text-slate-500">
-                    Chưa có tài khoản nào.
+                    {t('users.empty')}
                   </td>
                 </tr>
               ) : (
@@ -298,7 +293,7 @@ export const Users: React.FC = () => {
                         <span>{u.username}</span>
                         {isSelf && (
                           <span className="text-[10px] px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">
-                            BẠN
+                            {t('users.selfBadge')}
                           </span>
                         )}
                       </td>
@@ -314,11 +309,11 @@ export const Users: React.FC = () => {
                           className={`px-2 py-1 rounded text-[10px] font-bold uppercase border ${roleTone(
                             u.role
                           )} bg-slate-950 focus:outline-none`}
-                          title={isSelf ? 'Không thể tự đổi vai trò' : 'Đổi vai trò'}
+                          title={isSelf ? t('users.cannotChangeSelfRole') : t('users.colRole')}
                         >
                           {ROLE_OPTIONS.map((r) => (
                             <option key={r.value} value={r.value}>
-                              {r.label}
+                              {t('role.' + r.value)}
                             </option>
                           ))}
                         </select>
@@ -332,15 +327,15 @@ export const Users: React.FC = () => {
                               ? 'text-emerald-400 hover:text-rose-400'
                               : 'text-rose-400 hover:text-emerald-400'
                           } disabled:opacity-50`}
-                          title={isSelf ? 'Không thể tự khoá' : 'Bật/tắt trạng thái'}
+                          title={isSelf ? t('users.cannotLockSelfTitle') : t('users.colStatus')}
                         >
                           {u.is_active ? (
                             <>
-                              <CheckCircle2 className="w-3.5 h-3.5" /> Hoạt động
+                              <CheckCircle2 className="w-3.5 h-3.5" /> {t('users.activeLabel')}
                             </>
                           ) : (
                             <>
-                              <XCircle className="w-3.5 h-3.5" /> Đã khoá
+                              <XCircle className="w-3.5 h-3.5" /> {t('users.lockedLabel')}
                             </>
                           )}
                         </button>
@@ -353,7 +348,7 @@ export const Users: React.FC = () => {
                           onClick={() => handleDelete(u.id, u.username)}
                           disabled={isSelf}
                           className="p-1.5 text-slate-400 hover:text-rose-400 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-                          title={isSelf ? 'Không thể tự xoá' : 'Xoá người dùng'}
+                          title={isSelf ? t('users.cannotDeleteSelf') : t('users.colActions')}
                         >
                           <Trash2 className="w-4 h-4" />
                         </button>

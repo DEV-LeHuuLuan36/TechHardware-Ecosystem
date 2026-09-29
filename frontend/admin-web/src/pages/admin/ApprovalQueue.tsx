@@ -4,6 +4,7 @@ import {
 } from 'lucide-react';
 import { documentsAPI, documentVersionsAPI, getErrorMessage } from '../../services/api';
 import { useAuth } from '../../context/AuthContext';
+import { useTranslation } from '../../context/I18nContext';
 
 interface PendingItem {
   version_id: string;
@@ -30,6 +31,7 @@ interface PendingItem {
  */
 export const ApprovalQueue: React.FC = () => {
   const { user: actor } = useAuth();
+  const { t } = useTranslation();
   const [items, setItems] = useState<PendingItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -75,7 +77,7 @@ export const ApprovalQueue: React.FC = () => {
       setItems(collected);
     } catch (err: any) {
       console.error('Failed to load approval queue', err);
-      setError(getErrorMessage(err, 'Không thể tải hàng đợi.'));
+      setError(getErrorMessage(err, t('approvalQueue.loadError')));
     } finally {
       setLoading(false);
     }
@@ -92,7 +94,7 @@ export const ApprovalQueue: React.FC = () => {
   const submitDecision = async () => {
     if (!modal) return;
     if (modal.decision === 'reject' && !modal.note.trim()) {
-      setError('Vui lòng nhập lý do từ chối.');
+      setError(t('approvalQueue.rejectNoteRequired'));
       return;
     }
     setError(null);
@@ -107,20 +109,20 @@ export const ApprovalQueue: React.FC = () => {
       await loadPending();
     } catch (err: any) {
       console.error('Decision error', err);
-      setError(getErrorMessage(err, 'Không thể xử lý quyết định.'));
+      setError(getErrorMessage(err, t('approvalQueue.decisionError')));
       setModal((m) => (m ? { ...m, submitting: false } : null));
     }
   };
 
   const expireApproved = async (item: PendingItem) => {
-    const reason = window.prompt('Lý do hết hiệu lực (tuỳ chọn):');
+    const reason = window.prompt(t('approvalQueue.expirePrompt'));
     try {
       await documentVersionsAPI.expire(item.document_id, item.version_id, {
         note: reason || undefined,
       });
       await loadPending();
     } catch (err: any) {
-      alert(getErrorMessage(err, 'Không thể đánh dấu hết hiệu lực.'));
+      alert(getErrorMessage(err, t('approvalQueue.expireError')));
     }
   };
 
@@ -128,11 +130,9 @@ export const ApprovalQueue: React.FC = () => {
     <div className="space-y-6">
       <div>
         <h1 className="text-2xl font-extrabold text-white tracking-tight flex items-center gap-2">
-          <ShieldAlert className="w-6 h-6 text-amber-400" /> Hàng đợi phê duyệt
+          <ShieldAlert className="w-6 h-6 text-amber-400" /> {t('approvalQueue.title')}
         </h1>
-        <p className="text-xs text-slate-400 mt-1">
-          Duyệt hoặc từ chối các phiên bản tài liệu đang chờ (sắp xếp theo thời điểm gửi).
-        </p>
+        <p className="text-xs text-slate-400 mt-1">{t('approvalQueue.subtitle')}</p>
       </div>
 
       {error && (
@@ -147,25 +147,25 @@ export const ApprovalQueue: React.FC = () => {
           <table className="w-full text-left text-xs border-collapse">
             <thead>
               <tr className="border-b border-slate-800 bg-slate-950/70 text-slate-400">
-                <th className="p-4 font-semibold">Tài liệu</th>
-                <th className="p-4 font-semibold">Phiên bản</th>
+                <th className="p-4 font-semibold">{t('approvalQueue.colDocument')}</th>
+                <th className="p-4 font-semibold">{t('approvalQueue.colVersion')}</th>
                 <th className="p-4 font-semibold">Tokens</th>
-                <th className="p-4 font-semibold">Người tạo</th>
-                <th className="p-4 font-semibold">Gửi lúc</th>
-                <th className="p-4 font-semibold text-right">Hành động</th>
+                <th className="p-4 font-semibold">{t('approvalQueue.colCreatedBy')}</th>
+                <th className="p-4 font-semibold">{t('approvalQueue.colSubmittedAt')}</th>
+                <th className="p-4 font-semibold text-right">{t('approvalQueue.colActions')}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800/60 text-slate-300">
               {loading ? (
                 <tr>
                   <td colSpan={6} className="p-8 text-center text-slate-500">
-                    <Loader2 className="w-4 h-4 inline animate-spin mr-1" /> Đang tải...
+                    <Loader2 className="w-4 h-4 inline animate-spin mr-1" /> {t('common.loading')}
                   </td>
                 </tr>
               ) : items.length === 0 ? (
                 <tr>
                   <td colSpan={6} className="p-8 text-center text-slate-500">
-                    Không có tài liệu nào đang chờ duyệt.
+                    {t('approvalQueue.empty')}
                   </td>
                 </tr>
               ) : (
@@ -182,9 +182,9 @@ export const ApprovalQueue: React.FC = () => {
                           {isSelf && (
                             <span
                               className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-300 border border-rose-500/30"
-                              title="BR-02: bạn không thể tự duyệt phiên bản của chính mình"
+                              title={t('approvalQueue.selfApproveTooltip')}
                             >
-                              BẠN
+                              {t('approvalQueue.selfBadge')}
                             </span>
                           )}
                         </span>
@@ -202,15 +202,15 @@ export const ApprovalQueue: React.FC = () => {
                                 ? 'bg-slate-800 text-slate-500 border-slate-700 cursor-not-allowed'
                                 : 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30 hover:bg-emerald-500/30'
                             }`}
-                            title={isSelf ? 'BR-02: không thể tự duyệt' : 'Duyệt phiên bản'}
+                            title={isSelf ? t('approvalQueue.selfApproveTooltip') : t('approvalQueue.approve')}
                           >
-                            <CheckCircle2 className="w-3 h-3" /> Duyệt
+                            <CheckCircle2 className="w-3 h-3" /> {t('approvalQueue.approve')}
                           </button>
                           <button
                             onClick={() => openModal(item, 'reject')}
                             className="px-2.5 py-1 text-[10px] font-bold rounded border bg-rose-500/20 text-rose-300 border-rose-500/30 hover:bg-rose-500/30 flex items-center gap-1"
                           >
-                            <XCircle className="w-3 h-3" /> Từ chối
+                            <XCircle className="w-3 h-3" /> {t('approvalQueue.reject')}
                           </button>
                         </div>
                       </td>
@@ -227,21 +227,21 @@ export const ApprovalQueue: React.FC = () => {
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm">
           <div className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-2xl shadow-2xl p-6 space-y-4">
             <h3 className="font-extrabold text-white text-sm">
-              {modal.decision === 'approve' ? 'Duyệt' : 'Từ chối'} phiên bản
+              {modal.decision === 'approve' ? t('approvalQueue.approve') : t('approvalQueue.reject')} {t('approvalQueue.versionSuffix')}
             </h3>
             <div className="text-xs text-slate-400">
-              <div><span className="text-slate-500">Tài liệu:</span> <span className="text-white font-semibold">{modal.item.document_title}</span></div>
-              <div><span className="text-slate-500">Phiên bản:</span> <span className="text-white font-mono">v{modal.item.version_no}</span></div>
-              <div><span className="text-slate-500">Người tạo:</span> <span className="text-white">{modal.item.created_by}</span></div>
+              <div><span className="text-slate-500">{t('approvalQueue.colDocument')}:</span> <span className="text-white font-semibold">{modal.item.document_title}</span></div>
+              <div><span className="text-slate-500">{t('approvalQueue.colVersion')}:</span> <span className="text-white font-mono">v{modal.item.version_no}</span></div>
+              <div><span className="text-slate-500">{t('approvalQueue.colCreatedBy')}:</span> <span className="text-white">{modal.item.created_by}</span></div>
             </div>
             <div className="space-y-1.5">
               <label className="text-xs font-semibold text-slate-300">
-                Ghi chú {modal.decision === 'reject' && <span className="text-rose-400">*</span>}
+                {t('approvalQueue.noteLabel')} {modal.decision === 'reject' && <span className="text-rose-400">*</span>}
               </label>
               <textarea
                 value={modal.note}
                 onChange={(e) => setModal({ ...modal, note: e.target.value })}
-                placeholder={modal.decision === 'approve' ? 'Không bắt buộc' : 'Bắt buộc khi từ chối'}
+                placeholder={modal.decision === 'approve' ? t('approvalQueue.noteOptional') : t('approvalQueue.noteRequired')}
                 rows={3}
                 className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white text-xs focus:outline-none focus:ring-1 focus:ring-blue-500"
               />
@@ -252,7 +252,7 @@ export const ApprovalQueue: React.FC = () => {
                 disabled={modal.submitting}
                 className="px-3 py-1.5 rounded-lg bg-slate-800 text-slate-300 text-xs font-bold border border-slate-700"
               >
-                Huỷ
+                {t('common.cancel')}
               </button>
               <button
                 onClick={submitDecision}
@@ -263,7 +263,7 @@ export const ApprovalQueue: React.FC = () => {
                     : 'bg-rose-600 hover:bg-rose-500'
                 } disabled:bg-slate-800`}
               >
-                {modal.submitting ? 'Đang xử lý...' : modal.decision === 'approve' ? 'Xác nhận duyệt' : 'Xác nhận từ chối'}
+                {modal.submitting ? t('approvalQueue.submitting') : modal.decision === 'approve' ? t('approvalQueue.confirmApprove') : t('approvalQueue.confirmReject')}
               </button>
             </div>
           </div>

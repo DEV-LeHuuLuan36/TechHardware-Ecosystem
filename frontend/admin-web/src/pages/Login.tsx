@@ -2,10 +2,12 @@ import React, { useEffect, useState } from 'react';
 import { Navigate, useLocation } from 'react-router-dom';
 import { Cpu, Lock, User, AlertCircle, CheckCircle2 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { useTranslation } from '../context/I18nContext';
 import { getErrorMessage } from '../services/api';
 
 export const Login: React.FC = () => {
   const { login, isAuthenticated } = useAuth();
+  const { t } = useTranslation();
   const location = useLocation();
   const fromPath = (location.state as any)?.from?.pathname ?? '/dashboard';
 
@@ -35,7 +37,7 @@ export const Login: React.FC = () => {
       await login(username, password);
     } catch (err: any) {
       console.error('Login error:', err);
-      setError(getErrorMessage(err, 'Sai tên đăng nhập hoặc mật khẩu.'));
+      setError(getErrorMessage(err, t('login.fallbackError')));
     } finally {
       setLoading(false);
     }
@@ -49,10 +51,8 @@ export const Login: React.FC = () => {
           <div className="w-12 h-12 rounded-xl bg-gradient-to-br from-blue-600 to-cyan-500 flex items-center justify-center text-white mx-auto shadow-lg shadow-blue-500/20">
             <Cpu className="w-7 h-7" />
           </div>
-          <h1 className="text-2xl font-extrabold text-white tracking-tight">Admin Console</h1>
-          <p className="text-xs text-slate-400">
-            Sign in to manage computer hardware, inventory, knowledge base, and AI configurations
-          </p>
+          <h1 className="text-2xl font-extrabold text-white tracking-tight">{t('login.title')}</h1>
+          <p className="text-xs text-slate-400">{t('login.subtitle')}</p>
         </div>
 
         {error && (
@@ -64,7 +64,7 @@ export const Login: React.FC = () => {
 
         <form onSubmit={handleLogin} className="space-y-4 text-xs">
           <div className="space-y-1.5">
-            <label className="font-semibold text-slate-300">Username</label>
+            <label className="font-semibold text-slate-300">{t('login.username')}</label>
             <div className="relative">
               <input
                 type="text"
@@ -72,7 +72,7 @@ export const Login: React.FC = () => {
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
                 className="w-full pl-9 pr-3 py-2.5 bg-slate-950 border border-slate-700 rounded-xl text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                placeholder="Enter username"
+                placeholder={t('login.usernamePlaceholder')}
                 autoComplete="username"
               />
               <User className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
@@ -80,7 +80,7 @@ export const Login: React.FC = () => {
           </div>
 
           <div className="space-y-1.5">
-            <label className="font-semibold text-slate-300">Password</label>
+            <label className="font-semibold text-slate-300">{t('login.password')}</label>
             <div className="relative">
               <input
                 type="password"
@@ -88,7 +88,7 @@ export const Login: React.FC = () => {
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 className="w-full pl-9 pr-3 py-2.5 bg-slate-950 border border-slate-700 rounded-xl text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                placeholder="Enter password"
+                placeholder={t('login.passwordPlaceholder')}
                 autoComplete="current-password"
               />
               <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
@@ -101,24 +101,24 @@ export const Login: React.FC = () => {
           {import.meta.env.VITE_ENV !== 'prod' && (
             <div className="p-3 bg-blue-950/40 border border-blue-800/40 rounded-xl text-[11px] text-blue-300 space-y-1.5">
               <div className="font-bold flex items-center gap-1 text-cyan-400">
-                <CheckCircle2 className="w-3.5 h-3.5" /> Tài khoản demo (RBAC 4 vai trò):
+                <CheckCircle2 className="w-3.5 h-3.5" /> {t('login.demoTitle')}
               </div>
               <div className="grid grid-cols-2 gap-x-3 gap-y-1 font-mono">
                 <div>
-                  <span className="text-slate-400">sales:</span>{' '}
-                  <code className="text-white">Sales@2026</code>
+                  <span className="text-slate-400">{t('login.demoSalesRole')}:</span>{' '}
+                  <code className="text-white">{t('login.demoSalesCode')}</code>
                 </div>
                 <div>
-                  <span className="text-slate-400">product_admin:</span>{' '}
-                  <code className="text-white">ProdAdm@2026</code>
+                  <span className="text-slate-400">{t('login.demoProductAdminRole')}:</span>{' '}
+                  <code className="text-white">{t('login.demoProductAdminCode')}</code>
                 </div>
                 <div>
-                  <span className="text-slate-400">sales_manager:</span>{' '}
-                  <code className="text-white">SalesMgr@2026</code>
+                  <span className="text-slate-400">{t('login.demoManagerRole')}:</span>{' '}
+                  <code className="text-white">{t('login.demoManagerCode')}</code>
                 </div>
                 <div>
-                  <span className="text-slate-400">sysadmin:</span>{' '}
-                  <code className="text-white">SysAdm@2026</code>
+                  <span className="text-slate-400">{t('login.demoSysAdminRole')}:</span>{' '}
+                  <code className="text-white">{t('login.demoSysAdminCode')}</code>
                 </div>
               </div>
             </div>
@@ -129,12 +129,12 @@ export const Login: React.FC = () => {
             disabled={loading}
             className="w-full py-3 bg-blue-600 hover:bg-blue-500 disabled:bg-slate-800 text-white font-bold rounded-xl shadow-lg shadow-blue-500/20 transition-all cursor-pointer"
           >
-            {loading ? 'Authenticating...' : 'Sign In to Dashboard'}
+            {loading ? t('login.submitting') : t('login.submit')}
           </button>
         </form>
 
         <div className="text-center pt-2 border-t border-slate-800 text-slate-500 text-[11px]">
-          TechHardware Ecosystem Platform • FastAPI & MongoDB
+          {t('login.footerTag')}
         </div>
       </div>
     </div>

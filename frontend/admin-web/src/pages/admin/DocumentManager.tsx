@@ -6,6 +6,7 @@ import {
   documentsAPI, documentVersionsAPI, knowledgeAPI, getErrorMessage,
 } from '../../services/api';
 import { useAuth } from '../../context/AuthContext';
+import { useTranslation } from '../../context/I18nContext';
 import { VersionDiff } from '../../components/VersionDiff';
 
 interface DocumentRow {
@@ -51,6 +52,7 @@ const STATUS_STYLE: Record<string, string> = {
  */
 export const DocumentManager: React.FC = () => {
   const { user: actor } = useAuth();
+  const { t } = useTranslation();
   const [documents, setDocuments] = useState<DocumentRow[]>([]);
   const [groups, setGroups] = useState<any[]>([]);
   const [selectedGroup, setSelectedGroup] = useState<string>('');
@@ -119,7 +121,7 @@ export const DocumentManager: React.FC = () => {
       await loadDocuments();
     } catch (err: any) {
       console.error('Upload error', err);
-      setError(getErrorMessage(err, 'Upload thất bại.'));
+      setError(getErrorMessage(err, t('documents.uploadError')));
     } finally {
       setUploading(false);
       e.target.value = '';
@@ -139,7 +141,7 @@ export const DocumentManager: React.FC = () => {
       await loadDocuments();
     } catch (err: any) {
       console.error('Upload new version error', err);
-      setError(getErrorMessage(err, 'Upload bản mới thất bại.'));
+      setError(getErrorMessage(err, t('documents.uploadVersionError')));
     } finally {
       setUploading(false);
       e.target.value = '';
@@ -154,7 +156,7 @@ export const DocumentManager: React.FC = () => {
       await loadDocuments();
     } catch (err: any) {
       console.error('Submit error', err);
-      alert(getErrorMessage(err, 'Không thể gửi duyệt.'));
+      alert(getErrorMessage(err, t('documents.submitError')));
     }
   };
 
@@ -165,7 +167,7 @@ export const DocumentManager: React.FC = () => {
       setPreviewVersion({
         id: versionId,
         title: `${selectedDoc.title} v${res.data.version_no}`,
-        content: res.data.content_text || '(rỗng)',
+        content: res.data.content_text || t('documents.emptyContent'),
       });
     } catch (err) {
       console.error('View content error', err);
@@ -182,15 +184,13 @@ export const DocumentManager: React.FC = () => {
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-extrabold text-white tracking-tight flex items-center gap-2">
-            <FileText className="w-6 h-6 text-cyan-400" /> Quản lý tài liệu
+            <FileText className="w-6 h-6 text-cyan-400" /> {t('documents.title')}
           </h1>
-          <p className="text-xs text-slate-400 mt-1">
-            Upload, version hoá, gửi duyệt. Hỗ trợ .txt, .md, .pdf, .docx (MarkItDown parser).
-          </p>
+          <p className="text-xs text-slate-400 mt-1">{t('documents.subtitle')}</p>
         </div>
         <label className="flex items-center gap-2 px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold rounded-xl shadow cursor-pointer transition-colors">
           <Upload className="w-4 h-4" />
-          <span>{uploading ? 'Đang parse...' : 'Upload tài liệu mới'}</span>
+          <span>{uploading ? t('documents.uploading') : t('documents.upload')}</span>
           <input
             type="file" accept=".pdf,.docx,.txt,.md"
             onChange={handleUpload} disabled={uploading}
@@ -207,13 +207,13 @@ export const DocumentManager: React.FC = () => {
       )}
 
       <div className="p-4 bg-slate-900 border border-slate-800 rounded-xl flex items-center gap-4 text-xs">
-        <span className="font-semibold text-slate-300">Gán vào nhóm tri thức:</span>
+        <span className="font-semibold text-slate-300">{t('documents.groupLabel')}:</span>
         <select
           value={selectedGroup}
           onChange={(e) => setSelectedGroup(e.target.value)}
           className="bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-white"
         >
-          <option value="">(không gán)</option>
+          <option value="">{t('documents.noGroup')}</option>
           {groups.map((g) => (
             <option key={g.id} value={g.id}>{g.name}</option>
           ))}
@@ -225,21 +225,21 @@ export const DocumentManager: React.FC = () => {
           <table className="w-full text-left text-xs border-collapse">
             <thead>
               <tr className="border-b border-slate-800 bg-slate-950/70 text-slate-400">
-                <th className="p-4 font-semibold">Tiêu đề</th>
-                <th className="p-4 font-semibold">Loại file</th>
-                <th className="p-4 font-semibold">Phiên bản mới nhất</th>
-                <th className="p-4 font-semibold">Trạng thái</th>
-                <th className="p-4 font-semibold">Ngày tạo</th>
-                <th className="p-4 font-semibold text-right">Hành động</th>
+                <th className="p-4 font-semibold">{t('documents.colTitle')}</th>
+                <th className="p-4 font-semibold">{t('documents.colFileType')}</th>
+                <th className="p-4 font-semibold">{t('documents.colLatest')}</th>
+                <th className="p-4 font-semibold">{t('documents.colStatus')}</th>
+                <th className="p-4 font-semibold">{t('documents.colCreatedAt')}</th>
+                <th className="p-4 font-semibold text-right">{t('documents.colActions')}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800/60 text-slate-300">
               {loading ? (
-                <tr><td colSpan={6} className="p-8 text-center text-slate-500">Đang tải...</td></tr>
+                <tr><td colSpan={6} className="p-8 text-center text-slate-500">{t('common.loading')}</td></tr>
               ) : documents.length === 0 ? (
                 <tr>
                   <td colSpan={6} className="p-8 text-center text-slate-500">
-                    Chưa có tài liệu nào. Upload file đầu tiên để bắt đầu.
+                    {t('documents.empty')}
                   </td>
                 </tr>
               ) : (
@@ -264,7 +264,7 @@ export const DocumentManager: React.FC = () => {
                       {new Date(doc.created_at).toLocaleDateString()}
                     </td>
                     <td className="p-4 text-right text-slate-500 text-[10px]">
-                      Click để xem phiên bản
+                      {t('documents.clickToView')}
                     </td>
                   </tr>
                 ))
@@ -283,7 +283,7 @@ export const DocumentManager: React.FC = () => {
             </div>
             <label className="flex items-center gap-2 px-3 py-1.5 bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold rounded-lg cursor-pointer">
               <Upload className="w-3.5 h-3.5" />
-              <span>{uploading ? 'Uploading...' : 'Tải bản mới'}</span>
+              <span>{uploading ? t('documents.uploading') : t('documents.uploadVersion')}</span>
               <input
                 type="file" accept=".pdf,.docx,.txt,.md"
                 onChange={handleUploadNewVersion} disabled={uploading}
@@ -295,7 +295,7 @@ export const DocumentManager: React.FC = () => {
           {versions.length >= 2 && (
             <div className="flex items-center gap-2 text-xs text-slate-300 bg-slate-950/50 border border-slate-800 rounded-lg p-3">
               <GitCompare className="w-3.5 h-3.5 text-cyan-400" />
-              <span>So sánh:</span>
+              <span>{t('documents.compare')}:</span>
               <select
                 value={diffVersionList.v1}
                 onChange={(e) => setDiffVersionList({ ...diffVersionList, v1: Number(e.target.value) })}
@@ -323,18 +323,18 @@ export const DocumentManager: React.FC = () => {
           )}
 
           {loadingVersions ? (
-            <div className="text-center text-slate-500 text-sm py-4">Đang tải versions...</div>
+            <div className="text-center text-slate-500 text-sm py-4">{t('common.loading')}</div>
           ) : (
             <table className="w-full text-left text-xs border-collapse">
               <thead>
                 <tr className="text-slate-400 border-b border-slate-800">
-                  <th className="py-2 font-semibold">Phiên bản</th>
+                  <th className="py-2 font-semibold">{t('documents.colVersion')}</th>
                   <th className="py-2 font-semibold">Tokens</th>
-                  <th className="py-2 font-semibold">Trạng thái</th>
-                  <th className="py-2 font-semibold">Người tạo</th>
-                  <th className="py-2 font-semibold">Người duyệt</th>
-                  <th className="py-2 font-semibold">Ngày duyệt</th>
-                  <th className="py-2 font-semibold text-right">Hành động</th>
+                  <th className="py-2 font-semibold">{t('documents.colStatus')}</th>
+                  <th className="py-2 font-semibold">{t('documents.colCreatedBy')}</th>
+                  <th className="py-2 font-semibold">{t('documents.colApprovedBy')}</th>
+                  <th className="py-2 font-semibold">{t('documents.colApprovedAt')}</th>
+                  <th className="py-2 font-semibold text-right">{t('documents.colActions')}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/60 text-slate-300">
@@ -358,7 +358,7 @@ export const DocumentManager: React.FC = () => {
                         <button
                           onClick={() => handleViewContent(v.id)}
                           className="p-1 text-slate-400 hover:text-cyan-400"
-                          title="Xem nội dung"
+                          title={t('documents.viewContent')}
                         >
                           <Eye className="w-4 h-4" />
                         </button>
@@ -366,9 +366,9 @@ export const DocumentManager: React.FC = () => {
                           <button
                             onClick={() => handleSubmit(v.id)}
                             className="px-2 py-0.5 text-[10px] bg-amber-500/20 text-amber-300 hover:bg-amber-500/30 border border-amber-500/30 rounded font-bold flex items-center gap-1"
-                            title="Gửi duyệt"
+                            title={t('documents.submitForApproval')}
                           >
-                            <Send className="w-3 h-3" /> Gửi duyệt
+                            <Send className="w-3 h-3" /> {t('documents.submit')}
                           </button>
                         )}
                       </div>

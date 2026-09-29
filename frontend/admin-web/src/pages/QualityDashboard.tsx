@@ -23,6 +23,7 @@ import {
   getErrorMessage,
   type QualityDashboardData,
 } from '../services/api';
+import { useTranslation } from '../context/I18nContext';
 
 interface Props {}
 
@@ -154,6 +155,7 @@ function NoDataList({ rows }: { rows: QualityDashboardData['data_quality']['top_
 // Main component
 // -----------------------------------------------------------------------
 export function QualityDashboard(_props: Props) {
+  const { t } = useTranslation();
   const [data, setData] = useState<QualityDashboardData | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -186,9 +188,9 @@ export function QualityDashboard(_props: Props) {
       const resp = await dashboardAPI.getQuality(params);
       setData(resp.data);
     } catch (err: any) {
-      const msg = getErrorMessage(err, 'Tải dữ liệu thất bại.');
+      const msg = getErrorMessage(err, t('quality.loadError'));
       if (err?.response?.status === 403) {
-        setError('Bạn không có quyền truy cập Dashboard chất lượng. Cần vai trò Sales Manager hoặc System Admin.');
+        setError(t('quality.forbidden'));
       } else {
         setError(msg);
       }
@@ -214,14 +216,14 @@ export function QualityDashboard(_props: Props) {
       a.click();
       window.URL.revokeObjectURL(url);
     } catch {
-      alert('Xuất CSV thất bại.');
+      alert(t('quality.exportError'));
     }
   };
 
   // TTFT availability note
   const ttftNote = data?.performance.ttft_available
-    ? `TTFT: p50 ${fmtMs(data.performance.ttft_p50_ms ?? 0)} / p95 ${fmtMs(data.performance.ttft_p95_ms ?? 0)}`
-    : 'TTFT: chưa có (cần bật streaming — T0.1e)';
+    ? t('quality.ttftValue', { p50: fmtMs(data.performance.ttft_p50_ms ?? 0), p95: fmtMs(data.performance.ttft_p95_ms ?? 0) })
+    : t('quality.ttftUnavailable');
 
   return (
     <div className="space-y-6">
@@ -229,10 +231,8 @@ export function QualityDashboard(_props: Props) {
       {/* Page header */}
       <div className="flex items-center justify-between">
         <div>
-          <h1 className="text-2xl font-bold text-white">Dashboard Chất Lượng Trợ Lý</h1>
-          <p className="text-slate-400 text-sm mt-1">
-            Theo dõi hiệu quả AI trong hỗ trợ tư vấn Sales
-          </p>
+          <h1 className="text-2xl font-bold text-white">{t('quality.title')}</h1>
+          <p className="text-slate-400 text-sm mt-1">{t('quality.subtitle')}</p>
         </div>
         <div className="flex items-center gap-2">
           <button
@@ -241,7 +241,7 @@ export function QualityDashboard(_props: Props) {
             className="flex items-center gap-2 px-4 py-2 rounded-lg bg-blue-700 hover:bg-blue-600 disabled:opacity-40 text-white text-sm font-semibold transition-colors"
           >
             <Download className="w-4 h-4" />
-            Xuất CSV
+            {t('quality.exportCsv')}
           </button>
           <button
             onClick={fetchData}
@@ -249,7 +249,7 @@ export function QualityDashboard(_props: Props) {
             className="flex items-center gap-2 px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-white text-sm font-semibold transition-colors border border-slate-700"
           >
             <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
-            Làm mới
+            {t('quality.refresh')}
           </button>
         </div>
       </div>
@@ -259,7 +259,7 @@ export function QualityDashboard(_props: Props) {
         <div className="flex flex-col gap-1.5">
           <label className="text-xs text-slate-400 font-medium">
             <Filter className="w-3.5 h-3.5 inline mr-1" />
-            Từ ngày
+            {t('quality.fromDate')}
           </label>
           <input
             type="datetime-local"
@@ -269,7 +269,7 @@ export function QualityDashboard(_props: Props) {
           />
         </div>
         <div className="flex flex-col gap-1.5">
-          <label className="text-xs text-slate-400 font-medium">Đến ngày</label>
+          <label className="text-xs text-slate-400 font-medium">{t('quality.toDate')}</label>
           <input
             type="datetime-local"
             value={toDate}
@@ -286,7 +286,7 @@ export function QualityDashboard(_props: Props) {
             className="w-4 h-4 accent-blue-500"
           />
           <label htmlFor="include-test" className="text-sm text-slate-400 select-none cursor-pointer">
-            Gồm dữ liệu thử nghiệm
+            {t('quality.includeTest')}
           </label>
         </div>
         <button
@@ -294,7 +294,7 @@ export function QualityDashboard(_props: Props) {
           disabled={loading || !fromDate || !toDate}
           className="px-5 py-2 rounded-lg bg-blue-700 hover:bg-blue-600 disabled:opacity-40 text-white text-sm font-semibold transition-colors"
         >
-          Áp dụng
+          {t('quality.apply')}
         </button>
         {data && (
           <p className="text-xs text-slate-500 ml-auto pb-0.5">
@@ -322,7 +322,7 @@ export function QualityDashboard(_props: Props) {
         <>
           {/* ── Group 1: Usage ───────────────────────────────────────── */}
           <section>
-            <GroupHeader icon={<Activity className="w-4 h-4 text-blue-400" />} title="1 · Sử Dụng" />
+            <GroupHeader icon={<Activity className="w-4 h-4 text-blue-400" />} title={t('quality.g1Usage')} />
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-4">
               <MetricCard
                 icon={<MessageSquare className="w-3.5 h-3.5" />}
@@ -387,7 +387,7 @@ export function QualityDashboard(_props: Props) {
 
           {/* ── Group 2: Quality ──────────────────────────────────────── */}
           <section>
-            <GroupHeader icon={<BarChart2 className="w-4 h-4 text-emerald-400" />} title="2 · Chất Lượng Câu Trả Lời" />
+            <GroupHeader icon={<BarChart2 className="w-4 h-4 text-emerald-400" />} title={t('quality.g2Quality')} />
             <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
               <MetricCard
                 icon={<MessageSquare className="w-3.5 h-3.5" />}
@@ -428,7 +428,7 @@ export function QualityDashboard(_props: Props) {
 
           {/* ── Group 3: Performance ─────────────────────────────────── */}
           <section>
-            <GroupHeader icon={<Clock className="w-4 h-4 text-amber-400" />} title="3 · Hiệu Năng" />
+            <GroupHeader icon={<Clock className="w-4 h-4 text-amber-400" />} title={t('quality.g3Perf')} />
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
               <MetricCard
                 icon={<Clock className="w-3.5 h-3.5" />}
@@ -457,7 +457,7 @@ export function QualityDashboard(_props: Props) {
 
           {/* ── Group 4: Data Quality ────────────────────────────────── */}
           <section>
-            <GroupHeader icon={<Database className="w-4 h-4 text-rose-400" />} title="4 · Chất Lượng Dữ Liệu" />
+            <GroupHeader icon={<Database className="w-4 h-4 text-rose-400" />} title={t('quality.g4Data')} />
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
               <div className="grid grid-cols-2 gap-4">
                 <MetricCard
@@ -485,7 +485,7 @@ export function QualityDashboard(_props: Props) {
 
           {/* ── Group 5: AI Edit Rate (T4.2) ────────────────────────── */}
           <section>
-            <GroupHeader icon={<ChevronRight className="w-4 h-4 text-cyan-400" />} title="5 · Tỷ Lệ Sửa Nội Dung AI (T4.2)" />
+            <GroupHeader icon={<ChevronRight className="w-4 h-4 text-cyan-400" />} title={t('quality.g5AiEdit')} />
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
               <MetricCard
                 icon={<MessageSquare className="w-3.5 h-3.5" />}

@@ -1,20 +1,17 @@
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { 
-  Cpu, 
-  ShoppingBag, 
-  Database, 
-  Users, 
-  ArrowUpRight, 
-  CheckCircle2, 
-  Clock, 
-  Truck, 
-  Activity,
-  Bot
+import {
+  Cpu,
+  ShoppingBag,
+  Database,
+  ArrowUpRight,
+  Bot,
 } from 'lucide-react';
-import { productsAPI, categoriesAPI, ordersAPI, knowledgeAPI, documentsAPI } from '../services/api';
+import { productsAPI, categoriesAPI, ordersAPI, documentsAPI } from '../services/api';
+import { useTranslation } from '../context/I18nContext';
 
 export const Dashboard: React.FC = () => {
+  const { t } = useTranslation();
   const [stats, setStats] = useState({
     products: 0,
     categories: 0,
@@ -55,106 +52,89 @@ export const Dashboard: React.FC = () => {
     <div className="space-y-8">
       {/* Header */}
       <div>
-        <h1 className="text-2xl font-extrabold text-white tracking-tight">System Overview & Dashboard</h1>
-        <p className="text-xs text-slate-400 mt-1">
-          Real-time metrics for inventory, orders, knowledge base matrices, and AI operations
-        </p>
+        <h1 className="text-2xl font-extrabold text-white tracking-tight">
+          {t('dashboard.title')}
+        </h1>
+        <p className="text-xs text-slate-400 mt-1">{t('dashboard.subtitle')}</p>
       </div>
 
       {/* Metrics Row */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
         <div className="p-5 rounded-2xl bg-slate-900 border border-slate-800 space-y-3">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-slate-400 uppercase tracking-wider">Hardware Products</span>
+            <span className="text-xs font-semibold text-slate-400 uppercase tracking-wider">
+              {t('dashboard.metricProducts')}
+            </span>
             <div className="w-8 h-8 rounded-lg bg-blue-500/10 text-blue-400 flex items-center justify-center">
               <Cpu className="w-4 h-4" />
             </div>
           </div>
           <div className="text-2xl font-extrabold text-white">{loading ? '...' : stats.products}</div>
           <Link to="/products" className="text-[11px] text-blue-400 hover:underline flex items-center gap-1 font-semibold">
-            Manage Catalog <ArrowUpRight className="w-3 h-3" />
+            {t('dashboard.manageCatalog')} <ArrowUpRight className="w-3 h-3" />
           </Link>
         </div>
 
         <div className="p-5 rounded-2xl bg-slate-900 border border-slate-800 space-y-3">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-slate-400 uppercase tracking-wider">Hardware Categories</span>
+            <span className="text-xs font-semibold text-slate-400 uppercase tracking-wider">
+              {t('dashboard.metricCategories')}
+            </span>
             <div className="w-8 h-8 rounded-lg bg-cyan-500/10 text-cyan-400 flex items-center justify-center">
               <Database className="w-4 h-4" />
             </div>
           </div>
           <div className="text-2xl font-extrabold text-white">{loading ? '...' : stats.categories}</div>
           <Link to="/categories" className="text-[11px] text-cyan-400 hover:underline flex items-center gap-1 font-semibold">
-            View Categories <ArrowUpRight className="w-3 h-3" />
+            {t('dashboard.viewCategories')} <ArrowUpRight className="w-3 h-3" />
           </Link>
         </div>
 
         <div className="p-5 rounded-2xl bg-slate-900 border border-slate-800 space-y-3">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-slate-400 uppercase tracking-wider">Customer Orders</span>
+            <span className="text-xs font-semibold text-slate-400 uppercase tracking-wider">
+              {t('dashboard.metricOrders')}
+            </span>
             <div className="w-8 h-8 rounded-lg bg-emerald-500/10 text-emerald-400 flex items-center justify-center">
               <ShoppingBag className="w-4 h-4" />
             </div>
           </div>
           <div className="text-2xl font-extrabold text-white">{loading ? '...' : stats.orders}</div>
           <Link to="/orders" className="text-[11px] text-emerald-400 hover:underline flex items-center gap-1 font-semibold">
-            Review Orders <ArrowUpRight className="w-3 h-3" />
+            {t('dashboard.reviewOrders')} <ArrowUpRight className="w-3 h-3" />
           </Link>
         </div>
 
         <div className="p-5 rounded-2xl bg-slate-900 border border-slate-800 space-y-3">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-slate-400 uppercase tracking-wider">Knowledge Documents</span>
+            <span className="text-xs font-semibold text-slate-400 uppercase tracking-wider">
+              {t('dashboard.metricDocuments')}
+            </span>
             <div className="w-8 h-8 rounded-lg bg-purple-500/10 text-purple-400 flex items-center justify-center">
               <Bot className="w-4 h-4" />
             </div>
           </div>
           <div className="text-2xl font-extrabold text-white">{loading ? '...' : stats.documents}</div>
           <Link to="/documents" className="text-[11px] text-purple-400 hover:underline flex items-center gap-1 font-semibold">
-            Manage Documents <ArrowUpRight className="w-3 h-3" />
+            {t('dashboard.manageDocuments')} <ArrowUpRight className="w-3 h-3" />
           </Link>
         </div>
       </div>
 
-      {/* System Status Banner */}
-      <div className="p-4 rounded-xl bg-slate-900 border border-slate-800 flex flex-wrap items-center justify-between gap-4 text-xs">
-        <div className="flex items-center gap-6">
-          <div className="flex items-center gap-2">
-            <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse" />
-            <span className="text-slate-300 font-semibold">MongoDB:</span>
-            <span className="text-slate-400">Connected (tech_hardware_db)</span>
-          </div>
+      {/* Recent Orders Table — the legacy "System Status Banner"
+          (MongoDB / FastAPI / AI Assistant / Configure AI Engine) was
+          removed per A2: those rows leaked internal connection strings
+          and pointed at /ai-settings from a global banner. Metrics
+          above and the orders table below now stand on their own. */}
 
-          <div className="flex items-center gap-2">
-            <span className="w-2.5 h-2.5 rounded-full bg-cyan-400 animate-pulse" />
-            <span className="text-slate-300 font-semibold">FastAPI:</span>
-            <span className="text-slate-400">127.0.0.1:8000</span>
-          </div>
-
-          <div className="flex items-center gap-2">
-            <span className="w-2.5 h-2.5 rounded-full bg-purple-400 animate-pulse" />
-            <span className="text-slate-300 font-semibold">AI Assistant:</span>
-            <span className="text-slate-400">Ollama + Rule-based Advisory</span>
-          </div>
-        </div>
-
-        <Link
-          to="/ai-settings"
-          className="text-cyan-400 hover:text-cyan-300 font-semibold transition-colors"
-        >
-          Configure AI Engine →
-        </Link>
-      </div>
-
-      {/* Recent Orders Table */}
       <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden shadow-xl">
         <div className="p-5 border-b border-slate-800 flex items-center justify-between">
           <h3 className="text-sm font-bold text-white flex items-center gap-2">
             <ShoppingBag className="w-4 h-4 text-emerald-400" />
-            Recent Hardware Orders
+            {t('dashboard.recentTitle')}
           </h3>
           <Link to="/orders" className="text-xs text-blue-400 hover:underline font-semibold">
-            All Orders →
+            {t('dashboard.recentAll')} →
           </Link>
         </div>
 
@@ -162,28 +142,26 @@ export const Dashboard: React.FC = () => {
           <table className="w-full text-left text-xs border-collapse">
             <thead>
               <tr className="border-b border-slate-800 bg-slate-950/70 text-slate-400">
-                <th className="p-3.5 font-semibold">Order ID</th>
-                <th className="p-3.5 font-semibold">Items</th>
-                <th className="p-3.5 font-semibold">Total Amount</th>
-                <th className="p-3.5 font-semibold">Payment</th>
-                <th className="p-3.5 font-semibold">Status</th>
-                <th className="p-3.5 font-semibold">Date</th>
+                <th className="p-3.5 font-semibold">{t('dashboard.colOrderId')}</th>
+                <th className="p-3.5 font-semibold">{t('dashboard.colItems')}</th>
+                <th className="p-3.5 font-semibold">{t('dashboard.colTotal')}</th>
+                <th className="p-3.5 font-semibold">{t('dashboard.colPayment')}</th>
+                <th className="p-3.5 font-semibold">{t('dashboard.colStatus')}</th>
+                <th className="p-3.5 font-semibold">{t('dashboard.colDate')}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800/60 text-slate-300">
               {recentOrders.length === 0 ? (
                 <tr>
                   <td colSpan={6} className="p-6 text-center text-slate-500">
-                    No orders logged yet. Orders placed on the Sales Web will appear here immediately.
+                    {t('dashboard.recentEmpty')}
                   </td>
                 </tr>
               ) : (
                 recentOrders.map((order) => (
                   <tr key={order.id} className="hover:bg-slate-800/40">
                     <td className="p-3.5 font-mono text-cyan-400 font-semibold">{order.id}</td>
-                    <td className="p-3.5">
-                      {order.items?.length || 0} component(s)
-                    </td>
+                    <td className="p-3.5">{order.items?.length || 0} component(s)</td>
                     <td className="p-3.5 font-bold text-white">
                       ${order.total_amount?.toFixed(2)}
                     </td>

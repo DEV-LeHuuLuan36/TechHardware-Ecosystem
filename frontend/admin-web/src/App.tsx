@@ -8,7 +8,7 @@ import { Login } from './pages/Login';
 import { Dashboard } from './pages/Dashboard';
 import { Products } from './pages/Products';
 import { Categories } from './pages/Categories';
-import { Compatibility } from './pages/Compatibility';
+// A4 — /compatibility removed entirely.
 import { Orders } from './pages/Orders';
 import { Knowledge } from './pages/Knowledge';
 import { DocumentManager } from './pages/admin/DocumentManager';
@@ -22,8 +22,8 @@ import { Users } from './pages/Users';
 import { ChangePassword } from './pages/ChangePassword';
 
 // RBAC: map each route to its allowed roles.
-// Read-only routes (Dashboard, Compatibility, Knowledge read) are open to
-// every authenticated user. Mutation routes are restricted.
+// Read-only routes (Dashboard, Knowledge read) are open to every
+// authenticated user. Mutation routes are restricted.
 const ADMIN_ONLY: Role[] = [ROLES.SYSTEM_ADMIN];
 const ADMIN_OR_PRODUCT_ADMIN: Role[] = [ROLES.SYSTEM_ADMIN, ROLES.PRODUCT_ADMIN];
 const SALES_OR_HIGHER: Role[] = [
@@ -47,16 +47,6 @@ export const App: React.FC = () => {
             <ProtectedRoute>
               <AdminLayout>
                 <Dashboard />
-              </AdminLayout>
-            </ProtectedRoute>
-          }
-        />
-        <Route
-          path="/compatibility"
-          element={
-            <ProtectedRoute allowedRoles={SALES_OR_HIGHER}>
-              <AdminLayout>
-                <Compatibility />
               </AdminLayout>
             </ProtectedRoute>
           }
