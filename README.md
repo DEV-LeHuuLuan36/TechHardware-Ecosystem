@@ -113,6 +113,35 @@ Nếu môi trường không có internet, copy `backend/assets/llama31_tokenizer
 từ máy đã cài hoặc đặt biến `IPKSA_LLAMA_TOKENIZER_PATH` trỏ tới file đó
 (xem mục 2.1).
 
+### 3c. Public tunnel (Flutter app từ xa)
+
+Khi cần cho `sales_app` (Flutter) truy cập backend từ thiết bị thật,
+dùng Cloudflare **named tunnel** `ipksa` trỏ vào `https://api.devhuuluan36.id.vn`.
+Trên Windows có script `run-mobile.ps1` ở thư mục gốc repo:
+
+```powershell
+.\run-mobile.ps1
+```
+
+Script bật backend ở cổng 8000 với `TUNNEL_ENFORCE=1` (backend sẽ từ
+chối request không đến qua public tunnel URL) rồi chạy
+`cloudflared tunnel run ipksa`. Thứ tự tìm `cloudflared`:
+
+1. Trong `PATH` (`where cloudflared`).
+2. `D:\DoAn\cloudflared.exe`.
+
+Nếu không có ở cả hai, script in lỗi rõ ràng và thoát — không tự ý tải
+binary. Cloudflare tài khoản miễn phí giới hạn 1 named tunnel, nên khi
+tạo trên máy mới phải đăng nhập lại và cấp quyền cho DNS record
+`api.devhuuluan36.id.vn`.
+
+> **File `config.yml` của named tunnel — chứa tunnel ID + đường dẫn tới
+> cert.pem (credentials JSON) — nằm trên máy cá nhân, KHÔNG nằm trong
+> repo.** Đường dẫn mặc định Cloudflare là
+> `C:\Users\<user>\.cloudflared\config.yml`. Nếu muốn dùng thư mục
+> khác, đặt biến `TUNNEL_CONFIG` hoặc sửa dòng `cloudflared tunnel
+> run` trong `run-mobile.ps1`.
+
 ## 4. Seed dữ liệu mẫu
 
 Hệ thống cần 3 lệnh seed, theo đúng thứ tự:
