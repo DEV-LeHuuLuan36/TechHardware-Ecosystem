@@ -141,6 +141,30 @@ def _normalize_ws(s: str) -> str:
     return re.sub(r"\s+", " ", s or "").strip()
 
 
+# T5.11 — strip storage / size tokens from a normalised product phrase
+# before doing the R-set comparison.
+#
+# The LLM answer text mentions the *exact* variant the customer asked
+# about ("iPhone 18 Pro 512GB"), but the build's R-segments only carry
+# the parent product line ("iPhone 18 Pro 256GB"). The old direct
+# substring check flagged "iphone 18 pro 512gb" as hallucinated even
+# though the parent "iphone 18 pro" is in R. False positive.
+#
+# Stripping the storage token (``256gb``/``512gb``/``1tb``/``2tb``/``128gb``
+# …) on both sides lets "iphone 18 pro" match across the two phrases and
+# the warning drops. Non-storage numeric tokens (the model number
+# ``iphone 18``) are kept: those are part of the model_family and must
+# still differ to flag a true hallucination like "iphone 99".
+_STORAGE_RE = re.compile(
+    r"\b\d{1,4}\s?(?:gb|tb|mb|kb)\b", re.IGNORECASE
+)
+
+
+def _strip_storage_tokens(s: str) -> str:
+    r"""Remove ``\d+GB``/``\d+TB`` tokens; collapse the whitespace left behind."""
+    return _normalize_ws(_STORAGE_RE.sub("", s))
+
+
 def _to_vnd_number(s: str) -> int | None:
     cleaned = re.sub(r"[^0-9]", "", s)
     if not cleaned:
@@ -526,6 +550,16 @@ def _detect_hallucinated_products(
         return []
     valid = _candidate_model_families(build)
     valid_norm = {_strip_diacritics(_normalize_ws(v).lower()): v for v in valid if v}
+    # T5.11 — also normalise by stripping storage tokens (256GB / 512GB /
+    # 1TB …) so a variant mention in the answer ("iPhone 18 Pro 512GB")
+    # collapses to the same model_family head as the parent in the
+    # R-set ("iPhone 18 Pro 256GB"). Without this the regex-only
+    # ``phrase_norm in valid_norm`` check fires a false hallucination
+    # every time Sales asks about a specific storage variant.
+    valid_stripped = {
+        _strip_diacritics(_strip_storage_tokens(v).lower())
+        for v in valid if v
+    }
     if not valid_norm:
         return []
 
@@ -545,6 +579,15 @@ def _detect_hallucinated_products(
         if not phrase_norm:
             continue
         if phrase_norm in valid_norm:
+            continue
+        # T5.11 — storage-stripped fallback. If the LLM mentioned
+        # ``iPhone 18 Pro 512GB`` and R-set carries ``iPhone 18 Pro
+        # 256GB``, both phrases reduce to ``iphone 18 pro`` once the
+        # storage token is dropped, so accept it.
+        phrase_stripped = _strip_diacritics(
+            _strip_storage_tokens(phrase).lower()
+        )
+        if phrase_stripped and phrase_stripped in valid_stripped:
             continue
         # Variant: phrase starts with a known model_family head token
         # (e.g. "iPhone 99 Ultra" -> head "iphone" is in NOISE_TOKENS).

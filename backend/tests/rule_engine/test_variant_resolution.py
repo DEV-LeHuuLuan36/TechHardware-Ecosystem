@@ -70,8 +70,8 @@ async def test_case1_exact_variant_256gb_prices_30m():
         build_items=[{"product_id": product["id"], "variant_sku": v256["variant_sku"]}],
         qty=30,
     )
-    assert "30,000,000" in out
-    assert "35,000,000" not in out
+    assert "30.000.000" in out
+    assert "35.000.000" not in out
     assert "IP18P-256-XAM" in out
     assert "IP18P-512-BAC" not in out
 
@@ -91,8 +91,8 @@ async def test_case1_exact_variant_512gb_prices_35m():
         build_items=[{"product_id": product["id"], "variant_sku": v512["variant_sku"]}],
         qty=30,
     )
-    assert "35,000,000" in out
-    assert "30,000,000" not in out
+    assert "35.000.000" in out
+    assert "30.000.000" not in out
     assert "IP18P-512-BAC" in out
     assert "IP18P-256-XAM" not in out
 
@@ -131,8 +131,8 @@ async def test_case3_no_narrowing_enumerates_all_variants():
         build_items=[{"product_id": product["id"]}],
         qty=30,
     )
-    assert "30,000,000" in out
-    assert "35,000,000" in out
+    assert "30.000.000" in out
+    assert "35.000.000" in out
     assert "IP18P-256-XAM" in out
     assert "IP18P-512-BAC" in out
 
@@ -145,8 +145,8 @@ async def test_case4_no_match_variant_emits_clear_message():
         build_items=[{"product_id": product["id"], "variant_sku": "IP18P-1024-XANH"}],
         qty=1,
     )
-    assert "30,000,000" not in out
-    assert "35,000,000" not in out
+    assert "30.000.000" not in out
+    assert "35.000.000" not in out
     assert "Không tìm thấy biến thể" in out
     assert "IP18P-1024-XANH" in out
     assert "không thể định giá" in out
@@ -182,7 +182,7 @@ class TestCollectorVariantResolution:
         sku = self._call(product, storage=["1TB"], colors=[])
         assert sku is None
 
-    def test_storage_with_two_matching_variants_returns_none_for_enumeration(self):
+    def test_storage_with_two_matching_variants_same_price_collapses_to_one(self):
         product = {
             "id": "P_Y",
             "variants": [
@@ -190,6 +190,19 @@ class TestCollectorVariantResolution:
                  "price": 30_000_000.0},
                 {"variant_sku": "Y-256-BAC", "storage": "256GB", "color": "Bac",
                  "price": 30_000_000.0},
+            ],
+        }
+        sku = self._call(product, storage=["256GB"], colors=[])
+        assert sku == "Y-256-XAM"
+
+    def test_storage_with_two_matching_variants_different_price_returns_none(self):
+        product = {
+            "id": "P_Z",
+            "variants": [
+                {"variant_sku": "Z-256-XAM", "storage": "256GB", "color": "Xam",
+                 "price": 30_000_000.0},
+                {"variant_sku": "Z-256-BAC", "storage": "256GB", "color": "Bac",
+                 "price": 35_000_000.0},
             ],
         }
         sku = self._call(product, storage=["256GB"], colors=[])

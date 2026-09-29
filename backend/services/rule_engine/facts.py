@@ -105,7 +105,14 @@ def _product_version(product: Dict[str, Any]) -> Optional[int]:
 def _fmt_money(amount: Optional[float]) -> str:
     if amount is None:
         return "không áp dụng"
-    return f"{amount:,.0f}đ"
+    # T5.11 — switch the F-block to the Vietnamese dot-grouped format
+    # (``35.000.000đ``) instead of the comma-grouped ``35,000,000đ``.
+    # The validator reads numbers from the structured PricingResult list
+    # (T5.9-fix), not from this prose, so the format change cannot
+    # re-introduce the 2026-09-28 silent-breakage mode where the regex
+    # picked up the wrong numbers from unrelated products in the same
+    # F-block.
+    return f"{amount:,.0f}".replace(",", ".") + "đ"
 
 
 def _product_by_id(

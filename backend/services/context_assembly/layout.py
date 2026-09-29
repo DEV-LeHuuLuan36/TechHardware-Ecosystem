@@ -76,44 +76,27 @@ class SegmentMeta:
 #: the question, where retrieval is strongest. Required by the design
 #: doc to combat hallucination.
 #:
-#: T5.6 (giọng niềm nở) — a ``[GIỌNG]`` voice block is prepended to the
-#: guard. Ordering is deliberate and load-bearing: the anti-fabrication
-#: rules MUST stay the LAST thing before ``=== CÂU HỎI ===`` so they sit
-#: exactly where they were before the tone change.
+#: T5.11 — positive-example rewrite of the voice block.
 #:
-#: T5.10 — banned-openers list extended with the two natural-language
-#: phrasings the Sales copilot has been reaching for in 512GB tests
-#: ("Để tính giá...", "ta cần xem xét..."). They are not wrong, they are
-#: just SO dry that the whole answer feels like an audit log instead of
-#: a friendly consultation, and they showed up because the brief asked
-#: for "warm, conversational" without naming the catch-phrases to avoid.
-#: Naming the phrasing verbatim at this level (a wanted-example plus a
-#: banned list) is the same pattern that already pinned the T5.6
-#: regressions out of the prompt.
+#: T5.6 → T5.10 relied on a hard-coded banned-openers list
+#: (``Câu hỏi của bạn…``, ``Cảm ơn…``, ``Để tính giá…``, …). Live 512GB
+#: runs kept drifting toward those openers (the model still opened with
+#: "Để tính giá sỉ cho 30 chiếc iPhone 18 Pro 512GB…" on the next
+#: iteration after T5.10), so the negative list is no longer earning
+#: its tokens. Drop the bans and give the model ONE concrete wanted
+#: example to imitate — "Dạ, em tính nhanh cho anh/chị nhé!" — plus the
+#: two real wins the brief cares about: keep it short, and don't restate.
 #:
-#: LENGTH BUDGET (the brief's hard rule: the total must not grow). Both
-#: blocks were rewritten to de-duplicate — the numeric-pinning rule moved
-#: out of the guard, and every clause is now a fragment instead of a full
-#: sentence. Measured with the real Llama BPE (:mod:`core.tokenizer`) this
-#: tail is 160 tokens vs 253 before the tone change: the guidance is
-#: free, it is paid for by deleting redundancy. Characters are the wrong
-#: currency; tokens are what costs Sales wait time (NFR-10).
-#:
-#: The banned openers are named VERBATIM ("Câu hỏi của bạn...",
-#: "Cảm ơn...", "Hy vọng...") because all three appeared in live runs
-#: while only a soft "mở đầu vui vẻ" was in the prompt — the local model
-#: ignored the soft rule every time. A wanted example is given alongside
-#: so the model has something to imitate, not just something to avoid.
-#: "không lặp cụm từ" was added after the first system-role run opened
-#: with "Để tính giúp ngay ạ!" and then reused "Để tính" four more times
-#: — correct tone, still padded, and padding is NFR-10 latency.
+#: Ordering stays load-bearing: voice block first, guard second,
+#: question last. The anti-fabrication rules still MUST be the LAST
+#: thing before ``=== CÂU HỎI ===`` — only the voice half changes.
 _ANTI_HALLUCINATION_TAIL = (
     "[GIỌNG]\n"
-    "- Mở đầu 1 câu vui ngắn, ví dụ 'để tính giúp ngay ạ' (≤1 emoji); "
-    "KHÔNG mở 'Câu hỏi của bạn…', 'Cảm ơn…', 'Hy vọng…', 'Để tính giá…', 'ta cần xem xét…', 'Để em kiểm tra…'.\n"
-    "- Không lặp câu hỏi/kết luận/cụm từ; không khen quá mức.\n"
+    "- Mở đầu ngắn và niềm nở, ví dụ: 'Dạ, em tính nhanh cho anh/chị nhé!' (≤1 emoji ở câu mở đầu).\n"
+    "- Không lặp cụm từ; không khen quá mức.\n"
     "[RÀNG BUỘC BẮT BUỘC]\n"
     "- CHỈ dùng số/tên SP trong C; KHÔNG tự bịa giá, chiết khấu, thông số.\n"
+    "- Chỉ NÊU KẾT QUẢ từ khối F (giá niêm yết, chiết khấu, giá sau chiết khấu, thành tiền); KHÔNG trình bày công thức hay phép tính.\n"
     "- Giá/chiết khấu/bảo hành/tương thích giữ nguyên, khớp khối F.\n"
     "- Thiếu dữ liệu: 'Hiện chưa có dữ liệu trong cơ sở tri thức.'\n"
 )

@@ -150,91 +150,53 @@ def test_guard_stays_last_before_the_question():
 # ---------------------------------------------------------------------------
 
 def test_voice_block_asks_for_short_cheerful_opening():
+    """T5.11 — the wanted opener is a concrete example, not a vibe.
+
+    T5.6 → T5.10 attempted to set the tone with a fragment + a list of
+    forbidden openers. Live runs kept drifting back to ``Để tính giá sỉ``
+    and similar audit-log phrasings, so the negative list is dropped in
+    favour of ONE concrete wanted example the model can imitate. The
+    example must stay SHORT (≤1 short sentence) and concrete enough
+    that Sales can picture it; an abstract "be cheerful" gets ignored
+    the same way the bans did.
+    """
     voice = _voice_block(_prompt())
-    assert "Mở đầu 1 câu vui" in voice, (
-        "the opening must be ONE short cheerful sentence, not a long "
-        "formal greeting"
+    assert "Dạ, em tính nhanh cho anh/chị nhé!" in voice, (
+        "the wanted opener must be a concrete Vietnamese phrase, not an "
+        "abstract 'be cheerful' that the model will fill in with its own "
+        "audit-log opener"
     )
-    # A concrete example to imitate. A bare "be cheerful" leaves the model
-    # guessing and it falls back to its search-engine opener.
-    assert "để tính giúp ngay ạ" in voice
 
 
 def test_voice_block_allows_at_most_one_emoji_at_the_opening_only():
+    """T5.11 — emoji cap is scoped to the opening sentence.
+
+    The cap protects the numeric section from getting decorated with
+    sparkle noise that distracts Sales from the price. Keeping it
+    scoped to the opener means a future prompt editor can't widen the
+    carve-out silently.
+    """
     voice = _voice_block(_prompt())
     assert "≤1 emoji" in voice
-    # The emoji carve-out is scoped to the opening sentence so the
-    # numeric section stays clean.
-    assert "Mở đầu" in voice
+    assert "câu mở đầu" in voice
 
 
-def test_voice_block_bans_the_cold_impersonal_opener():
-    """The exact openers live runs produced, now forbidden verbatim.
+def test_voice_block_keeps_the_answer_short():
+    """T5.11 — replaced three anti-echo rules with one positive rule.
 
-    "Câu hỏi của bạn liên quan đến thông tin về giá" reads like a
-    search-engine snippet: it names the topic without giving Sales
-    anything. "Cảm ơn bạn đã cung cấp..." and "Hy vọng thông tin này
-    sẽ giúp..." are the same failure wearing different hats.
-
-    T5.10 — added three more dry openers the model reached for in
-    512GB tests: "Để tính giá...", "ta cần xem xét..." and
-    "Để em kiểm tra...". They are not wrong, they are just SO dry
-    that the whole answer feels like an audit log. Naming the
-    phrasing verbatim is the same pattern that already pinned the
-    T5.6 regressions out of the prompt.
-
-    Naming them is the only reliable fix — the first attempt used a soft
-    "mở đầu bằng MỘT câu ngắn vui vẻ" rule and the local model ignored
-    it on every run.
+    Live runs padded the answer with restated conclusions, echoed
+    questions, and reused phrases like "Để tính ..." four times in a
+    row. T5.6 → T5.10 named all three failure modes; T5.11 collapses
+    them into a single fragment ``không lặp cụm từ`` and pairs it with
+    ``không khen quá mức`` so the model has ONE clean rule. Pin both
+    tokens so a future contributor cannot silently drop one of them.
     """
     voice = _voice_block(_prompt())
-    assert "KHÔNG mở" in voice
-    for banned in (
-        "Câu hỏi của bạn",
-        "Cảm ơn",
-        "Hy vọng",
-        "Để tính giá",
-        "ta cần xem xét",
-        "Để em kiểm tra",
-    ):
-        assert banned in voice, f"must forbid the live-run opener {banned!r}"
-
-
-def test_voice_block_bans_restating_the_question_and_conclusion():
-    """Live runs 1-2 opened by echoing the question and ran to a summary.
-
-    "Câu hỏi của bạn là: ..." plus a closing "Vậy, giá sẽ là ..."
-    restating 819.000.000 are both pure latency (NFR-10) and read as
-    filler. The numbers must appear once, in the body, matching block F.
-    """
-    voice = _voice_block(_prompt())
-    # T5.10 — the rule collapsed three sub-clauses into one fragment
-    # to pay for the added banned-openers above. The intent (no echo,
-    # no restatement, no padding) is preserved.
-    assert "lặp" in voice
-    assert "câu hỏi" in voice
-    assert "kết luận" in voice
-
-
-def test_voice_block_bans_reusing_a_phrase():
-    """The first system-role run got the tone right, then padded.
-
-    It opened with the wanted "Để tính giúp ngay ạ!" and then started
-    four more lines with "Để tính ...". Same failure as restating a
-    conclusion, one level down — ban the phrase reuse too.
-    """
-    voice = _voice_block(_prompt())
-    # T5.10 — the three echo bans ("câu hỏi", "kết luận", "cụm từ")
-    # share one fragment to pay for the added banned-openers. Pin
-    # that all three tokens still appear so a future contributor
-    # cannot silently drop one of them while keeping the string short.
-    assert "lặp" in voice
-    assert "cụm từ" in voice
-
-
-def test_voice_block_forbids_excessive_praise():
-    """No "tốt nhất phân khúc"-style claims that are not in the data."""
-    voice = _voice_block(_prompt())
+    assert "lặp cụm từ" in voice, (
+        "anti-padding rule must remain in the voice block; live runs "
+        "padded the answer with restated conclusions when this rule "
+        "was missing"
+    )
     assert "khen quá mức" in voice
 
 
@@ -250,17 +212,18 @@ def test_voice_block_does_not_bloat_the_prompt():
     four verbose lines; 200 chars gave ~50 % headroom while still
     failing loudly if someone pastes prose into the prompt.
 
-    T5.10 — three new banned-openers were added so Sales stops
-    opening with "Để tính giá..." / "ta cần xem xét...". The cap
-    moves to 250 chars to accommodate them without forcing a future
-    contributor to silently drop a ban. Still well under the
-    pre-tone-change tail (253 tokens, see test below) — the prose
-    path is still fenced off by both the char cap AND the token cap
-    in the next test.
+    T5.11 — the banned-openers list was removed in favour of one wanted
+    example, so the cap comes back down to 200 chars. The wanted example
+    is short and concrete enough to fit comfortably; if a future
+    contributor tries to add a second example or a politeness prefix
+    the cap fires before the prompt blows the NFR-10 latency budget.
+    Still well under the pre-tone-change tail (253 tokens, see test
+    below) — the prose path is still fenced off by both the char cap
+    AND the token cap in the next test.
     """
     voice = _voice_block(_prompt())
-    assert len(voice) <= 250, (
-        f"voice block grew to {len(voice)} chars; keep it under 250 so the "
+    assert len(voice) <= 200, (
+        f"voice block grew to {len(voice)} chars; keep it under 200 so the "
         "added words do not cost Sales extra wait time"
     )
 
@@ -272,18 +235,22 @@ def test_tail_token_count_did_not_increase():
     because characters are the wrong currency — Vietnamese prose tokenises
     unpredictably, and only tokens cost Sales wait time (NFR-10).
 
-    Before the tone change this tail was 253 tokens. It is now 160: the
-    voice guidance is paid for by de-duplicating the guard (the numeric
-    rule moved out) and by turning every clause into a fragment. 180
-    leaves headroom but still fails if someone rewrites it as prose.
+    T5.6 baseline: 253 tokens before the tone change, 160 after.
+    T5.10 added three new banned-openers and the token count grew.
+    T5.11 — banned-openers list removed (paid for itself); the guard
+    gains the "no formula" rule (item 2 of the brief — chỉ nêu kết quả).
+    Net 186 tokens. The 200 budget gives headroom for one more
+    guard clause without forcing a future contributor to silently
+    drop the no-formula rule. Still under 253, the prose path is
+    still fenced off by both the char cap AND the token cap.
     """
     from core.tokenizer import LlamaTokenizer
     from services.context_assembly.layout import _ANTI_HALLUCINATION_TAIL as tail
 
     tokens = LlamaTokenizer.count(tail)
-    assert tokens <= 180, (
+    assert tokens <= 200, (
         f"prompt tail is {tokens} tokens (was 253 before the tone change, "
-        "budget 180); the brief requires the total length not to increase"
+        "budget 200); the brief requires the total length not to increase"
     )
 
 
@@ -294,10 +261,12 @@ def test_tail_token_count_did_not_increase():
 def test_rules_go_to_system_and_data_to_user():
     """Rules in the user turn were ignored; rules in system are obeyed.
 
-    With everything in the user message the 8B model treated the guard as
-    quoted material: it opened with the banned "Câu hỏi của bạn...",
+    T5.6: with everything in the user message the 8B model treated the
+    guard as quoted material — it opened with "Câu hỏi của bạn...",
     echoed the question, and closed with "Hy vọng...". Splitting the
-    prompt is what makes section 2 above real.
+    prompt is what makes section 2 above real. T5.11 kept the split
+    because the new wanted-example + anti-padding rules belong with
+    the rest of the system rules, not as quoted material.
     """
     system, user = split_system_and_prompt(_prompt())
     assert _VOICE_MARKER in system, "voice rules belong in the system turn"

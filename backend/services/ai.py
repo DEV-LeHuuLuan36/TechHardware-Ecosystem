@@ -514,34 +514,18 @@ class AIService:
                 [{"role": m.role, "content": m.content} for m in messages]
             )
 
-        # Find matching products for quick preview
-        recommended_products = []
-        user_query = messages[-1].content.lower() if messages else ""
-        db = get_database()
-        
-        search_kw = None
-        if "7600" in user_query:
-            search_kw = "7600"
-        elif "7800x3d" in user_query or "ryzen" in user_query or "am5" in user_query:
-            search_kw = "7800X3D"
-        elif "14900k" in user_query or "intel" in user_query or "lga1700" in user_query:
-            search_kw = "14900K"
-        elif "4080" in user_query or "rtx" in user_query or "card" in user_query:
-            search_kw = "4080"
-        elif "oled" in user_query or "màn hình" in user_query or "monitor" in user_query:
-            search_kw = "OLED"
-        elif "laptop" in user_query or "zephyrus" in user_query:
-            search_kw = "Zephyrus"
-
-        if db is not None and search_kw:
-            try:
-                cur = db["products"].find({"name": {"$regex": search_kw, "$options": "i"}}).limit(3)
-                items = await cur.to_list(length=3)
-                for it in items:
-                    it["id"] = str(it["_id"])
-                    recommended_products.append(ProductResponse(**it))
-            except Exception as e:
-                logger.debug(f"Could not load recommended products: {e}")
+        # T5.11 — recommended_products used to be filled by a hard-coded
+        # PC-component keyword switch (7600 / 7800X3D / 14900K / 4080 /
+        # OLED / Zephyrus). That logic is from the legacy PC-build domain
+        # and is silently wrong for the current phone/tablet/watch/
+        # accessory catalog — there is no iPhone 18 Pro in a 7800X3D
+        # regex. Replace it with an empty list until the Rule Engine
+        # exposes an "accessories compatible with the asked product"
+        # surface (out of scope for this commit). The QuickPreview card
+        # on the FE will simply not appear; it does not block the
+        # answer, which still cites the right product via the
+        # Rule-Engine F-block.
+        recommended_products: List[ProductResponse] = []
 
         return AIChatResponse(
             reply=reply,

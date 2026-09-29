@@ -130,7 +130,7 @@ class TestRenderFactsSections:
         assert "12 tháng" in text
         assert "TỒN KHO" in text
         assert "GIÁ & CHIẾT KHẤU" in text
-        assert "30,000,000đ" in text
+        assert "30.000.000đ" in text
 
     @pytest.mark.asyncio
     async def test_discontinued_emits_blocker_and_skips_pricing(self):

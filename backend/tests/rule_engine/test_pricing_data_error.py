@@ -206,7 +206,7 @@ async def test_fblock_renders_normal_price_when_no_data_error():
         product_id="P1", qty=1, list_price=30_000_000.0, data_error=False,
     )
     facts = _pricing_result_to_facts(result)
-    assert any("Giá niêm yết: 30,000,000đ" in f.text for f in facts)
+    assert any("Giá niêm yết: 30.000.000đ" in f.text for f in facts)
     assert not any("giá sản phẩm chưa hợp lệ" in f.text for f in facts)
 
 
