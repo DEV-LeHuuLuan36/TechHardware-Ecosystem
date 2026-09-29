@@ -8,8 +8,10 @@ import {
   Bot,
   Heart,
 } from 'lucide-react';
+import { useTranslation } from '../context/I18nContext';
 
 export const Footer: React.FC = () => {
+  const { t } = useTranslation();
   return (
     <footer className="bg-slate-950 text-slate-400 border-t border-slate-800 text-sm">
       <div className="border-b border-slate-900 bg-slate-900/50 py-8 px-4 sm:px-6 lg:px-8">
@@ -19,8 +21,8 @@ export const Footer: React.FC = () => {
               <ShieldCheck className="w-5 h-5" />
             </div>
             <div>
-              <h4 className="font-semibold text-slate-200 text-sm">100% Chính hãng</h4>
-              <p className="text-xs text-slate-400">Từ Apple, Samsung, Xiaomi, OPPO...</p>
+              <h4 className="font-semibold text-slate-200 text-sm">{t('footer.authenticTitle')}</h4>
+              <p className="text-xs text-slate-400">{t('footer.authenticDesc')}</p>
             </div>
           </div>
           <div className="flex items-center gap-3">
@@ -28,8 +30,8 @@ export const Footer: React.FC = () => {
               <Truck className="w-5 h-5" />
             </div>
             <div>
-              <h4 className="font-semibold text-slate-200 text-sm">Giao hàng nhanh</h4>
-              <p className="text-xs text-slate-400">Đóng gói cẩn thận cho thiết bị điện tử</p>
+              <h4 className="font-semibold text-slate-200 text-sm">{t('footer.shippingTitle')}</h4>
+              <p className="text-xs text-slate-400">{t('footer.shippingDesc')}</p>
             </div>
           </div>
           <div className="flex items-center gap-3">
@@ -37,8 +39,8 @@ export const Footer: React.FC = () => {
               <RefreshCcw className="w-5 h-5" />
             </div>
             <div>
-              <h4 className="font-semibold text-slate-200 text-sm">Đổi trả 30 ngày</h4>
-              <p className="text-xs text-slate-400">1 đổi 1 nếu lỗi nhà sản xuất</p>
+              <h4 className="font-semibold text-slate-200 text-sm">{t('footer.returnsTitle')}</h4>
+              <p className="text-xs text-slate-400">{t('footer.returnsDesc')}</p>
             </div>
           </div>
           <div className="flex items-center gap-3">
@@ -46,8 +48,8 @@ export const Footer: React.FC = () => {
               <Bot className="w-5 h-5" />
             </div>
             <div>
-              <h4 className="font-semibold text-slate-200 text-sm">Trợ lý AI có căn cứ</h4>
-              <p className="text-xs text-slate-400">Tư vấn phụ kiện & báo giá sỉ 24/7</p>
+              <h4 className="font-semibold text-slate-200 text-sm">{t('footer.aiTitle')}</h4>
+              <p className="text-xs text-slate-400">{t('footer.aiDesc')}</p>
             </div>
           </div>
         </div>
@@ -60,45 +62,44 @@ export const Footer: React.FC = () => {
               <Smartphone className="w-5 h-5" />
             </div>
             <span className="text-lg font-bold text-white tracking-tight">
-              Tech<span className="text-cyan-400">Store</span>
+              {t('common.brand').slice(0, 4)}<span className="text-cyan-400">{t('common.brand').slice(4)}</span>
             </span>
           </div>
           <p className="text-xs text-slate-400 leading-relaxed mb-4">
-            Thiết bị công nghệ nguyên bộ — điện thoại, laptop, đồng hồ, tai nghe, phụ kiện.
-            Tư vấn có căn cứ bằng Rule Engine.
+            {t('footer.tagline')}
           </p>
           <div className="text-xs text-slate-500">
-            FastAPI · MongoDB · React · Tailwind · Ollama
+            {t('footer.stack')}
           </div>
         </div>
 
         <div>
-          <h5 className="font-semibold text-slate-200 mb-3 text-xs uppercase tracking-wider">Danh mục</h5>
+          <h5 className="font-semibold text-slate-200 mb-3 text-xs uppercase tracking-wider">{t('footer.catHeading')}</h5>
           <ul className="space-y-2 text-xs">
-            <li><Link to="/lookup?category=phone" className="hover:text-cyan-400 transition-colors">Điện thoại</Link></li>
-            <li><Link to="/lookup?category=tablet" className="hover:text-cyan-400 transition-colors">Máy tính bảng</Link></li>
-            <li><Link to="/lookup?category=laptop" className="hover:text-cyan-400 transition-colors">Laptop</Link></li>
-            <li><Link to="/lookup?category=watch" className="hover:text-cyan-400 transition-colors">Đồng hồ thông minh</Link></li>
-            <li><Link to="/lookup?category=earphone" className="hover:text-cyan-400 transition-colors">Tai nghe</Link></li>
-            <li><Link to="/lookup?category=accessory" className="hover:text-cyan-400 transition-colors">Phụ kiện</Link></li>
+            <li><Link to="/lookup?category=phone" className="hover:text-cyan-400 transition-colors">{t('footer.catPhone')}</Link></li>
+            <li><Link to="/lookup?category=tablet" className="hover:text-cyan-400 transition-colors">{t('footer.catTablet')}</Link></li>
+            <li><Link to="/lookup?category=laptop" className="hover:text-cyan-400 transition-colors">{t('footer.catLaptop')}</Link></li>
+            <li><Link to="/lookup?category=watch" className="hover:text-cyan-400 transition-colors">{t('footer.catWatch')}</Link></li>
+            <li><Link to="/lookup?category=earphone" className="hover:text-cyan-400 transition-colors">{t('footer.catEarphone')}</Link></li>
+            <li><Link to="/lookup?category=accessory" className="hover:text-cyan-400 transition-colors">{t('footer.catAccessory')}</Link></li>
           </ul>
         </div>
 
         <div>
-          <h5 className="font-semibold text-slate-200 mb-3 text-xs uppercase tracking-wider">Công cụ Sales</h5>
+          <h5 className="font-semibold text-slate-200 mb-3 text-xs uppercase tracking-wider">{t('footer.salesToolsHeading')}</h5>
           <ul className="space-y-2 text-xs">
-            <li><Link to="/assistant" className="text-blue-400 hover:text-blue-300 font-semibold transition-colors">Trợ lý AI</Link></li>
-            <li><Link to="/lookup" className="hover:text-cyan-400 transition-colors">Tra cứu sản phẩm</Link></li>
-            <li><Link to="/quote" className="hover:text-cyan-400 transition-colors">Báo giá số lượng lớn</Link></li>
-            <li><Link to="/content" className="hover:text-cyan-400 transition-colors">Soạn nội dung</Link></li>
-            <li><a href="http://127.0.0.1:8000/docs" target="_blank" rel="noreferrer" className="hover:text-cyan-400 transition-colors">Tài liệu Backend</a></li>
+            <li><Link to="/assistant" className="text-blue-400 hover:text-blue-300 font-semibold transition-colors">{t('header.navAssistant')}</Link></li>
+            <li><Link to="/lookup" className="hover:text-cyan-400 transition-colors">{t('header.navLookup')} {t('footer.catPhone').toLowerCase()}</Link></li>
+            <li><Link to="/quote" className="hover:text-cyan-400 transition-colors">{t('header.navQuote')}</Link></li>
+            <li><Link to="/content" className="hover:text-cyan-400 transition-colors">{t('header.navContent')}</Link></li>
+            <li><a href="http://127.0.0.1:8000/docs" target="_blank" rel="noreferrer" className="hover:text-cyan-400 transition-colors">{t('footer.docsCta')}</a></li>
           </ul>
         </div>
 
         <div>
-          <h5 className="font-semibold text-slate-200 mb-3 text-xs uppercase tracking-wider">Quản trị</h5>
+          <h5 className="font-semibold text-slate-200 mb-3 text-xs uppercase tracking-wider">{t('footer.adminHeading')}</h5>
           <p className="text-xs text-slate-400 mb-3">
-            Quản lý kho, thông số, kho tri thức và cấu hình AI trên cổng Admin.
+            {t('footer.adminDesc')}
           </p>
           <a
             href="http://127.0.0.1:5174"
@@ -106,13 +107,13 @@ export const Footer: React.FC = () => {
             rel="noreferrer"
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-medium transition-colors"
           >
-            Admin Dashboard →
+            {t('footer.openAdminCta')}
           </a>
         </div>
       </div>
 
       <div className="border-t border-slate-900 py-6 px-4 text-center text-xs text-slate-500">
-        <p>© {new Date().getFullYear()} TechStore. All rights reserved.</p>
+        <p>{t('footer.copyright').replace('{year}', String(new Date().getFullYear()))}</p>
       </div>
     </footer>
   );

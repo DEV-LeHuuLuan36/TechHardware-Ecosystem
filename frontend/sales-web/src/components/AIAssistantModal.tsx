@@ -16,6 +16,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { aiAPI } from '../services/api';
+import { useTranslation } from '../context/I18nContext';
 
 interface AIAssistantModalProps {
   isOpen: boolean;
@@ -30,81 +31,27 @@ interface ChatMessage {
 
 type CopilotMode = 'qa' | 'customer_reply' | 'sales_script' | 'marketing_content';
 
-const MODE_CONFIGS: Record<
-  CopilotMode,
-  {
-    label: string;
-    icon: React.ElementType;
-    description: string;
-    quickPrompts: string[];
-    placeholder: string;
-    welcomeMessage: string;
-  }
-> = {
-  qa: {
-    label: 'Tư vấn Sản phẩm & Phụ kiện',
-    icon: MessageSquareText,
-    description: 'Tra cứu thiết bị công nghệ nguyên bộ, phụ kiện tương thích, giá sỉ và bảo hành',
-    placeholder: 'Hỏi về iPhone 18 Pro, ốp tương thích, báo giá sỉ...',
-    welcomeMessage:
-      'Xin chào! Tôi là trợ lý tư vấn thiết bị công nghệ nguyên bộ.\n\nTôi có thể tra cứu sản phẩm (iPhone, Galaxy, MacBook, Xiaomi, OPPO...), kiểm tra tương thích phụ kiện (ốp, dây đồng hồ, củ sạc, cáp), báo giá sỉ theo bậc và tư vấn bảo hành chính hãng / nhập khẩu.\n\nBạn cần hỗ trợ gì?',
-    quickPrompts: [
-      'iPhone 18 Pro có ốp nào chính hãng?',
-      'Báo giá 30 chiếc iPhone 18 Pro 256GB kèm ốp',
-      'Dây đồng hồ 42mm có lắp được vào Apple Watch 46mm không?',
-      'Củ sạc 20W có sạc được iPhone 18 Pro không?',
-    ],
-  },
-  customer_reply: {
-    label: 'Soạn phản hồi gửi khách',
-    icon: Mail,
-    description: 'Tự động tạo câu trả lời chuyên nghiệp, đầy đủ thông số, báo giá và cam kết bảo hành',
-    placeholder: 'Nhập câu hỏi hoặc yêu cầu của khách hàng cần soạn phản hồi...',
-    welcomeMessage:
-      'Chế độ **Soạn câu trả lời gửi khách hàng** (Customer Reply Generator).\n\nHãy dán câu hỏi hoặc nhu cầu của khách vào khung bên dưới, AI sẽ tự động tạo thư/tin nhắn tư vấn lịch sự, chuẩn kỹ thuật, báo giá ưu đãi và cam kết bảo hành 1 đổi 1 để bạn gửi ngay cho khách hàng!',
-    quickPrompts: [
-      'Khách hỏi: "Báo giá sỉ 30 chiếc iPhone 18 Pro 256GB, có kèm ốp chính hãng không?"',
-      'Khách hỏi: "Củ sạc 20W có sạc nhanh được cho iPhone 18 Pro không?"',
-      'Khách hỏi: "Công ty tôi cần mua 3 bộ MacBook cho phòng kế toán, có chiết khấu gì không?"',
-      'Khách hỏi: "Bảo hành màn hình Apple Studio Display thế nào nếu có điểm chết?"',
-    ],
-  },
-  sales_script: {
-    label: 'Kịch bản Bán hàng & Chốt Sale',
-    icon: FileText,
-    description: 'Khai thác nhu cầu, kỹ thuật xử lý từ chối (Objection Handling) và chiến thuật chốt deal',
-    placeholder: 'Nhập tình huống bán hàng hoặc băn khoăn của khách hàng...',
-    welcomeMessage:
-      'Chế độ **Kịch bản Bán hàng & Xử lý từ chối** (Sales Script Generator).\n\nCung cấp các bước: Khai thác nhu cầu, Đề xuất cấu hình phù hợp, Kỹ thuật xử lý từ chối thuyết phục (ví dụ: vì sao nên mua phụ kiện chính hãng) và Kỹ thuật chốt sale kèm mã giảm giá.',
-    quickPrompts: [
-      'Khách muốn giữ lại sạc cũ để tiết kiệm khi mua iPhone 18 Pro',
-      'Khách phân vân giữa iPhone 18 Pro và Galaxy S26 Ultra',
-      'Khách chê giá phụ kiện chính hãng cao so với ngân sách dự kiến',
-      'Kịch bản chốt sale trọn bộ 5 phụ kiện Apple nhận ưu đãi COMBO5',
-    ],
-  },
-  marketing_content: {
-    label: 'Nội dung Marketing & Khuyến mãi',
-    icon: Megaphone,
-    description: 'Tạo bài đăng Fanpage, Website hấp dẫn, làm nổi bật thông số độc quyền và ưu đãi',
-    placeholder: 'Nhập sản phẩm hoặc chương trình khuyến mãi cần viết bài quảng cáo...',
-    welcomeMessage:
-      'Chế độ **Tạo nội dung Marketing & Quảng cáo** (Marketing Content Generator).\n\nTạo bài viết truyền thông mạng xã hội lôi cuốn, có tiêu đề giật tít, làm nổi bật thông số sản phẩm, gói ưu đãi giảm giá và lời kêu gọi hành động (CTA) chuyển đổi cao.',
-    quickPrompts: [
-      'Bài đăng Facebook giới thiệu iPhone 18 Pro 256GB kèm ốp chính hãng',
-      'Post ưu đãi mã COMBO5 giảm 10% cho đơn hàng phụ kiện cuối tuần',
-      'Bài viết so sánh Apple Watch Series 11 và Galaxy Watch 7 dành cho người chạy bộ',
-      'Giới thiệu laptop MacBook Air M4 cho sinh viên và lập trình viên',
-    ],
-  },
+const MODE_KEYS: Record<CopilotMode, string> = {
+  qa: 'copilot.qa',
+  customer_reply: 'copilot.customerReply',
+  sales_script: 'copilot.salesScript',
+  marketing_content: 'copilot.marketing',
+};
+
+const MODE_ICON: Record<CopilotMode, React.ElementType> = {
+  qa: MessageSquareText,
+  customer_reply: Mail,
+  sales_script: FileText,
+  marketing_content: Megaphone,
 };
 
 export const AIAssistantModal: React.FC<AIAssistantModalProps> = ({ isOpen, onClose }) => {
+  const { t } = useTranslation();
   const [currentMode, setCurrentMode] = useState<CopilotMode>('qa');
   const [messages, setMessages] = useState<ChatMessage[]>([
     {
       role: 'assistant',
-      content: MODE_CONFIGS.qa.welcomeMessage,
+      content: t('copilot.qaWelcome'),
       mode: 'qa',
     },
   ]);
@@ -113,6 +60,18 @@ export const AIAssistantModal: React.FC<AIAssistantModalProps> = ({ isOpen, onCl
   const [error, setError] = useState<string | null>(null);
   const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
+
+  // Reload the welcome message whenever locale changes so the initial
+  // assistant message tracks the active dictionary.
+  useEffect(() => {
+    setMessages((prev) => {
+      const head = prev[0];
+      if (!head || head.role !== 'assistant') return prev;
+      const updated = [...prev];
+      updated[0] = { ...head, content: t('copilot.qaWelcome') };
+      return updated;
+    });
+  }, [t]);
 
   const scrollToBottom = () => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -128,11 +87,15 @@ export const AIAssistantModal: React.FC<AIAssistantModalProps> = ({ isOpen, onCl
 
   const handleModeChange = (mode: CopilotMode) => {
     setCurrentMode(mode);
+    const modeLabel = t(MODE_KEYS[mode]);
+    const welcome = t(`${MODE_KEYS[mode]}.welcome`);
     setMessages((prev) => [
       ...prev,
       {
         role: 'assistant',
-        content: `🔄 **Đã chuyển sang chế độ: ${MODE_CONFIGS[mode].label}**\n\n${MODE_CONFIGS[mode].welcomeMessage}`,
+        content: t('copilot.modeSwitchNotice', '🔄 **Đã chuyển sang chế độ: {label}**\n\n{welcome}')
+          .replace('{label}', modeLabel)
+          .replace('{welcome}', welcome),
         mode,
       },
     ]);
@@ -181,20 +144,19 @@ export const AIAssistantModal: React.FC<AIAssistantModalProps> = ({ isOpen, onCl
         });
       }
 
-      const botReply = res.data.reply || res.data.response || 'Đã xử lý thông tin thành công.';
+      const botReply = res.data.reply || res.data.response || t('copilot.fallbackOk');
       setMessages((prev) => [
         ...prev,
         { role: 'assistant', content: botReply, mode: currentMode },
       ]);
     } catch (err: any) {
       console.error('AI chat error:', err);
-      setError('Không thể kết nối đến AI Copilot. Vui lòng đảm bảo backend FastAPI đang hoạt động.');
+      setError(t('copilot.errorConnect'));
       setMessages((prev) => [
         ...prev,
         {
           role: 'assistant',
-          content:
-            '⚠️ Có lỗi xảy ra trong quá trình xử lý tri thức. Vui lòng kiểm tra dịch vụ backend hoặc mô hình Ollama.',
+          content: t('copilot.errorAssistantFallback'),
           mode: currentMode,
         },
       ]);
@@ -207,14 +169,21 @@ export const AIAssistantModal: React.FC<AIAssistantModalProps> = ({ isOpen, onCl
     setMessages([
       {
         role: 'assistant',
-        content: MODE_CONFIGS[currentMode].welcomeMessage,
+        content: t(`${MODE_KEYS[currentMode]}.welcome`),
         mode: currentMode,
       },
     ]);
     setError(null);
   };
 
-  const activeConfig = MODE_CONFIGS[currentMode];
+  const activeConfig = {
+    label: t(MODE_KEYS[currentMode]),
+    placeholder: t(`${MODE_KEYS[currentMode]}.placeholder`),
+    quickPrompts: ([0, 1, 2, 3] as const).map((i) =>
+      t(`${MODE_KEYS[currentMode]}.prompt${i + 1}`),
+    ),
+  };
+  const ActiveIcon = MODE_ICON[currentMode];
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/85 backdrop-blur-md animate-fadeIn">
@@ -228,14 +197,14 @@ export const AIAssistantModal: React.FC<AIAssistantModalProps> = ({ isOpen, onCl
             <div>
               <div className="flex items-center gap-2">
                 <h3 className="font-bold text-slate-100 text-sm sm:text-base">
-                  SME Sales & Product Knowledge Copilot
+                  {t('copilot.brandTitle')}
                 </h3>
                 <span className="text-[10px] bg-cyan-500/10 text-cyan-400 border border-cyan-500/20 px-2 py-0.5 rounded-full font-semibold flex items-center gap-1">
-                  <Zap className="w-2.5 h-2.5" /> Ollama Local (Llama 3.1)
+                  <Zap className="w-2.5 h-2.5" /> {t('copilot.brandTag')}
                 </span>
               </div>
               <p className="text-xs text-slate-400">
-                In-Context Long Knowledge: Specs, Compatibility, Pricing & Sales Automation
+                {t('copilot.brandSubtitle')}
               </p>
             </div>
           </div>
@@ -245,7 +214,7 @@ export const AIAssistantModal: React.FC<AIAssistantModalProps> = ({ isOpen, onCl
               onClick={handleClear}
               type="button"
               className="p-1.5 rounded-lg text-slate-400 hover:text-slate-200 hover:bg-slate-800 transition-colors"
-              title="Đặt lại cuộc trò chuyện"
+              title={t('copilot.reset')}
             >
               <RotateCcw className="w-4 h-4" />
             </button>
@@ -253,6 +222,7 @@ export const AIAssistantModal: React.FC<AIAssistantModalProps> = ({ isOpen, onCl
               onClick={onClose}
               type="button"
               className="p-1.5 rounded-lg text-slate-400 hover:text-slate-200 hover:bg-slate-800 transition-colors"
+              title={t('common.close')}
             >
               <X className="w-5 h-5" />
             </button>
@@ -261,9 +231,9 @@ export const AIAssistantModal: React.FC<AIAssistantModalProps> = ({ isOpen, onCl
 
         {/* Mode Selector Tabs */}
         <div className="px-4 py-2 bg-slate-950/60 border-b border-slate-800/80 flex items-center gap-2 overflow-x-auto scrollbar-none">
-          {(Object.keys(MODE_CONFIGS) as CopilotMode[]).map((modeKey) => {
-            const cfg = MODE_CONFIGS[modeKey];
-            const Icon = cfg.icon;
+          {(Object.keys(MODE_KEYS) as CopilotMode[]).map((modeKey) => {
+            const cfg = t(MODE_KEYS[modeKey]);
+            const Icon = MODE_ICON[modeKey];
             const isActive = currentMode === modeKey;
             return (
               <button
@@ -276,7 +246,7 @@ export const AIAssistantModal: React.FC<AIAssistantModalProps> = ({ isOpen, onCl
                 }`}
               >
                 <Icon className="w-3.5 h-3.5" />
-                <span>{cfg.label}</span>
+                <span>{cfg}</span>
               </button>
             );
           })}
@@ -308,7 +278,7 @@ export const AIAssistantModal: React.FC<AIAssistantModalProps> = ({ isOpen, onCl
                   <button
                     onClick={() => handleCopy(m.content, idx)}
                     className="absolute top-2 right-2 p-1 rounded bg-slate-700/60 hover:bg-slate-700 text-slate-300 hover:text-white transition-opacity opacity-0 group-hover:opacity-100 cursor-pointer"
-                    title="Sao chép nội dung"
+                    title={t('copilot.copy')}
                   >
                     {copiedIdx === idx ? (
                       <Check className="w-3.5 h-3.5 text-emerald-400" />
@@ -328,7 +298,8 @@ export const AIAssistantModal: React.FC<AIAssistantModalProps> = ({ isOpen, onCl
               </div>
               <div className="bg-slate-800/90 border border-slate-700 rounded-2xl px-4 py-3 flex items-center gap-2 text-xs text-slate-400">
                 <span className="animate-pulse">
-                  Đang xử lý tri thức với Llama-3.1-8B local qua Ollama...
+                  <ActiveIcon className="w-3 h-3 inline mr-1" />
+                  {t('copilot.thinking')}
                 </span>
               </div>
             </div>
@@ -348,7 +319,7 @@ export const AIAssistantModal: React.FC<AIAssistantModalProps> = ({ isOpen, onCl
         <div className="px-5 py-2.5 bg-slate-950/80 border-t border-slate-800/80">
           <div className="text-[11px] font-semibold text-slate-400 mb-1.5 flex items-center gap-1.5">
             <Cpu className="w-3.5 h-3.5 text-cyan-400" />
-            <span>Gợi ý tác vụ nhanh ({activeConfig.label}):</span>
+            <span>{t('copilot.quickPromptsTitle', 'Gợi ý tác vụ nhanh ({label}):').replace('{label}', activeConfig.label)}</span>
           </div>
           <div className="flex gap-2 overflow-x-auto pb-1 scrollbar-none">
             {activeConfig.quickPrompts.map((prompt, idx) => (
@@ -385,7 +356,7 @@ export const AIAssistantModal: React.FC<AIAssistantModalProps> = ({ isOpen, onCl
               type="submit"
               disabled={!input.trim() || loading}
               className="p-2.5 bg-blue-600 hover:bg-blue-500 disabled:bg-slate-800 disabled:text-slate-600 text-white rounded-xl shadow transition-all cursor-pointer flex items-center justify-center"
-              title="Gửi câu hỏi"
+              title={t('copilot.send')}
             >
               <Send className="w-4 h-4" />
             </button>

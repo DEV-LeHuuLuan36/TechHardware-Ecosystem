@@ -27,6 +27,7 @@ import {
 } from 'lucide-react';
 import { contentAPI, productsAPI, getErrorMessage } from '../services/api';
 import { SpecPreviewCard } from '../components/SpecPreviewCard';
+import { useTranslation } from '../context/I18nContext';
 
 type MarketingType = 'marketing_post' | 'marketing_description';
 type Tone =
@@ -58,27 +59,28 @@ interface ProductOption {
   model_family: string;
 }
 
-const TYPE_LABEL: Record<MarketingType, string> = {
-  marketing_post: 'Bài Facebook',
-  marketing_description: 'Mô tả sản phẩm',
+const TYPE_LABEL_KEY: Record<MarketingType, string> = {
+  marketing_post: 'marketingStudio.typePost',
+  marketing_description: 'marketingStudio.typeDescription',
 };
 
-const TONE_LABEL: Record<Tone, string> = {
-  friendly: 'Thân thiện',
-  formal: 'Trang trọng',
-  concise: 'Ngắn gọn',
-  persuasive: 'Thuyết phục',
-  informative: 'Thông tin',
-  playful: 'Vui nhộn',
+const TONE_LABEL_KEY: Record<Tone, string> = {
+  friendly: 'marketingStudio.toneFriendly',
+  formal: 'marketingStudio.toneFormal',
+  concise: 'marketingStudio.toneConcise',
+  persuasive: 'marketingStudio.tonePersuasive',
+  informative: 'marketingStudio.toneInformative',
+  playful: 'marketingStudio.tonePlayful',
 };
 
-const CHANNEL_LABEL: Record<Channel, string> = {
-  facebook: 'Facebook / Fanpage',
-  website: 'Website',
-  zalo: 'Zalo OA',
+const CHANNEL_LABEL_KEY: Record<Channel, string> = {
+  facebook: 'marketingStudio.channelFacebook',
+  website: 'marketingStudio.channelWebsite',
+  zalo: 'marketingStudio.channelZalo',
 };
 
 export const MarketingStudio: React.FC = () => {
+  const { t } = useTranslation();
   const [contentType, setContentType] = useState<MarketingType>('marketing_post');
   const [tone, setTone] = useState<Tone>('persuasive');
   const [channel, setChannel] = useState<Channel>('facebook');
@@ -97,8 +99,6 @@ export const MarketingStudio: React.FC = () => {
   const [toast, setToast] = useState<string | null>(null);
   const [drafts, setDrafts] = useState<DraftItem[]>([]);
 
-  // Load the first 50 products for the picker — enough for picker UX
-  // without pulling the entire catalogue (60 products seeded).
   useEffect(() => {
     void (async () => {
       setProductsLoading(true);
@@ -125,8 +125,8 @@ export const MarketingStudio: React.FC = () => {
 
   useEffect(() => {
     if (!toast) return;
-    const t = setTimeout(() => setToast(null), 2400);
-    return () => clearTimeout(t);
+    const timer = setTimeout(() => setToast(null), 2400);
+    return () => clearTimeout(timer);
   }, [toast]);
 
   async function loadDrafts() {
@@ -156,20 +156,17 @@ export const MarketingStudio: React.FC = () => {
   function handleGenerate() {
     const query = sourceQuery.trim();
     if (!query || query.length < 5) {
-      setError('Nhập ít nhất 5 ký tự mô tả yêu cầu.');
+      setError(t('marketingStudio.minQuery'));
       return;
     }
     if (contentType === 'marketing_post') {
       if (selectedProductIds.length === 0) {
-        setError(
-          'Bài Facebook cần ít nhất một sản phẩm đích để BR-09 validator ' +
-            'đối chiếu thông số. Hãy chọn sản phẩm bên dưới.',
-        );
+        setError(t('marketingStudio.errorNoProductPost'));
         return;
       }
     } else {
       if (!targetProductId) {
-        setError('Mô tả sản phẩm cần đúng một sản phẩm đích.');
+        setError(t('marketingStudio.errorNoProductDescription'));
         return;
       }
     }
@@ -187,8 +184,8 @@ export const MarketingStudio: React.FC = () => {
             contentType === 'marketing_post'
               ? selectedProductIds
               : targetProductId
-              ? [targetProductId]
-              : undefined,
+                ? [targetProductId]
+                : undefined,
           target_product_id:
             contentType === 'marketing_description'
               ? targetProductId
@@ -201,32 +198,26 @@ export const MarketingStudio: React.FC = () => {
         setSpecWarnings(data.spec_warnings || []);
         await loadDrafts();
         if (data.outcome === 'NO_DATA') {
-          setToast('Hệ thống chưa có dữ liệu duyệt cho câu hỏi này (BR-08).');
+          setToast(t('marketingStudio.toastNoData'));
         } else if (data.outcome === 'CORRECTED') {
-          // fix — BR-09 BLOCKING behaviour. The validator physically
-          // rewrote fabricated specs (A14 Bionic → A19 Pro, 128GB →
-          // 256GB / 512GB) and escalated outcome to CORRECTED. Sales
-          // must see the message changed, not just a count.
           const sw = data.spec_warnings || [];
           const n = sw.length;
           setToast(
             n > 0
-              ? `Đã sửa ${n} thông số không khớp dữ liệu.`
-              : 'Đã tự sửa nội dung theo dữ liệu hệ thống.',
+              ? t('marketingStudio.toastCorrectedWith', '{n}').replace('{n}', String(n))
+              : t('marketingStudio.toastCorrectedSilent'),
           );
         } else if ((data.spec_warnings || []).length > 0) {
-          setToast(
-            `Đã tạo bản nháp, ${data.spec_warnings.length} cảnh báo BR-09.`,
-          );
+          setToast(t('marketingStudio.toastWarn', '{n}').replace('{n}', String(data.spec_warnings.length)));
         } else {
-          setToast('Đã tạo bản nháp.');
+          setToast(t('marketingStudio.toastCreated'));
         }
       } catch (e: any) {
         const detail = getErrorMessage(e);
         if (e?.response?.status === 422 && detail) {
-          setError(`422: ${detail}`);
+          setError(t('marketingStudio.error422', '422: {detail}').replace('{detail}', detail));
         } else {
-          setError(detail || 'Không tạo được nội dung. Thử lại hoặc kiểm tra Ollama.');
+          setError(detail || t('marketingStudio.errorGenerate'));
         }
       } finally {
         setLoading(false);
@@ -242,10 +233,10 @@ export const MarketingStudio: React.FC = () => {
         content: editableContent,
         title: null,
       });
-      setToast('Đã lưu bản Sales sửa.');
+      setToast(t('marketingStudio.toastSaved'));
       await loadDrafts();
     } catch (e: any) {
-      setError(getErrorMessage(e, 'Lưu thất bại.'));
+      setError(getErrorMessage(e, t('marketingStudio.errorSave')));
     } finally {
       setSaving(false);
     }
@@ -255,9 +246,9 @@ export const MarketingStudio: React.FC = () => {
     if (!editableContent) return;
     try {
       await navigator.clipboard.writeText(editableContent);
-      setToast('Đã sao chép vào clipboard.');
+      setToast(t('marketingStudio.toastCopied'));
     } catch {
-      setError('Trình duyệt chặn copy. Bôi đen và Ctrl+C thủ công.');
+      setError(t('marketingStudio.errorCopy'));
     }
   }
 
@@ -268,7 +259,7 @@ export const MarketingStudio: React.FC = () => {
     setEditableContent(d.content_final || d.content_generated);
     setSourceQuery(d.source_query);
     setSpecWarnings(d.spec_warnings || []);
-    setToast('Đã mở bản nháp.');
+    setToast(t('marketingStudio.toastLoaded'));
   }
 
   function handleClear() {
@@ -291,18 +282,21 @@ export const MarketingStudio: React.FC = () => {
     !!generatedSnapshot &&
     editableContent !== generatedSnapshot;
 
+  const placeholder =
+    contentType === 'marketing_post'
+      ? t('marketingStudio.placeholderPost')
+      : t('marketingStudio.placeholderDescription');
+
   return (
     <div className="max-w-6xl mx-auto px-4 py-8 space-y-6">
       <header className="space-y-1">
         <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-violet-500/10 border border-violet-500/30 text-violet-400 text-xs font-semibold">
           <Sparkles className="w-3.5 h-3.5" />
-          Soạn nội dung marketing
+          {t('marketingStudio.badge')}
         </div>
-        <h1 className="text-3xl font-bold text-white">Marketing có ràng buộc</h1>
+        <h1 className="text-3xl font-bold text-white">{t('marketingStudio.title')}</h1>
         <p className="text-sm text-slate-400">
-          AI sinh bài Facebook và mô tả sản phẩm từ dữ liệu đã duyệt.
-          Mọi thông số kỹ thuật được Post-Validator BR-09 đối chiếu với
-          <span className="text-violet-300"> sản phẩm đích</span> — không phải cả R-set.
+          {t('marketingStudio.subtitle')}
         </p>
       </header>
 
@@ -320,7 +314,7 @@ export const MarketingStudio: React.FC = () => {
         <div className="rounded-lg bg-amber-500/10 border border-amber-500/30 text-amber-200 text-sm px-4 py-3 space-y-1">
           <div className="flex items-center gap-2 font-semibold">
             <AlertTriangle className="w-4 h-4" />
-            {specWarnings.length} cảnh báo BR-09 — thông số có thể bị bịa
+            {t('marketingStudio.warnTitle', '{n}').replace('{n}', String(specWarnings.length))} {t('marketingStudio.warnBody')}
           </div>
           <ul className="list-disc pl-6 text-xs space-y-0.5">
             {specWarnings.map((w, i) => (
@@ -335,10 +329,10 @@ export const MarketingStudio: React.FC = () => {
         <div className="space-y-4 bg-slate-900/40 border border-slate-800 rounded-xl p-5">
           <div>
             <label className="block text-xs uppercase tracking-wide text-slate-400 mb-2">
-              Loại nội dung
+              {t('marketingStudio.labelContentType')}
             </label>
             <div className="grid grid-cols-2 gap-2">
-              {(Object.keys(TYPE_LABEL) as MarketingType[]).map((ct) => (
+              {(Object.keys(TYPE_LABEL_KEY) as MarketingType[]).map((ct) => (
                 <button
                   key={ct}
                   type="button"
@@ -349,7 +343,7 @@ export const MarketingStudio: React.FC = () => {
                       : 'bg-slate-800/40 border-slate-700 text-slate-300 hover:border-slate-500'
                   }`}
                 >
-                  {TYPE_LABEL[ct]}
+                  {t(TYPE_LABEL_KEY[ct])}
                 </button>
               ))}
             </div>
@@ -358,10 +352,10 @@ export const MarketingStudio: React.FC = () => {
           {contentType === 'marketing_post' && (
             <div>
               <label className="block text-xs uppercase tracking-wide text-slate-400 mb-2">
-                Kênh đăng
+                {t('marketingStudio.labelChannel')}
               </label>
               <div className="flex gap-2">
-                {(Object.keys(CHANNEL_LABEL) as Channel[]).map((c) => (
+                {(Object.keys(CHANNEL_LABEL_KEY) as Channel[]).map((c) => (
                   <button
                     key={c}
                     type="button"
@@ -372,7 +366,7 @@ export const MarketingStudio: React.FC = () => {
                         : 'bg-slate-800/40 border-slate-700 text-slate-300 hover:border-slate-500'
                     }`}
                   >
-                    {CHANNEL_LABEL[c]}
+                    {t(CHANNEL_LABEL_KEY[c])}
                   </button>
                 ))}
               </div>
@@ -381,21 +375,21 @@ export const MarketingStudio: React.FC = () => {
 
           <div>
             <label className="block text-xs uppercase tracking-wide text-slate-400 mb-2">
-              Giọng văn
+              {t('marketingStudio.labelTone')}
             </label>
             <div className="flex flex-wrap gap-2">
-              {(Object.keys(TONE_LABEL) as Tone[]).map((t) => (
+              {(Object.keys(TONE_LABEL_KEY) as Tone[]).map((tk) => (
                 <button
-                  key={t}
+                  key={tk}
                   type="button"
-                  onClick={() => setTone(t)}
+                  onClick={() => setTone(tk)}
                   className={`text-xs font-medium px-3 py-1.5 rounded-full border transition-colors ${
-                    tone === t
+                    tone === tk
                       ? 'bg-violet-500/15 border-violet-500/40 text-violet-300'
                       : 'bg-slate-800/40 border-slate-700 text-slate-300 hover:border-slate-500'
                   }`}
                 >
-                  {TONE_LABEL[t]}
+                  {t(TONE_LABEL_KEY[tk])}
                 </button>
               ))}
             </div>
@@ -403,11 +397,11 @@ export const MarketingStudio: React.FC = () => {
 
           <div>
             <label className="block text-xs uppercase tracking-wide text-slate-400 mb-2">
-              Sản phẩm đích <span className="text-amber-400">(bắt buộc)</span>
+              {t('marketingStudio.labelTargetProduct')} <span className="text-amber-400">{t('marketingStudio.required')}</span>
             </label>
             {productsLoading ? (
               <div className="text-xs text-slate-500 italic px-1">
-                Đang tải danh sách sản phẩm…
+                {t('marketingStudio.productsLoading')}
               </div>
             ) : (
               <>
@@ -417,7 +411,7 @@ export const MarketingStudio: React.FC = () => {
                     onChange={(e) => setTargetProductId(e.target.value)}
                     className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-violet-500"
                   >
-                    <option value="">— chọn sản phẩm —</option>
+                    <option value="">{t('marketingStudio.selectProduct')}</option>
                     {products.map((p) => (
                       <option key={p.id} value={p.id}>
                         {p.name}
@@ -428,7 +422,7 @@ export const MarketingStudio: React.FC = () => {
                   <div className="max-h-40 overflow-y-auto bg-slate-950 border border-slate-700 rounded-lg p-2 space-y-1">
                     {products.length === 0 ? (
                       <div className="text-xs text-slate-500 italic px-1">
-                        Không có sản phẩm. Kiểm tra seed.
+                        {t('marketingStudio.productsEmpty')}
                       </div>
                     ) : (
                       products.map((p) => (
@@ -457,17 +451,13 @@ export const MarketingStudio: React.FC = () => {
 
           <div>
             <label className="block text-xs uppercase tracking-wide text-slate-400 mb-2">
-              Yêu cầu / chủ đề
+              {t('marketingStudio.labelSourceQuery')}
             </label>
             <textarea
               value={sourceQuery}
               onChange={(e) => setSourceQuery(e.target.value)}
               rows={4}
-              placeholder={
-                contentType === 'marketing_post'
-                  ? 'VD: Bài Facebook quảng cáo iPhone 18 Pro nhân dịp ra mắt.'
-                  : 'VD: Mô tả sản phẩm cho trang chi tiết iPhone 18 Pro.'
-              }
+              placeholder={placeholder}
               className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-violet-500"
             />
           </div>
@@ -482,12 +472,12 @@ export const MarketingStudio: React.FC = () => {
               {loading ? (
                 <>
                   <Loader2 className="w-4 h-4 animate-spin" />
-                  Đang tạo...
+                  {t('marketingStudio.generating')}
                 </>
               ) : (
                 <>
                   <Sparkles className="w-4 h-4" />
-                  Tạo nội dung
+                  {t('marketingStudio.generate')}
                 </>
               )}
             </button>
@@ -497,7 +487,7 @@ export const MarketingStudio: React.FC = () => {
               className="inline-flex items-center gap-2 px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-sm transition-colors"
             >
               <Trash2 className="w-4 h-4" />
-              Xoá form
+              {t('marketingStudio.clear')}
             </button>
           </div>
         </div>
@@ -512,12 +502,12 @@ export const MarketingStudio: React.FC = () => {
           <div className="space-y-3 bg-slate-900/40 border border-slate-800 rounded-xl p-5">
             <div className="flex items-center justify-between">
               <label className="block text-xs uppercase tracking-wide text-slate-400">
-                Bản nháp (có thể sửa trực tiếp)
+                {t('marketingStudio.draftLabel')}
               </label>
               {currentId && (
                 <span className="text-[10px] text-slate-500 font-mono">
                   #{currentId.slice(-6)}
-                  {wasEdited && ' · đã sửa'}
+                  {wasEdited && ` · ${t('marketingStudio.editedSuffix')}`}
                 </span>
               )}
             </div>
@@ -525,7 +515,7 @@ export const MarketingStudio: React.FC = () => {
               value={editableContent}
               onChange={(e) => setEditableContent(e.target.value)}
               rows={14}
-              placeholder="Bản nháp sẽ xuất hiện ở đây sau khi bấm Tạo nội dung."
+              placeholder={t('marketingStudio.draftPlaceholder')}
               className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-violet-500 font-mono"
             />
             <div className="flex flex-wrap gap-2">
@@ -540,7 +530,7 @@ export const MarketingStudio: React.FC = () => {
                 ) : (
                   <Save className="w-4 h-4" />
                 )}
-                Lưu bản sửa
+                {t('marketingStudio.save')}
               </button>
               <button
                 type="button"
@@ -549,7 +539,7 @@ export const MarketingStudio: React.FC = () => {
                 className="inline-flex items-center gap-2 px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:bg-slate-900 disabled:text-slate-500 text-slate-100 text-sm transition-colors"
               >
                 <ClipboardCopy className="w-4 h-4" />
-                Sao chép
+                {t('marketingStudio.copy')}
               </button>
             </div>
           </div>
@@ -559,11 +549,11 @@ export const MarketingStudio: React.FC = () => {
       {/* ===== Drafts list ===== */}
       <section className="space-y-3">
         <h2 className="text-sm font-semibold text-slate-200 uppercase tracking-wide">
-          Bản nháp marketing gần đây
+          {t('marketingStudio.recentTitle')}
         </h2>
         {drafts.length === 0 ? (
           <p className="text-sm text-slate-500 italic">
-            Chưa có bản nháp marketing nào.
+            {t('marketingStudio.empty')}
           </p>
         ) : (
           <ul className="divide-y divide-slate-800 bg-slate-900/40 border border-slate-800 rounded-xl">
@@ -577,7 +567,7 @@ export const MarketingStudio: React.FC = () => {
                   <div className="flex items-center justify-between gap-3">
                     <div className="flex items-center gap-2 min-w-0">
                       <span className="text-[10px] px-2 py-0.5 rounded-full bg-violet-500/10 border border-violet-500/30 text-violet-300 font-semibold whitespace-nowrap">
-                        {TYPE_LABEL[d.content_type]}
+                        {t(TYPE_LABEL_KEY[d.content_type])}
                       </span>
                       <span className="text-sm text-slate-200 truncate">
                         {d.title || d.source_query.slice(0, 80)}
@@ -590,7 +580,7 @@ export const MarketingStudio: React.FC = () => {
                     </div>
                     <div className="flex items-center gap-2 text-[10px] text-slate-500 whitespace-nowrap">
                       {d.edited_at && (
-                        <span className="text-emerald-400">đã sửa</span>
+                        <span className="text-emerald-400">{t('marketingStudio.editedTag')}</span>
                       )}
                       <span>{new Date(d.created_at).toLocaleString('vi-VN')}</span>
                     </div>

@@ -4,6 +4,7 @@ import { Header } from './components/Header';
 import { Footer } from './components/Footer';
 import { AIAssistantModal } from './components/AIAssistantModal';
 import { AuthProvider } from './context/AuthContext';
+import { I18nProvider } from './context/I18nContext';
 import { ProtectedRoute } from './components/ProtectedRoute';
 
 // Pages
@@ -41,9 +42,10 @@ const ALLOWED = ['SALES', 'PRODUCT_ADMIN', 'SALES_MANAGER', 'SYSTEM_ADMIN'] as c
 
 export const App: React.FC = () => {
   return (
-    <AuthProvider>
-      <Router>
-        <Routes>
+    <I18nProvider>
+      <AuthProvider>
+        <Router>
+          <Routes>
           {/* Public: only the login screen. */}
           <Route path="/login" element={<Login />} />
 
@@ -154,7 +156,8 @@ export const App: React.FC = () => {
           />
         </Routes>
       </Router>
-    </AuthProvider>
+      </AuthProvider>
+    </I18nProvider>
   );
 };
 

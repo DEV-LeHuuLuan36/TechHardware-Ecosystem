@@ -3,19 +3,11 @@
  *
  * Renders the citation list returned by /api/v1/assistant/ask and
  * /api/v1/assistant/messages/{id}/citations (UC-I02).
- *
- * Per checklist nghiệm thu:
- *   - "Mỗi câu trả lời hiển thị danh sách căn cứ dạng
- *      `Tên tài liệu · v3 · duyệt 01/09/2026`"
- *   - "Bấm vào căn cứ → xem được đoạn nguồn"
- *
- * The panel degrades gracefully when ``title`` or ``approved_at`` is
- * missing (older messages that predate T4.1 enrichment) — the row
- * still renders using ``source_id`` as a fallback label.
  */
 import React, { useState } from 'react';
 import { BookOpen, ChevronDown, ChevronRight, ExternalLink } from 'lucide-react';
 import type { AssistantCitation } from '../types';
+import { useTranslation } from '../context/I18nContext';
 
 interface CitationPanelProps {
   citations: AssistantCitation[];
@@ -24,9 +16,6 @@ interface CitationPanelProps {
 
 function formatDate(iso?: string | null): string | null {
   if (!iso) return null;
-  // ISO strings may include a trailing 'Z' or a timezone offset. We
-  // surface only the date portion (dd/mm/yyyy) which is what Sales
-  // expects in the citation label.
   const m = iso.match(/^(\d{4})-(\d{2})-(\d{2})/);
   if (!m) return iso;
   return `${m[3]}/${m[2]}/${m[1]}`;
@@ -36,6 +25,7 @@ export const CitationPanel: React.FC<CitationPanelProps> = ({
   citations,
   compact = false,
 }) => {
+  const { t } = useTranslation();
   const [openIdx, setOpenIdx] = useState<number | null>(null);
 
   if (!citations || citations.length === 0) {
@@ -58,7 +48,7 @@ export const CitationPanel: React.FC<CitationPanelProps> = ({
       <div className="px-3 py-2 flex items-center gap-2 text-slate-300 border-b border-slate-800/80">
         <BookOpen className="w-3.5 h-3.5 text-cyan-400" />
         <span className="font-semibold">
-          Căn cứ ({citations.length})
+          {t('citationPanel.title', 'Căn cứ ({n})').replace('{n}', String(citations.length))}
         </span>
       </div>
       <ul className="divide-y divide-slate-800/70">
@@ -66,7 +56,9 @@ export const CitationPanel: React.FC<CitationPanelProps> = ({
           const isOpen = openIdx === idx;
           const dateStr = formatDate(c.approved_at);
           const label = renderLabel(c);
-          const fullLabel = dateStr ? `${label} · duyệt ${dateStr}` : label;
+          const fullLabel = dateStr
+            ? `${label} · ${t('citationPanel.approvedAt', 'duyệt {date}').replace('{date}', dateStr)}`
+            : label;
           const hasExcerpt = Boolean(c.excerpt);
 
           return (
@@ -87,8 +79,8 @@ export const CitationPanel: React.FC<CitationPanelProps> = ({
                     c.source_type === 'document'
                       ? 'bg-blue-500/10 text-blue-400 border border-blue-500/30'
                       : c.source_type === 'product'
-                      ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/30'
-                      : 'bg-violet-500/10 text-violet-400 border border-violet-500/30'
+                        ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/30'
+                        : 'bg-violet-500/10 text-violet-400 border border-violet-500/30'
                   }`}
                 >
                   {c.source_type}
@@ -102,11 +94,11 @@ export const CitationPanel: React.FC<CitationPanelProps> = ({
                     <span className="italic">&ldquo;{c.excerpt}&rdquo;</span>
                   ) : (
                     <span>
-                      Nguồn: <span className="text-slate-300">{c.title || c.source_id}</span>
-                      {' '}phiên bản <span className="text-slate-300">v{c.version_no}</span>.
+                      {t('citationPanel.fallbackSource')} <span className="text-slate-300">{c.title || c.source_id}</span>
+                      {' '}{t('citationPanel.fallbackVersion')} <span className="text-slate-300">v{c.version_no}</span>.
                       <br />
                       <span className="text-slate-500">
-                        (Đoạn nguồn sẽ hiển thị khi bản ghi đã được index chi tiết.)
+                        {t('citationPanel.fallbackNote')}
                       </span>
                     </span>
                   )}

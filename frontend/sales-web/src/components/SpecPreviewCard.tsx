@@ -1,13 +1,10 @@
 /**
  * SpecPreviewCard for the MarketingStudio.
- *
- * Reads the target product's specs (via GET /products/{id}) and shows
- * the Sales rep exactly which specs the BR-09 validator will WHITELIST
- * for the LLM. Anything NOT in this list risks being flagged.
  */
 import React, { useEffect, useState } from 'react';
 import { productsAPI } from '../services/api';
 import { Eye } from 'lucide-react';
+import { useTranslation } from '../context/I18nContext';
 
 interface ProductSpec {
   key: string;
@@ -26,6 +23,7 @@ export const SpecPreviewCard: React.FC<SpecPreviewCardProps> = ({
   productName,
   brand,
 }) => {
+  const { t } = useTranslation();
   const [specs, setSpecs] = useState<ProductSpec[] | null>(null);
   const [loading, setLoading] = useState(false);
 
@@ -58,7 +56,7 @@ export const SpecPreviewCard: React.FC<SpecPreviewCardProps> = ({
       <div className="flex items-center justify-between mb-2">
         <div className="flex items-center gap-2 text-xs uppercase tracking-wide text-slate-400">
           <Eye className="w-3.5 h-3.5" />
-          Specs được phép dùng (BR-09 allowlist)
+          {t('specPreview.title')}
         </div>
         {productName && (
           <span className="text-[10px] text-slate-500 truncate max-w-[60%]">
@@ -68,14 +66,13 @@ export const SpecPreviewCard: React.FC<SpecPreviewCardProps> = ({
       </div>
       {!productId ? (
         <p className="text-xs text-slate-500 italic">
-          Chọn sản phẩm đích để xem các thông số mà BR-09 validator sẽ
-          chấp nhận. Mọi thông số khác trong bài viết sẽ bị flag.
+          {t('specPreview.empty')}
         </p>
       ) : loading ? (
-        <p className="text-xs text-slate-500 italic">Đang tải specs…</p>
+        <p className="text-xs text-slate-500 italic">{t('specPreview.loading')}</p>
       ) : !specs || specs.length === 0 ? (
         <p className="text-xs text-slate-500 italic">
-          Sản phẩm này chưa có specs trong DB.
+          {t('specPreview.noneForProduct')}
         </p>
       ) : (
         <div className="flex flex-wrap gap-1.5">
@@ -92,7 +89,7 @@ export const SpecPreviewCard: React.FC<SpecPreviewCardProps> = ({
         </div>
       )}
       {brand && (
-        <p className="mt-2 text-[10px] text-slate-500">Hãng: {brand}</p>
+        <p className="mt-2 text-[10px] text-slate-500">{t('specPreview.brandLabel', 'Hãng: {brand}').replace('{brand}', brand)}</p>
       )}
     </div>
   );

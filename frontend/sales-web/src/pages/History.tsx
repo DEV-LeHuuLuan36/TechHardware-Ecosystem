@@ -1,12 +1,4 @@
 // Lịch sử tư vấn (UC-L01)
-//
-// Hiển thị các câu trả lời gần nhất của user hiện tại (SALES chỉ của
-// mình; SALES_MANAGER/SYSTEM_ADMIN thấy tất cả). Nhấp vào một dòng →
-// TraceView.
-//
-// Không tạo khái niệm "conversation": mỗi assistant message là một
-// dòng độc lập trong danh sách (xem SCHEMA notes).
-
 import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
@@ -19,21 +11,37 @@ import {
 } from 'lucide-react';
 import { historyAPI, getErrorMessage } from '../services/api';
 import { useAuth } from '../context/AuthContext';
+import { useTranslation } from '../context/I18nContext';
 import type { MessageListItem, AssistantOutcome } from '../types';
 
-const outcomeBadge = (outcome: AssistantOutcome | null) => {
+const outcomeBadge = (
+  outcome: AssistantOutcome | null,
+  t: (k: string, fb?: string) => string,
+): React.ReactNode => {
   if (!outcome) return null;
-  const map: Record<AssistantOutcome, { label: string; cls: string; icon: React.ReactNode }> = {
-    OK:         { label: 'OK',          cls: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30', icon: <CheckCircle2 className="w-3 h-3" /> },
-    CORRECTED:  { label: 'Đã sửa',      cls: 'bg-amber-500/15 text-amber-300 border-amber-500/30', icon: <CheckCircle2 className="w-3 h-3" /> },
-    FALLBACK:   { label: 'Fallback',    cls: 'bg-rose-500/15 text-rose-300 border-rose-500/30', icon: <AlertTriangle className="w-3 h-3" /> },
-    NO_DATA:    { label: 'Không có dữ liệu', cls: 'bg-slate-500/15 text-slate-300 border-slate-500/30', icon: <AlertTriangle className="w-3 h-3" /> },
+  const labels: Record<AssistantOutcome, string> = {
+    OK: 'OK',
+    CORRECTED: t('outcomes.correctedShort'),
+    FALLBACK: t('outcomes.FALLBACK'),
+    NO_DATA: t('outcomes.noDataShort'),
   };
-  const info = map[outcome];
-  if (!info) return null;
+  const clsMap: Record<AssistantOutcome, string> = {
+    OK: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30',
+    CORRECTED: 'bg-amber-500/15 text-amber-300 border-amber-500/30',
+    FALLBACK: 'bg-rose-500/15 text-rose-300 border-rose-500/30',
+    NO_DATA: 'bg-slate-500/15 text-slate-300 border-slate-500/30',
+  };
+  const iconMap: Record<AssistantOutcome, React.ReactNode> = {
+    OK: <CheckCircle2 className="w-3 h-3" />,
+    CORRECTED: <CheckCircle2 className="w-3 h-3" />,
+    FALLBACK: <AlertTriangle className="w-3 h-3" />,
+    NO_DATA: <AlertTriangle className="w-3 h-3" />,
+  };
+  const label = labels[outcome];
+  const cls = clsMap[outcome];
   return (
-    <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold border ${info.cls}`}>
-      {info.icon}{info.label}
+    <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold border ${cls}`}>
+      {iconMap[outcome]}{label}
     </span>
   );
 };
@@ -49,6 +57,7 @@ const fmtTime = (iso: string | null): string => {
 };
 
 export const History: React.FC = () => {
+  const { t } = useTranslation();
   const navigate = useNavigate();
   const { user } = useAuth();
   const [items, setItems] = useState<MessageListItem[]>([]);
@@ -57,9 +66,8 @@ export const History: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const [filter, setFilter] = useState('');
 
-  // Show sales manager banner only for SM/SA.
   const canSeeAll = user?.role === 'SALES_MANAGER' || user?.role === 'SYSTEM_ADMIN';
-  const canTrace = canSeeAll;   // trace is gated to SM/SA only
+  const canTrace = canSeeAll;
 
   useEffect(() => {
     let cancelled = false;
@@ -73,7 +81,7 @@ export const History: React.FC = () => {
       })
       .catch((err) => {
         if (cancelled) return;
-        setError(getErrorMessage(err, 'Không tải được lịch sử'));
+        setError(getErrorMessage(err, t('history.fallbackError')));
         setItems([]);
       })
       .finally(() => {
@@ -94,8 +102,7 @@ export const History: React.FC = () => {
 
   const openTrace = (mid: string) => {
     if (!canTrace) {
-      // Sales cannot see trace — show a gentle inline notice.
-      alert('Truy vết chỉ khả dụng cho Sales Manager và System Admin (BR-01, UC-L02).');
+      alert(t('history.traceGateAlert'));
       return;
     }
     navigate(`/history/${mid}`);
@@ -110,11 +117,11 @@ export const History: React.FC = () => {
               <HistoryIcon className="w-5 h-5 text-white" />
             </div>
             <div>
-              <h1 className="text-2xl font-bold tracking-tight">Lịch sử tư vấn</h1>
+              <h1 className="text-2xl font-bold tracking-tight">{t('history.title')}</h1>
               <p className="text-sm text-slate-400">
                 {canSeeAll
-                  ? `Xem tất cả ${total} câu trả lời của đội ngũ sales`
-                  : `${total} câu trả lời gần nhất của bạn`}
+                  ? t('history.subtitleAll', 'Xem tất cả {n} câu trả lời của đội ngũ sales').replace('{n}', String(total))
+                  : t('history.subtitleOwn', '{n} câu trả lời gần nhất của bạn').replace('{n}', String(total))}
               </p>
             </div>
           </div>
@@ -122,7 +129,7 @@ export const History: React.FC = () => {
           <div className="relative">
             <input
               type="text"
-              placeholder="Tìm trong nội dung, người hỏi..."
+              placeholder={t('history.searchPlaceholder')}
               value={filter}
               onChange={(e) => setFilter(e.target.value)}
               className="w-72 pl-9 pr-3 py-2 bg-slate-800/80 border border-slate-700 rounded-lg text-sm text-slate-100 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500"
@@ -133,7 +140,7 @@ export const History: React.FC = () => {
 
         {loading && (
           <div className="text-center py-12 text-slate-400">
-            <Clock className="w-5 h-5 inline-block animate-spin mr-2" /> Đang tải lịch sử...
+            <Clock className="w-5 h-5 inline-block animate-spin mr-2" /> {t('history.loading')}
           </div>
         )}
 
@@ -146,7 +153,7 @@ export const History: React.FC = () => {
         {!loading && !error && filtered.length === 0 && (
           <div className="text-center py-16 text-slate-500">
             <HistoryIcon className="w-12 h-12 mx-auto mb-3 opacity-30" />
-            <p>Chưa có câu trả lời nào được ghi lại.</p>
+            <p>{t('history.empty')}</p>
           </div>
         )}
 
@@ -161,7 +168,7 @@ export const History: React.FC = () => {
                 <div className="flex items-start justify-between gap-4">
                   <div className="flex-1 min-w-0">
                     <div className="flex items-center gap-2 mb-2">
-                      {outcomeBadge(item.outcome)}
+                      {outcomeBadge(item.outcome, t)}
                       <span className="text-xs text-slate-500">
                         {fmtTime(item.created_at)}
                       </span>
@@ -172,7 +179,7 @@ export const History: React.FC = () => {
                       )}
                       {item.has_citations && (
                         <span className="text-[11px] text-cyan-300 bg-cyan-500/10 px-2 py-0.5 rounded border border-cyan-500/30">
-                          có căn cứ
+                          {t('history.badgeCited')}
                         </span>
                       )}
                       {item.has_feedback && (

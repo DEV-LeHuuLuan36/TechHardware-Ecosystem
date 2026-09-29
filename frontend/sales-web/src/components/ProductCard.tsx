@@ -2,18 +2,24 @@ import React from 'react';
 import { Link } from 'react-router-dom';
 import { Star, Package } from 'lucide-react';
 import { Product } from '../types';
+import { useTranslation } from '../context/I18nContext';
 
 interface ProductCardProps {
   product: Product;
 }
 
 export const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
+  const { t } = useTranslation();
   const cheapestVariant = product.variants && product.variants.length > 0
     ? product.variants.reduce((min, v) => (v.price < min.price ? v : min), product.variants[0])
     : null;
   const totalStock = product.variants
     ? product.variants.reduce((sum, v) => sum + (v.stock_qty || 0), 0)
     : 0;
+
+  const warrantyTypeLabel = product.warranty?.type === 'ChinhHang'
+    ? t('productCard.warrantyTypeCH')
+    : t('productCard.warrantyTypeNK');
 
   return (
     <div className="group bg-slate-900 border border-slate-800 rounded-xl overflow-hidden hover:border-blue-500/50 hover:shadow-xl hover:shadow-blue-500/10 transition-all flex flex-col justify-between">
@@ -26,7 +32,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
         </span>
         {product.status === 'Discontinued' && (
           <span className="absolute top-2.5 right-2.5 bg-rose-600 text-white text-[10px] font-bold px-2 py-0.5 rounded shadow">
-            Discontinued
+            {t('productCard.discontinued')}
           </span>
         )}
       </div>
@@ -36,12 +42,12 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
           <div className="flex flex-wrap gap-1.5 mb-2">
             {product.warranty && (
               <span className="text-[10px] font-medium bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 px-1.5 py-0.5 rounded">
-                BH {product.warranty.months}T {product.warranty.type === 'ChinhHang' ? 'CH' : 'NK'}
+                {t('productCard.warrantyMonths', 'BH {n}T').replace('{n}', String(product.warranty.months))} {warrantyTypeLabel}
               </span>
             )}
             {product.variants && product.variants.length > 1 && (
               <span className="text-[10px] font-medium bg-blue-500/10 text-blue-400 border border-blue-500/20 px-1.5 py-0.5 rounded">
-                {product.variants.length} biến thể
+                {t('productCard.variantsCount', '{n} biến thể').replace('{n}', String(product.variants.length))}
               </span>
             )}
           </div>
@@ -62,7 +68,9 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
               ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20'
               : 'bg-rose-500/10 text-rose-400 border border-rose-500/20'
           }`}>
-            {totalStock > 0 ? `Còn ${totalStock}` : 'Hết hàng'}
+            {totalStock > 0
+              ? t('productCard.inStock', 'Còn {n}').replace('{n}', String(totalStock))
+              : t('productCard.outOfStock')}
           </span>
         </div>
 
@@ -70,13 +78,13 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
           <div className="text-lg font-bold text-cyan-400 tracking-tight">
             {cheapestVariant
               ? `${cheapestVariant.price.toLocaleString('vi-VN')}đ`
-              : 'Liên hệ'}
+              : t('productCard.priceContact')}
           </div>
           <Link
             to={`/product/${product.id}`}
             className="px-3 py-2 bg-blue-600 hover:bg-blue-500 text-white rounded-lg text-xs font-semibold shadow transition-all"
           >
-            Chi tiết
+            {t('productCard.detail')}
           </Link>
         </div>
       </div>

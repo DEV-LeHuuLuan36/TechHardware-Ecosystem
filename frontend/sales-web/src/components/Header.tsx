@@ -16,25 +16,30 @@ import {
   History as HistoryIcon,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { useTranslation } from '../context/I18nContext';
+import { LanguageSwitcher } from './LanguageSwitcher';
 
 interface HeaderProps {}
 
+const ROLE_BADGE_CLS: Record<string, string> = {
+  SALES: 'bg-blue-500/20 text-blue-300 border-blue-500/40',
+  PRODUCT_ADMIN: 'bg-purple-500/20 text-purple-300 border-purple-500/40',
+  SALES_MANAGER: 'bg-amber-500/20 text-amber-300 border-amber-500/40',
+  SYSTEM_ADMIN: 'bg-rose-500/20 text-rose-300 border-rose-500/40',
+};
+
 const RoleBadge: React.FC<{ role: string }> = ({ role }) => {
-  const colors: Record<string, string> = {
-    SALES: 'bg-blue-500/20 text-blue-300 border-blue-500/40',
-    PRODUCT_ADMIN: 'bg-purple-500/20 text-purple-300 border-purple-500/40',
-    SALES_MANAGER: 'bg-amber-500/20 text-amber-300 border-amber-500/40',
-    SYSTEM_ADMIN: 'bg-rose-500/20 text-rose-300 border-rose-500/40',
-  };
-  const cls = colors[role] ?? 'bg-slate-500/20 text-slate-300 border-slate-500/40';
+  const { t } = useTranslation();
+  const cls = ROLE_BADGE_CLS[role] ?? 'bg-slate-500/20 text-slate-300 border-slate-500/40';
   return (
     <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border uppercase ${cls}`}>
-      {role}
+      {t(`role.${role}`, role)}
     </span>
   );
 };
 
 export const Header: React.FC<HeaderProps> = () => {
+  const { t } = useTranslation();
   const { user, logout, isAuthenticated } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
@@ -57,7 +62,7 @@ export const Header: React.FC<HeaderProps> = () => {
       <div className="bg-slate-950 px-4 py-1.5 text-xs text-slate-400 border-b border-slate-800/80">
         <div className="max-w-7xl mx-auto flex items-center justify-between">
           <span className="flex items-center gap-1 text-emerald-400">
-            <CheckCircle2 className="w-3.5 h-3.5" /> 100% Chính hãng · Bảo hành từ 1–24 tháng
+            <CheckCircle2 className="w-3.5 h-3.5" /> {t('header.bannerTop')}
           </span>
           <a
             href="http://127.0.0.1:5174"
@@ -65,7 +70,7 @@ export const Header: React.FC<HeaderProps> = () => {
             rel="noreferrer"
             className="text-cyan-400 hover:text-cyan-300 font-medium transition-colors"
           >
-            Admin Portal →
+            {t('header.openAdmin')}
           </a>
         </div>
       </div>
@@ -79,10 +84,10 @@ export const Header: React.FC<HeaderProps> = () => {
             </div>
             <div>
               <span className="text-xl font-bold tracking-tight text-white flex items-center gap-1">
-                Tech<span className="text-cyan-400">Store</span>
+                {t('common.brand').slice(0, 4)}<span className="text-cyan-400">{t('common.brand').slice(4)}</span>
               </span>
               <span className="block text-[10px] uppercase tracking-wider text-slate-400 font-semibold -mt-1">
-                Điện thoại · Laptop · Phụ kiện
+                {t('footer.catPhone')} · {t('footer.catLaptop')} · {t('footer.catAccessory')}
               </span>
             </div>
           </Link>
@@ -91,7 +96,7 @@ export const Header: React.FC<HeaderProps> = () => {
             <div className="relative w-full">
               <input
                 type="text"
-                placeholder="Tìm iPhone, Galaxy, MacBook..."
+                placeholder={t('header.searchPlaceholder')}
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
                 className="w-full pl-10 pr-4 py-2 bg-slate-800/90 border border-slate-700 rounded-lg text-sm text-slate-100 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-all"
@@ -105,42 +110,42 @@ export const Header: React.FC<HeaderProps> = () => {
               to="/lookup"
               className={`flex items-center gap-1.5 hover:text-cyan-400 transition-colors ${isActive('/lookup') ? 'text-cyan-400 font-semibold' : ''}`}
             >
-              <Package className="w-4 h-4" /> Tra cứu
+              <Package className="w-4 h-4" /> {t('header.navLookup')}
             </Link>
             <Link
               to="/quote"
               className={`flex items-center gap-1.5 hover:text-cyan-400 transition-colors ${isActive('/quote') ? 'text-cyan-400 font-semibold' : ''}`}
             >
-              <FileText className="w-4 h-4" /> Báo giá
+              <FileText className="w-4 h-4" /> {t('header.navQuote')}
             </Link>
             <Link
               to="/content"
               className={`flex items-center gap-1.5 hover:text-cyan-400 transition-colors ${isActive('/content') ? 'text-cyan-400 font-semibold' : ''}`}
             >
-              <Sparkles className="w-4 h-4" /> Soạn nội dung
+              <Sparkles className="w-4 h-4" /> {t('header.navContent')}
             </Link>
             <Link
               to="/marketing"
               className={`flex items-center gap-1.5 hover:text-violet-400 transition-colors ${isActive('/marketing') ? 'text-violet-400 font-semibold' : ''}`}
             >
-              <Megaphone className="w-4 h-4" /> Marketing
+              <Megaphone className="w-4 h-4" /> {t('header.navMarketing')}
             </Link>
             <Link
               to="/history"
               className={`flex items-center gap-1.5 hover:text-emerald-400 transition-colors ${isActive('/history') ? 'text-emerald-400 font-semibold' : ''}`}
             >
-              <HistoryIcon className="w-4 h-4" /> Lịch sử
+              <HistoryIcon className="w-4 h-4" /> {t('header.navHistory')}
             </Link>
             <Link
               to="/assistant"
               className={`flex items-center gap-2 px-3 py-1.5 rounded-lg bg-gradient-to-r from-blue-600 to-cyan-600 hover:from-blue-500 hover:to-cyan-500 text-white font-semibold ${isActive('/assistant') ? 'ring-2 ring-cyan-400' : ''}`}
             >
-              <Bot className="w-4 h-4" /> Trợ lý AI
+              <Bot className="w-4 h-4" /> {t('header.navAssistant')}
             </Link>
           </nav>
 
           <div className="flex items-center gap-3">
-            {/* User info + logout (shown when authenticated) */}
+            <LanguageSwitcher />
             {isAuthenticated && user && (
               <div className="hidden lg:flex items-center gap-3 px-3 py-1.5 rounded-lg bg-slate-800/80 border border-slate-700">
                 <div className="flex items-center gap-2">
@@ -152,7 +157,7 @@ export const Header: React.FC<HeaderProps> = () => {
                 </div>
                 <button
                   onClick={() => { logout(); navigate('/login'); }}
-                  title="Dang xuat"
+                  title={t('header.logoutTitle')}
                   className="p-1.5 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer"
                 >
                   <LogOut className="w-3.5 h-3.5" />
@@ -166,7 +171,7 @@ export const Header: React.FC<HeaderProps> = () => {
               className="lg:hidden flex items-center gap-2 px-3 py-2 rounded-lg bg-gradient-to-r from-blue-600 to-cyan-600 text-white text-xs font-semibold shadow-md cursor-pointer"
             >
               <Bot className="w-3.5 h-3.5" />
-              <span>AI</span>
+              <span>{t('header.aiShort')}</span>
             </button>
             <button
               onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
@@ -182,7 +187,7 @@ export const Header: React.FC<HeaderProps> = () => {
             <div className="relative w-full">
               <input
                 type="text"
-                placeholder="Tìm sản phẩm..."
+                placeholder={t('header.searchMobilePlaceholder')}
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
                 className="w-full pl-9 pr-4 py-1.5 bg-slate-800 border border-slate-700 rounded-lg text-xs text-slate-100 placeholder-slate-400 focus:outline-none"
@@ -196,33 +201,36 @@ export const Header: React.FC<HeaderProps> = () => {
       {mobileMenuOpen && (
         <div className="lg:hidden bg-slate-900 border-b border-slate-800 px-4 py-3 space-y-2">
           <Link to="/lookup" onClick={() => setMobileMenuOpen(false)} className="block py-2 text-slate-200 hover:text-cyan-400 font-medium text-sm">
-            Tra cứu sản phẩm
+            {t('header.navLookup')} {t('footer.catAccessory').toLowerCase()}
           </Link>
           <Link to="/quote" onClick={() => setMobileMenuOpen(false)} className="block py-2 text-slate-200 hover:text-cyan-400 font-medium text-sm">
-            Báo giá số lượng lớn
+            {t('header.navQuote')} {t('marketingStudio.contentType.quote_email').toLowerCase()}
           </Link>
           <Link to="/content" onClick={() => setMobileMenuOpen(false)} className="block py-2 text-slate-200 hover:text-cyan-400 font-medium text-sm">
-            Soạn nội dung
+            {t('header.navContent')}
           </Link>
           <Link to="/marketing" onClick={() => setMobileMenuOpen(false)} className="block py-2 text-slate-200 hover:text-violet-400 font-medium text-sm">
-            Soạn marketing (BR-09)
+            {t('header.navMarketing')}
           </Link>
           <Link to="/assistant" onClick={() => setMobileMenuOpen(false)} className="block py-2 text-cyan-400 font-semibold text-sm">
-            Trợ lý AI
+            {t('header.navAssistant')}
           </Link>
-          <div className="pt-2 border-t border-slate-800">
-            {isAuthenticated && (
-              <button
-                onClick={() => { logout(); navigate('/login'); setMobileMenuOpen(false); }}
-                className="flex items-center gap-2 py-2 text-rose-400 text-sm font-medium w-full"
-              >
-                <LogOut className="w-4 h-4" /> Dang xuat ({user?.username})
-              </button>
-            )}
-            <a href="http://127.0.0.1:5174" target="_blank" rel="noreferrer" className="block py-2 text-cyan-400 text-sm font-semibold">
-              Open Admin Dashboard →
-            </a>
+          <div className="pt-2 border-t border-slate-800 flex items-center justify-between">
+            <LanguageSwitcher />
+            <div className="flex items-center gap-2">
+              {isAuthenticated && (
+                <button
+                  onClick={() => { logout(); navigate('/login'); setMobileMenuOpen(false); }}
+                  className="flex items-center gap-2 py-2 text-rose-400 text-sm font-medium"
+                >
+                  <LogOut className="w-4 h-4" /> {t('header.logout')}
+                </button>
+              )}
+            </div>
           </div>
+          <a href="http://127.0.0.1:5174" target="_blank" rel="noreferrer" className="block py-2 text-cyan-400 text-sm font-semibold">
+            {t('header.openAdminDashboard')}
+          </a>
         </div>
       )}
     </header>

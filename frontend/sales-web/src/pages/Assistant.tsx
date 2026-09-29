@@ -1,22 +1,16 @@
 /**
  * Sales Copilot (Trợ lý Sales có căn cứ).
  *
- * Replaces the T2.1b stub. Wires the frontend to:
- *   - POST /api/v1/assistant/ask           (UC-I01)
- *   - GET  /api/v1/assistant/messages/{id}/citations (UC-I02)
+ * Wires the frontend to:
+ *   - POST /api/v1/assistant/ask (UC-I01)
+ *   - GET /api/v1/assistant/messages/{id}/citations (UC-I02)
  *   - POST /api/v1/assistant/messages/{id}/feedback (UC-I06)
- *
- * The page surfaces every checklist requirement from TASKLIST §T4.1:
- *   - CitationPanel with `Tên tài liệu · v3 · duyệt dd/mm/yyyy`
- *   - "Chưa có dữ liệu đã duyệt về nội dung này" banner for NO_DATA
- *   - Thumbs-up / thumbs-down feedback saved to messages.feedback
- *   - Mode chip showing FULL_CONTEXT / DOS_RAG / FALLBACK
- *   - Demo scenario iPhone 18 50 bo kem phu kien trong quick prompts
  */
 import React, { useEffect, useRef, useState } from 'react';
 import { Bot, Eye, Send, Sparkles, ThumbsDown, ThumbsUp, RotateCcw } from 'lucide-react';
 import { assistantAPI, getErrorMessage } from '../services/api';
 import { useAuth } from '../context/AuthContext';
+import { useTranslation } from '../context/I18nContext';
 import type {
   AssistantAskResponse,
   AssistantCitation,
@@ -34,26 +28,27 @@ interface ChatTurn {
   citations?: AssistantCitation[];
 }
 
-const QUICK_PROMPTS: { label: string; query: string }[] = [
+const QUICK_PROMPTS: { labelKey: string; query: string }[] = [
   {
-    label: 'iPhone 18 Pro 256GB giá sỉ 30 chiếc?',
+    labelKey: 'assistant.quickPrompts.label1',
     query: 'Bên em muốn lấy 30 chiếc iPhone 18 Pro 256GB, có ốp chính hãng kèm không, bảo hành bao lâu, giá sỉ thế nào?',
   },
   {
-    label: 'Giá sỉ 50 iPhone 18 + phụ kiện?',
+    labelKey: 'assistant.quickPrompts.label2',
     query: 'Khách doanh nghiệp cần 50 bộ iPhone 18 128GB kèm ốp chính hãng và củ sạc 20W. Tổng cộng và bảo hành từng món?',
   },
   {
-    label: 'Ốp chính hãng cho iPhone 18 Pro?',
+    labelKey: 'assistant.quickPrompts.label3',
     query: 'iPhone 18 Pro có ốp chính hãng nào tương thích, giá và bảo hành ra sao?',
   },
   {
-    label: 'Củ sạc 20W cho iPhone 18 Pro?',
+    labelKey: 'assistant.quickPrompts.label4',
     query: 'Củ sạc 20W có sạc được iPhone 18 Pro không? Bộ nào chính hãng đang bán?',
   },
 ];
 
 export const Assistant: React.FC = () => {
+  const { t } = useTranslation();
   const { hasRole } = useAuth();
   const [turns, setTurns] = useState<ChatTurn[]>([]);
   const [input, setInput] = useState('');
@@ -78,7 +73,6 @@ export const Assistant: React.FC = () => {
     try {
       const res = await assistantAPI.ask({ query, qty: 1, mode: 'assistant' });
       const data = res.data as AssistantAskResponse;
-      // Refresh citation titles/approved_at via the dedicated endpoint.
       let enriched = data.citations || [];
       if (data.message_id) {
         try {
@@ -95,11 +89,11 @@ export const Assistant: React.FC = () => {
         citations: enriched,
       }]);
     } catch (e: any) {
-      const detail = getErrorMessage(e, 'unknown');
-      setError(`Không thể kết nối backend: ${detail}`);
+      const detail = getErrorMessage(e, t('errors.unknown'));
+      setError(t('assistant.connectionErrorPrefix', 'Không thể kết nối backend: {detail}').replace('{detail}', detail));
       setTurns([...next, {
         role: 'assistant',
-        content: '⚠️ Hệ thống tạm thời không phản hồi. Vui lòng thử lại sau ít phút.',
+        content: t('assistant.fallbackError'),
       }]);
     } finally {
       setLoading(false);
@@ -152,56 +146,52 @@ export const Assistant: React.FC = () => {
 
   return (
     <div className="max-w-4xl mx-auto px-4 py-8 space-y-4">
-      {/* Header */}
       <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-5 flex items-start gap-4">
         <div className="w-12 h-12 rounded-xl bg-gradient-to-br from-blue-600 via-indigo-600 to-cyan-500 flex items-center justify-center text-white shadow-lg shadow-blue-500/20 shrink-0">
           <Bot className="w-6 h-6" />
         </div>
         <div className="flex-1">
           <div className="flex items-center gap-2 flex-wrap">
-            <h1 className="text-xl font-bold text-slate-100">Trợ lý Sales có căn cứ</h1>
+            <h1 className="text-xl font-bold text-slate-100">{t('assistant.title')}</h1>
             <span className="text-[10px] bg-cyan-500/10 text-cyan-400 border border-cyan-500/20 px-2 py-0.5 rounded-full font-semibold flex items-center gap-1">
-              <Sparkles className="w-2.5 h-2.5" /> Ollama Local · llama3.1:8b
+              <Sparkles className="w-2.5 h-2.5" /> {t('assistant.ollamaBadge')}
             </span>
           </div>
           <p className="text-sm text-slate-400 mt-1">
-            Hỏi đáp sản phẩm với căn cứ từ kho tri thức đã duyệt. Mọi câu trả lời đều kèm nguồn và phiên bản
-            tài liệu. Số liệu giá và chiết khấu được tính bằng Rule Engine, không phải LLM.
+            {t('assistant.subtitle')}
           </p>
         </div>
         <button
           type="button"
           onClick={handleClear}
           className="p-2 rounded-lg text-slate-400 hover:text-slate-200 hover:bg-slate-800 transition-colors"
-          title="Bắt đầu lại cuộc trò chuyện"
+          title={t('assistant.clearTitle')}
         >
           <RotateCcw className="w-4 h-4" />
         </button>
       </div>
 
-      {/* Empty state */}
       {turns.length === 0 && (
         <div className="rounded-2xl border border-slate-800 bg-slate-900/40 p-6 text-center space-y-3">
           <p className="text-sm text-slate-300">
-            Bắt đầu bằng một trong các kịch bản mẫu bên dưới, hoặc nhập câu hỏi của khách vào ô phía dưới.
+            {t('assistant.emptyStateLead')}
           </p>
           <div className="flex flex-wrap justify-center gap-2">
             {QUICK_PROMPTS.map((p) => (
               <button
-                key={p.label}
+                key={p.labelKey}
                 type="button"
                 onClick={() => send(p.query)}
                 disabled={loading}
                 className="text-xs bg-slate-800 hover:bg-slate-700 hover:text-cyan-300 text-slate-300 border border-slate-700 rounded-full px-3 py-1.5 transition-all disabled:opacity-50"
               >
-                {p.label}
+                {t(p.labelKey)}
               </button>
             ))}
           </div>
         </div>
       )}
 
-      {/* Conversation */}
       <div className="space-y-3">
         {turns.map((turn, idx) => (
           <div
@@ -225,13 +215,14 @@ export const Assistant: React.FC = () => {
                   <ModeBadge mode={turn.data.mode} outcome={turn.data.outcome} compact />
                   {turn.data.outcome === 'CORRECTED' && turn.data.corrected_fields && turn.data.corrected_fields.length > 0 && (
                     <span className="text-[10px] text-amber-300/90">
-                      Đã sửa {turn.data.corrected_fields.length} số liệu cho khớp Rule Engine
+                      {t('assistant.correctedNotice', 'Đã sửa {n} số liệu cho khớp Rule Engine')
+                        .replace('{n}', String(turn.data.corrected_fields.length))}
                     </span>
                   )}
                 </div>
               )}
               <div className="whitespace-pre-line text-sm">
-                {turn.content || (turn.data?.outcome === 'NO_DATA' ? 'Chưa có dữ liệu đã duyệt về nội dung này.' : '')}
+                {turn.content || (turn.data?.outcome === 'NO_DATA' ? t('noData.title') : '')}
               </div>
               {turn.role === 'assistant' && turn.data?.outcome === 'NO_DATA' && <NoDataBanner />}
 
@@ -241,14 +232,13 @@ export const Assistant: React.FC = () => {
 
               {turn.role === 'assistant' && turn.data && (
                 <div className="mt-3 flex items-center gap-2 flex-wrap">
-                  {/* Feedback */}
                   <div className="flex items-center gap-2 text-[11px] text-slate-400">
-                    <span>Phản hồi này có hữu ích không?</span>
+                    <span>{t('assistant.feedbackPrompt')}</span>
                     <button
                       type="button"
                       onClick={() => submitFeedback(idx, 'up')}
                       disabled={turn.feedback === 'sending'}
-                      aria-label="Hữu ích"
+                      aria-label={t('assistant.feedbackUp')}
                       className={`p-1 rounded transition-colors ${
                         turn.feedback === 'up'
                           ? 'bg-emerald-500/20 text-emerald-300'
@@ -261,7 +251,7 @@ export const Assistant: React.FC = () => {
                       type="button"
                       onClick={() => submitFeedback(idx, 'down')}
                       disabled={turn.feedback === 'sending'}
-                      aria-label="Không hữu ích"
+                      aria-label={t('assistant.feedbackDown')}
                       className={`p-1 rounded transition-colors ${
                         turn.feedback === 'down'
                           ? 'bg-rose-500/20 text-rose-300'
@@ -271,23 +261,22 @@ export const Assistant: React.FC = () => {
                       <ThumbsDown className="w-3.5 h-3.5" />
                     </button>
                     {turn.feedback === 'sending' && (
-                      <span className="text-slate-500">đang gửi…</span>
+                      <span className="text-slate-500">{t('assistant.feedbackSending')}</span>
                     )}
                     {turn.feedback === 'failed' && (
-                      <span className="text-rose-400">gửi thất bại</span>
+                      <span className="text-rose-400">{t('assistant.feedbackFailed')}</span>
                     )}
                   </div>
 
-                  {/* T4.4 — UC-C05: Xem ngữ cảnh (Sales Manager / System Admin only) */}
                   {hasRole('SALES_MANAGER', 'SYSTEM_ADMIN') && turn.data?.message_id && (
                     <button
                       type="button"
                       onClick={() => setViewerMessageId(turn.data!.message_id!)}
                       className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-cyan-500/10 hover:bg-cyan-500/20 border border-cyan-500/30 text-cyan-300 text-[11px] font-medium transition-colors"
-                      title="Xem ngữ cảnh đã gửi cho LLM"
+                      title={t('assistant.contextTitle')}
                     >
                       <Eye className="w-3 h-3" />
-                      Ngữ cảnh
+                      {t('assistant.contextBtn')}
                     </button>
                   )}
                 </div>
@@ -301,7 +290,7 @@ export const Assistant: React.FC = () => {
               <Sparkles className="w-4 h-4 animate-spin" />
             </div>
             <div className="bg-slate-800/90 border border-slate-700 rounded-2xl px-4 py-3 text-xs text-slate-400">
-              <span className="animate-pulse">Đang tra cứu kho tri thức và gọi Ollama…</span>
+              <span className="animate-pulse">{t('assistant.loadingThinking')}</span>
             </div>
           </div>
         )}
@@ -314,7 +303,6 @@ export const Assistant: React.FC = () => {
         </div>
       )}
 
-      {/* Input */}
       <form
         onSubmit={(e) => {
           e.preventDefault();
@@ -324,7 +312,7 @@ export const Assistant: React.FC = () => {
       >
         <input
           type="text"
-          placeholder="Nhập câu hỏi của khách…"
+          placeholder={t('assistant.inputPlaceholder')}
           value={input}
           onChange={(e) => setInput(e.target.value)}
           disabled={loading}
@@ -334,13 +322,12 @@ export const Assistant: React.FC = () => {
           type="submit"
           disabled={!input.trim() || loading}
           className="p-2 bg-blue-600 hover:bg-blue-500 disabled:bg-slate-800 disabled:text-slate-600 text-white rounded-lg shadow transition-all flex items-center justify-center"
-          title="Gửi"
+          title={t('assistant.sendTitle')}
         >
           <Send className="w-4 h-4" />
         </button>
       </form>
 
-      {/* T4.4 — UC-C05 ContextViewer modal */}
       {viewerMessageId && (
         <ContextViewer
           messageId={viewerMessageId}

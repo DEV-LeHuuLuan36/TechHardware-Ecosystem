@@ -21,6 +21,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { contentAPI, getErrorMessage } from '../services/api';
+import { useTranslation } from '../context/I18nContext';
 
 type ContentType = 'customer_reply' | 'quote_email' | 'cskh_script';
 type Tone = 'friendly' | 'formal' | 'concise';
@@ -37,19 +38,20 @@ interface DraftItem {
   snapshot_version: number;
 }
 
-const CONTENT_TYPE_LABEL: Record<ContentType, string> = {
-  customer_reply: 'Trả lời khách hàng',
-  quote_email: 'Báo giá số lượng lớn',
-  cskh_script: 'Kịch bản CSKH / Zalo',
+const CONTENT_TYPE_LABEL_KEY: Record<ContentType, string> = {
+  customer_reply: 'contentStudio.typeCustomerReply',
+  quote_email: 'contentStudio.typeQuoteEmail',
+  cskh_script: 'contentStudio.typeCskhScript',
 };
 
-const TONE_LABEL: Record<Tone, string> = {
-  friendly: 'Thân thiện',
-  formal: 'Trang trọng',
-  concise: 'Ngắn gọn',
+const TONE_LABEL_KEY: Record<Tone, string> = {
+  friendly: 'contentStudio.toneFriendly',
+  formal: 'contentStudio.toneFormal',
+  concise: 'contentStudio.toneConcise',
 };
 
 export const ContentStudio: React.FC = () => {
+  const { t } = useTranslation();
   const [contentType, setContentType] = useState<ContentType>('customer_reply');
   const [tone, setTone] = useState<Tone>('friendly');
   const [sourceQuery, setSourceQuery] = useState('');
@@ -85,7 +87,7 @@ export const ContentStudio: React.FC = () => {
   async function handleGenerate() {
     const query = sourceQuery.trim();
     if (!query || query.length < 5) {
-      setError('Nhập ít nhất 5 ký tự mô tả yêu cầu.');
+      setError(t('contentStudio.minQuery'));
       return;
     }
     setLoading(true);
@@ -102,16 +104,12 @@ export const ContentStudio: React.FC = () => {
       setCurrentId(data.id);
       await loadDrafts();
       if (data.outcome === 'NO_DATA') {
-        setToast(
-          'Hệ thống chưa có dữ liệu duyệt cho câu hỏi này (BR-08).',
-        );
+        setToast(t('contentStudio.toastNoData'));
       } else {
-        setToast('Đã tạo bản nháp.');
+        setToast(t('contentStudio.toastCreated'));
       }
     } catch (e: any) {
-      setError(
-        getErrorMessage(e, 'Không tạo được nội dung. Thử lại hoặc kiểm tra Ollama.')
-      );
+      setError(getErrorMessage(e, t('contentStudio.errorGenerate')));
     } finally {
       setLoading(false);
     }
@@ -125,10 +123,10 @@ export const ContentStudio: React.FC = () => {
         content: editableContent,
         title: null,
       });
-      setToast('Đã lưu bản Sales sửa.');
+      setToast(t('contentStudio.toastSaved'));
       await loadDrafts();
     } catch (e: any) {
-      setError(getErrorMessage(e, 'Lưu thất bại.'));
+      setError(getErrorMessage(e, t('contentStudio.errorSave')));
     } finally {
       setSaving(false);
     }
@@ -138,9 +136,9 @@ export const ContentStudio: React.FC = () => {
     if (!editableContent) return;
     try {
       await navigator.clipboard.writeText(editableContent);
-      setToast('Đã sao chép vào clipboard.');
+      setToast(t('contentStudio.toastCopied'));
     } catch {
-      setError('Trình duyệt chặn copy. Bôi đen và Ctrl+C thủ công.');
+      setError(t('contentStudio.errorCopy'));
     }
   }
 
@@ -150,7 +148,7 @@ export const ContentStudio: React.FC = () => {
     setGeneratedSnapshot(d.content_generated);
     setEditableContent(d.content_final || d.content_generated);
     setSourceQuery(d.source_query);
-    setToast('Đã mở bản nháp.');
+    setToast(t('contentStudio.toastLoaded'));
   }
 
   function handleClear() {
@@ -166,17 +164,23 @@ export const ContentStudio: React.FC = () => {
     !!generatedSnapshot &&
     editableContent !== generatedSnapshot;
 
+  const placeholder =
+    contentType === 'quote_email'
+      ? t('contentStudio.placeholderQuote')
+      : contentType === 'cskh_script'
+        ? t('contentStudio.placeholderCskh')
+        : t('contentStudio.placeholderReply');
+
   return (
     <div className="max-w-6xl mx-auto px-4 py-8 space-y-6">
       <header className="space-y-1">
         <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-blue-500/10 border border-blue-500/30 text-blue-400 text-xs font-semibold">
           <Sparkles className="w-3.5 h-3.5" />
-          Soạn nội dung tư vấn
+          {t('contentStudio.badge')}
         </div>
-        <h1 className="text-3xl font-bold text-white">Soạn nội dung bằng AI</h1>
+        <h1 className="text-3xl font-bold text-white">{t('contentStudio.title')}</h1>
         <p className="text-sm text-slate-400">
-          AI sinh bản nháp từ dữ liệu đã duyệt trong hệ thống. Sales có thể sửa trực tiếp
-          rồi lưu hoặc sao chép để gửi khách.
+          {t('contentStudio.subtitle')}
         </p>
       </header>
 
@@ -196,10 +200,10 @@ export const ContentStudio: React.FC = () => {
         <div className="space-y-4 bg-slate-900/40 border border-slate-800 rounded-xl p-5">
           <div>
             <label className="block text-xs uppercase tracking-wide text-slate-400 mb-2">
-              Loại nội dung
+              {t('contentStudio.labelContentType')}
             </label>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-              {(Object.keys(CONTENT_TYPE_LABEL) as ContentType[]).map((ct) => (
+              {(Object.keys(CONTENT_TYPE_LABEL_KEY) as ContentType[]).map((ct) => (
                 <button
                   key={ct}
                   type="button"
@@ -210,7 +214,7 @@ export const ContentStudio: React.FC = () => {
                       : 'bg-slate-800/40 border-slate-700 text-slate-300 hover:border-slate-500'
                   }`}
                 >
-                  {CONTENT_TYPE_LABEL[ct]}
+                  {t(CONTENT_TYPE_LABEL_KEY[ct])}
                 </button>
               ))}
             </div>
@@ -218,21 +222,21 @@ export const ContentStudio: React.FC = () => {
 
           <div>
             <label className="block text-xs uppercase tracking-wide text-slate-400 mb-2">
-              Giọng văn
+              {t('contentStudio.labelTone')}
             </label>
             <div className="flex gap-2">
-              {(Object.keys(TONE_LABEL) as Tone[]).map((t) => (
+              {(Object.keys(TONE_LABEL_KEY) as Tone[]).map((tk) => (
                 <button
-                  key={t}
+                  key={tk}
                   type="button"
-                  onClick={() => setTone(t)}
+                  onClick={() => setTone(tk)}
                   className={`text-xs font-medium px-3 py-1.5 rounded-full border transition-colors ${
-                    tone === t
+                    tone === tk
                       ? 'bg-violet-500/15 border-violet-500/40 text-violet-300'
                       : 'bg-slate-800/40 border-slate-700 text-slate-300 hover:border-slate-500'
                   }`}
                 >
-                  {TONE_LABEL[t]}
+                  {t(TONE_LABEL_KEY[tk])}
                 </button>
               ))}
             </div>
@@ -240,19 +244,13 @@ export const ContentStudio: React.FC = () => {
 
           <div>
             <label className="block text-xs uppercase tracking-wide text-slate-400 mb-2">
-              Yêu cầu / câu hỏi của khách
+              {t('contentStudio.labelSourceQuery')}
             </label>
             <textarea
               value={sourceQuery}
               onChange={(e) => setSourceQuery(e.target.value)}
               rows={5}
-              placeholder={
-                contentType === 'quote_email'
-                  ? 'VD: Khách doanh nghiệp cần 30 iPhone 18 Pro 256GB, giao trong tháng 10.'
-                  : contentType === 'cskh_script'
-                  ? 'VD: Khách mua 14 ngày hỏi thủ tục đổi trả khi màn hình sọc.'
-                  : 'VD: Khách hỏi iPhone 18 Pro 256GB giá bao nhiêu, bảo hành ra sao.'
-              }
+              placeholder={placeholder}
               className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-500"
             />
           </div>
@@ -267,12 +265,12 @@ export const ContentStudio: React.FC = () => {
               {loading ? (
                 <>
                   <Loader2 className="w-4 h-4 animate-spin" />
-                  Đang tạo...
+                  {t('contentStudio.generating')}
                 </>
               ) : (
                 <>
                   <Sparkles className="w-4 h-4" />
-                  Tạo nội dung
+                  {t('contentStudio.generate')}
                 </>
               )}
             </button>
@@ -282,7 +280,7 @@ export const ContentStudio: React.FC = () => {
               className="inline-flex items-center gap-2 px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-sm transition-colors"
             >
               <Trash2 className="w-4 h-4" />
-              Xoá form
+              {t('contentStudio.clear')}
             </button>
           </div>
         </div>
@@ -291,12 +289,12 @@ export const ContentStudio: React.FC = () => {
         <div className="space-y-3 bg-slate-900/40 border border-slate-800 rounded-xl p-5">
           <div className="flex items-center justify-between">
             <label className="block text-xs uppercase tracking-wide text-slate-400">
-              Bản nháp (có thể sửa trực tiếp)
+              {t('contentStudio.draftLabel')}
             </label>
             {currentId && (
               <span className="text-[10px] text-slate-500 font-mono">
                 #{currentId.slice(-6)}
-                {wasEdited && ' · đã sửa'}
+                {wasEdited && ` · ${t('contentStudio.editedSuffix')}`}
               </span>
             )}
           </div>
@@ -304,7 +302,7 @@ export const ContentStudio: React.FC = () => {
             value={editableContent}
             onChange={(e) => setEditableContent(e.target.value)}
             rows={18}
-            placeholder="Bản nháp sẽ xuất hiện ở đây sau khi bấm Tạo nội dung."
+            placeholder={t('contentStudio.draftPlaceholder')}
             className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-500 font-mono"
           />
           <div className="flex flex-wrap gap-2">
@@ -319,7 +317,7 @@ export const ContentStudio: React.FC = () => {
               ) : (
                 <Save className="w-4 h-4" />
               )}
-              Lưu bản sửa
+              {t('contentStudio.save')}
             </button>
             <button
               type="button"
@@ -328,7 +326,7 @@ export const ContentStudio: React.FC = () => {
               className="inline-flex items-center gap-2 px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:bg-slate-900 disabled:text-slate-500 text-slate-100 text-sm transition-colors"
             >
               <ClipboardCopy className="w-4 h-4" />
-              Sao chép
+              {t('contentStudio.copy')}
             </button>
           </div>
         </div>
@@ -337,11 +335,11 @@ export const ContentStudio: React.FC = () => {
       {/* ===== Drafts list ===== */}
       <section className="space-y-3">
         <h2 className="text-sm font-semibold text-slate-200 uppercase tracking-wide">
-          Nội dung đã soạn gần đây
+          {t('contentStudio.recentTitle')}
         </h2>
         {drafts.length === 0 ? (
           <p className="text-sm text-slate-500 italic">
-            Chưa có bản nháp nào. Bấm "Tạo nội dung" để bắt đầu.
+            {t('contentStudio.empty')}
           </p>
         ) : (
           <ul className="divide-y divide-slate-800 bg-slate-900/40 border border-slate-800 rounded-xl">
@@ -355,7 +353,7 @@ export const ContentStudio: React.FC = () => {
                   <div className="flex items-center justify-between gap-3">
                     <div className="flex items-center gap-2 min-w-0">
                       <span className="text-[10px] px-2 py-0.5 rounded-full bg-cyan-500/10 border border-cyan-500/30 text-cyan-300 font-semibold whitespace-nowrap">
-                        {CONTENT_TYPE_LABEL[d.content_type]}
+                        {t(CONTENT_TYPE_LABEL_KEY[d.content_type])}
                       </span>
                       <span className="text-sm text-slate-200 truncate">
                         {d.title || d.source_query.slice(0, 80)}
@@ -363,14 +361,15 @@ export const ContentStudio: React.FC = () => {
                     </div>
                     <div className="flex items-center gap-2 text-[10px] text-slate-500 whitespace-nowrap">
                       {d.edited_at && (
-                        <span className="text-emerald-400">đã sửa</span>
+                        <span className="text-emerald-400">{t('contentStudio.editedTag')}</span>
                       )}
                       <span>{new Date(d.created_at).toLocaleString('vi-VN')}</span>
                     </div>
                   </div>
                   {d.content_final && d.content_final !== d.content_generated && (
                     <p className="text-xs text-slate-500 mt-1 line-clamp-2">
-                      Bản Sales sửa: {d.content_final.slice(0, 120)}…
+                      {t('contentStudio.editedPrefix', 'Bản Sales sửa: {excerpt}…')
+                        .replace('{excerpt}', d.content_final.slice(0, 120))}
                     </p>
                   )}
                 </button>
