@@ -262,7 +262,7 @@ async def test_approving_new_document_bumps_snapshot_version():
     )
 
     second = await knowledge_builder.rebuild()
-    # BR-12: the new Approved version must cause snapshot_version
+    # the new Approved version must cause snapshot_version
     # to bump.
     assert second["snapshot_version"] > first["snapshot_version"]
     assert len(second["included_doc_versions"]) == 1

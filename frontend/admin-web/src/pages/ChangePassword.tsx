@@ -5,7 +5,7 @@ import { useAuth } from '../context/AuthContext';
 import { getErrorMessage } from '../services/api';
 
 /**
- * UC-A03: change the current admin's password.
+ * change the current admin's password.
  * Requires the current password for authorization (mirrors backend).
  */
 export const ChangePassword: React.FC = () => {

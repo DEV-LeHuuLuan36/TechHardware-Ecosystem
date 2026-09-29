@@ -99,7 +99,7 @@ class TestMarketingPromptConstruction:
         from services.content_consult import _NUM_PREDICT_BY_TYPE
         assert _NUM_PREDICT_BY_TYPE["marketing_post"] == 700
         assert _NUM_PREDICT_BY_TYPE["marketing_description"] == 700
-        # T4.2 legacy types keep their original budget.
+        # legacy types keep their original budget.
         assert _NUM_PREDICT_BY_TYPE["customer_reply"] == 1200
 
 

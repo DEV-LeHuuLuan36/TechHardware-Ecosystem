@@ -44,7 +44,7 @@ def _device(name="iPhone 18 Pro", family="iPhone 18 Pro"):
     }
 
 
-# BR-05 — unchanged from T2.1 ------------------------------------------------
+# unchanged from T2.1 ------------------------------------------------
 
 class TestDiscontinued:
     def test_active_passes(self):

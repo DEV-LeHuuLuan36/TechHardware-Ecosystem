@@ -164,7 +164,7 @@ async def test_assistant_ask_fallback_when_llm_down(monkeypatch, snapshot_ready)
     body = res.json()
     assert body["outcome"] == "FALLBACK", body
     assert body["mode"] == "FALLBACK"
-    # T5.11-freeze: the fallback answer is the single neutral sentence
+    # freeze: the fallback answer is the single neutral sentence
     # "Hệ thống tạm thời chưa soạn được câu trả lời...". The Rule
     # Engine F-block carries the numbers separately and is not in
     # ``answer``; it is in the per-segment / per-citation payload.
@@ -190,7 +190,7 @@ async def test_assistant_ask_ok_when_llm_responds(monkeypatch, snapshot_ready):
     from services.llm_gateway import LLMResult
 
     async def _fake_ask(req):  # noqa: ARG001
-        # T3.1b: real Llama-3.1 BPE in the budgeter means the F-block
+        # real Llama-3.1 BPE in the budgeter means the F-block
         # now carries the full discount tier table from the snapshot.
         # The Post-Validator (T3.3 BR-07) parses that table and would
         # rewrite any quoted % that does not match the rule engine.

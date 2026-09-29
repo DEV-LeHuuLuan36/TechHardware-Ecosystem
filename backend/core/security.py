@@ -89,7 +89,7 @@ async def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(s
 # Modules outside the scope of T1.1 still call ``require_admin`` and
 # ``require_staff_or_admin`` (products, categories, knowledge, documents,
 # pricing, orders, warranty). Refactoring all of those is OUT OF SCOPE for
-# T1.1 ("khong refactor thu ngoai pham vi ke hoach"). Instead, these
+# ("khong refactor thu ngoai pham vi ke hoach"). Instead, these
 # wrappers map the legacy 3-role world to the new T1.1 RBAC:
 #
 #   require_admin            -> require_role(SYSTEM_ADMIN)

@@ -54,7 +54,7 @@ from services.answer_validator import (
 from services.assistant_queue import AssistantQueue
 from services.llm_gateway import LLMRequest, llm_gateway
 
-# T5.4 — single global queue instance. Imported lazily by the
+# single global queue instance. Imported lazily by the
 # streaming endpoint so unit tests that exercise ``AssistantQueue``
 # in isolation do not pay for the FastAPI wiring.
 _queue: AssistantQueue | None = None
@@ -270,7 +270,7 @@ def _build_citations(segments: list[Any]) -> list[tuple[AssistantCitation, float
             continue
         version_no = getattr(seg, "version_no", None)
         # The contract requires ``version_no >= 1``. For 'product' the
-        # T3.1 collector may emit version_no=None; we skip those rather
+        # collector may emit version_no=None; we skip those rather
         # than fabricate a value.
         if version_no is None:
             continue
@@ -477,7 +477,7 @@ async def _enrich_citations(
             cursor = db["document_versions"].find(
                 {
                     "document_id": {"$in": string_doc_ids},
-                    # BR-10 fix: query all non-rejected statuses, not just
+                    # fix: query all non-rejected statuses, not just
                     # Approved. The cited version_no may refer to a
                     # Superseded version (e.g. v3 cited before v4 was
                     # approved); querying only Approved would return no
@@ -689,7 +689,7 @@ async def _async_recommended_products(query: str, limit: int = 3) -> list[dict[s
         # Build a regex that matches any of the keywords (case-insensitive)
         import re
         pattern = re.compile("|".join(re.escape(k) for k in keywords), re.IGNORECASE)
-        # BR-05: Discontinued products must never appear in
+        # Discontinued products must never appear in
         # recommendations. Treat missing/legacy `status` field as Active
         # so data ingested before T2.1b still renders correctly.
         cur = db["products"].find(
@@ -810,7 +810,7 @@ async def _run_ask_pipeline(
         return
 
     # ----- 3. Call LLM gateway (T3.2) --------------------------------------
-    # T5.6 — the rules half of the prompt is delivered as a *system*
+    # the rules half of the prompt is delivered as a *system*
     # message. The same text inside the user turn was read as quoted
     # material: the model answered with the banned openers verbatim and
     # echoed the question back. The retrieved data (D/R/P/F + the
@@ -835,7 +835,7 @@ async def _run_ask_pipeline(
 
     if llm_result.ok:
         f_block_text = _extract_f_block(build.C)
-        # T5.9-fix — pass the structured PricingResult list from the
+        # fix — pass the structured PricingResult list from the
         # build so the validator can do VND/% matching against the
         # canonical Rule-Engine numbers. The F-block text is still
         # passed for backward compatibility (and for legacy builds
@@ -1062,7 +1062,7 @@ async def assistant_ask_stream(
 
 
 # ---------------------------------------------------------------------------
-# T4.1 — Citations retrieval (UC-I02)
+# Citations retrieval (UC-I02)
 # ---------------------------------------------------------------------------
 
 @router.get(
@@ -1112,7 +1112,7 @@ async def get_message_citations(
 
 
 # ---------------------------------------------------------------------------
-# T4.1 — Feedback (UC-I06)
+# Feedback (UC-I06)
 # ---------------------------------------------------------------------------
 
 @router.post(

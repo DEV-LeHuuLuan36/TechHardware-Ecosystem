@@ -32,7 +32,7 @@ api.interceptors.response.use(
   }
 );
 
-// T5.3: every backend error follows the unified envelope
+// every backend error follows the unified envelope
 //   { error: { code: str, message: str, detail: any } }
 // — see backend/app/main.py::exception handlers. Old code read
 // `error.response.data.detail`; that key no longer exists at the top
@@ -117,7 +117,7 @@ export const aiAPI = {
   refreshContext: () => api.post('/ai/refresh-context'),
 };
 
-// T4.1 — Sales Copilot backed by the Context Assembly + LLM Gateway.
+// Sales Copilot backed by the Context Assembly + LLM Gateway.
 // Mirrors ``POST /api/v1/assistant/ask`` and the two new companion
 // routes for citations (UC-I02) and feedback (UC-I06).
 export const assistantAPI = {
@@ -133,7 +133,7 @@ export const assistantAPI = {
     api.post(`/assistant/messages/${messageId}/feedback`, data),
 };
 
-// T5.1 — Sales portal: history (UC-L01) and trace (UC-L02).
+// Sales portal: history (UC-L01) and trace (UC-L02).
 // Trace is RBAC-gated: SALES_MANAGER and SYSTEM_ADMIN only. The
 // caller of ``getTrace`` should check the user's role first.
 export const historyAPI = {
@@ -145,13 +145,13 @@ export const historyAPI = {
     api.get(`/messages/${messageId}/trace`),
 };
 
-// T4.4 — UC-C05: load persisted context for a past message.
+// UC-C05: load persisted context for a past message.
 export const contextAPI = {
   forMessage: (messageId: string) =>
     api.get(`/context/for-message/${messageId}`),
 };
 
-// T4.2 + T4.3 — Content consultation (UC-I03 + UC-I04).
+// + T4.3 — Content consultation (UC-I03 + UC-I04).
 // Generates FIVE content types. T4.3 added ``marketing_post`` and
 // ``marketing_description``; both go through the same HTTP shape but
 // with stricter input gating at the backend (422 if required fields

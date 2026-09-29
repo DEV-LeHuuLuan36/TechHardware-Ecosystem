@@ -54,7 +54,7 @@ class DocumentVersionRepository(BaseRepository):
         super().__init__("document_versions")
 
     async def list_for_document(self, doc_id: str) -> List[Dict[str, Any]]:
-        # T1.2 lifecycle stores ``document_id`` as a STRING (schema is
+        # lifecycle stores ``document_id`` as a STRING (schema is
         # ``str``). Earlier versions queried by ObjectId and silently
         # returned empty lists, which made ``create_new_version``
         # produce ``version_no=1`` instead of incrementing.

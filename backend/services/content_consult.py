@@ -45,7 +45,7 @@ _TONE_LABEL = {
     "friendly": "thân thiện, gần gũi",
     "formal": "trang trọng, lịch sự",
     "concise": "ngắn gọn, đi thẳng vào vấn đề",
-    # T4.3 — marketing tones. Defaults fall back to "thuyết phục" so a
+    # marketing tones. Defaults fall back to "thuyết phục" so a
     # typo still produces something sensible.
     "persuasive": "thuyết phục",
     "informative": "thông tin, rõ ràng",
@@ -58,7 +58,6 @@ _CHANNEL_LABEL = {
     "website": "Website bán hàng",
     "zalo": "Zalo OA",
 }
-
 
 def _build_system_prompt(tone: str) -> str:
     return (
@@ -76,7 +75,6 @@ def _build_system_prompt(tone: str) -> str:
         "5. Không dùng emoji trong nội dung chính thức gửi khách.\n"
     ).format(tone=_TONE_LABEL.get(tone, "thân thiện, gần gũi"))
 
-
 CUSTOMER_REPLY_INSTRUCTION = """\
 Viết một EMAIL TRẢ LỜI KHÁCH HÀNG hoàn chỉnh bằng tiếng Việt.
 
@@ -92,7 +90,6 @@ Hướng dẫn:
 
 CHỈ dùng thông tin từ [NGỮ CẢNH ĐÃ DUYỆT]. Không bịa thêm.
 """
-
 
 QUOTE_EMAIL_INSTRUCTION = """\
 Viết một EMAIL BÁO GIÁ SỐ LƯỢNG LỚN hoàn chỉnh bằng tiếng Việt.
@@ -110,7 +107,6 @@ Hướng dẫn:
 
 CHỈ dùng số tiền, % chiết khấu, thời hạn bảo hành từ [NGỮ CẢNH ĐÃ DUYỆT].
 """
-
 
 CSKH_SCRIPT_INSTRUCTION = """\
 Viết một KỊCH BẢN CHĂM SÓC KHÁCH HÀNG bằng tiếng Việt dùng làm script Zalo / SMS.
@@ -131,15 +127,14 @@ Hướng dẫn:
 CHỉ dùng thông tin từ [NGỮ CẢNH ĐÃ DUYỆT]. Không bịa thêm thông số.
 """
 
-
 # ---------------------------------------------------------------------------
-# T4.3 — Marketing instructions.
+# Marketing instructions.
 #
 # Critical: both templates EXPLICITLY bind the LLM to the
 # ``[NGỮ CẢNH ĐÃ DUYỆT]`` block. They repeat the BR-09 anti-fabrication
 # rule and ask the model to leave a sentinel "[chưa có trong hệ thống]"
 # marker instead of inventing a value. This is the prompt half of the
-# BR-09 contract — the validator half lives in
+# contract — the validator half lives in
 # ``services.answer_validator`` (``RULE_HALLUCINATED_SPEC``).
 # ---------------------------------------------------------------------------
 
@@ -171,7 +166,6 @@ Giọng văn: {tone}.
 CHỈ dùng thông tin từ [NGỮ CẢNH ĐÃ DUYỆT]. Không bịa thêm.
 """
 
-
 MARKETING_DESCRIPTION_INSTRUCTION = """\
 Viết một MÔ TẢ SẢN PHẨM bằng tiếng Việt dùng cho website / fanpage.
 
@@ -193,7 +187,6 @@ Giọng văn: {tone}.
 
 CHỈ dùng thông tin từ [NGỮ CẢNH ĐÃ DUYỆT]. Không bịa thêm.
 """
-
 
 _INSTRUCTIONS = {
     "customer_reply": CUSTOMER_REPLY_INSTRUCTION,
@@ -217,7 +210,6 @@ _NUM_PREDICT_BY_TYPE = {
     "marketing_post": 700,
     "marketing_description": 700,
 }
-
 
 # ---------------------------------------------------------------------------
 # Public API
@@ -296,7 +288,7 @@ async def generate_content(
     system_prompt = _build_system_prompt(tone)
     full_context = build.C or ""
 
-    # T4.3 — instruction template can take channel/tone placeholders
+    # instruction template can take channel/tone placeholders
     # for marketing types. The other three content types are kept
     # identical to T4.2 (they only use {query}).
     if content_type in _MARKETING_TYPES:
@@ -349,7 +341,7 @@ async def generate_content(
 
     if llm_result.ok:
         from services.context_assembly.orchestrator import ContextBuild
-        # T3.3 — extract F-block for validator
+        # extract F-block for validator
         import re
         f_match = re.search(
             r"\[SỰ KIỆN ĐÃ XÁC MINH\s*[-–—]\s*nguồn:([^\]]+)\]",
@@ -392,7 +384,7 @@ async def generate_content(
                 val.outcome,
             )
 
-        # T4.3 — BR-09 spec hallucination check. The validator's
+        # spec hallucination check. The validator's
         # scrub=True pass already rewrote the offending tokens in
         # ``corrected_answer``; this function only builds the human-
         # readable warning strings for the FE list.
@@ -455,7 +447,6 @@ async def generate_content(
     created = await generated_contents_repo.create(doc)
     return _to_response(created, content_type)
 
-
 async def _load_or_build_context(
     source_query: str,
     context_build_id: str | None,
@@ -473,7 +464,6 @@ async def _load_or_build_context(
             pass  # fall through to build_fresh
         # Fall through to build fresh if not found
     return await _build_fresh_context(source_query, selected_product_ids)
-
 
 async def _build_fresh_context(
     source_query: str,
@@ -495,7 +485,6 @@ async def _build_fresh_context(
     except SnapshotNotBuilt:
         return None
 
-
 def _to_response(doc: dict[str, Any], content_type: str) -> dict[str, Any]:
     """Map a stored document to the API response shape."""
     generated = doc.get("content_generated") or ""
@@ -515,16 +504,15 @@ def _to_response(doc: dict[str, Any], content_type: str) -> dict[str, Any]:
         "completion_tokens": doc.get("completion_tokens"),
         "latency_ms": doc.get("latency_ms") or 0,
         "warnings": doc.get("warnings") or [],
-        # T4.3 — surfacing BR-09 spec warnings to the FE so the
+        # surfacing BR-09 spec warnings to the FE so the
         # MarketingStudio can highlight individual hallucinations.
         "spec_warnings": doc.get("spec_warnings") or [],
         "snapshot_version": doc.get("snapshot_version") or 0,
         "outcome": doc.get("outcome") or "OK",
     }
 
-
 # ---------------------------------------------------------------------------
-# T4.3 — BR-09 spec-hallucination dispatcher.
+# spec-hallucination dispatcher.
 # ---------------------------------------------------------------------------
 
 def _run_br09_spec_check(

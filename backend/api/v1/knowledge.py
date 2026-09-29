@@ -106,7 +106,7 @@ async def generate_knowledge_for_group(group_id: str, user: dict = Depends(requi
 
 
 # ----------------------------------------------------------------------
-# T2.2 — KnowledgeSnapshot routes (UC-C01)
+# KnowledgeSnapshot routes (UC-C01)
 #
 # POST /knowledge/rebuild
 #     SYSTEM_ADMIN or SALES_MANAGER only. Scans the live state of the

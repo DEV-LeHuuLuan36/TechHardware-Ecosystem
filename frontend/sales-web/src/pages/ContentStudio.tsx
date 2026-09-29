@@ -1,5 +1,5 @@
 /**
- * T4.2 — Content Studio (Soạn nội dung tư vấn).
+ * Content Studio (Soạn nội dung tư vấn).
  *
  * Wires the frontend to ``POST /api/v1/content/consult`` (UC-I03) and
  * the two companion routes ``PATCH`` (UC-I04) + ``GET`` (list).

@@ -25,7 +25,7 @@ export interface AdminUser {
   created_at?: string;
 }
 
-// T1.2 Document Lifecycle response types.
+// Document Lifecycle response types.
 export interface DocumentResponse {
   id: string;
   title: string;
@@ -105,7 +105,7 @@ api.interceptors.request.use((config) => {
   return config;
 });
 
-// T1.1 checklist 5: JWT expired/invalid -> 401 -> clear session and bounce
+// checklist 5: JWT expired/invalid -> 401 -> clear session and bounce
 // to /login. The actual redirect is handled by the React AuthContext so that
 // tests can verify it without a real DOM.
 api.interceptors.response.use(
@@ -122,7 +122,7 @@ api.interceptors.response.use(
   }
 );
 
-// T5.3: every backend error now follows the unified envelope
+// every backend error now follows the unified envelope
 //   { error: { code: str, message: str, detail: any } }
 // — see backend/app/main.py::exception handlers. Old code read
 // `error.response.data.detail`; that key no longer exists at the top
@@ -182,12 +182,12 @@ export const specificationsAPI = {
 };
 
 export const pricingAPI = {
-  // T1.3: now backed by /policies/discount-policies (deprecated /pricing/policies returns 410)
+  // now backed by /policies/discount-policies (deprecated /pricing/policies returns 410)
   listPolicies: () => api.get('/policies/discount-policies'),
   createPolicy: (data: any) => api.post('/policies/discount-policies', data),
 };
 
-// T1.3 — Pricing & Discount Policy types + full CRUD + Rule Engine API.
+// Pricing & Discount Policy types + full CRUD + Rule Engine API.
 export interface DiscountTier {
   min_qty: number;
   max_qty: number | null;
@@ -340,7 +340,7 @@ export const auditLogsAPI = {
 
 export const usersAPI = {
   list: () => api.get('/users/'),
-  // T1.1 UC-A04
+  // UC-A04
   create: (data: {
     username: string;
     email: string;
@@ -349,7 +349,7 @@ export const usersAPI = {
     role: Role;
     is_active?: boolean;
   }) => api.post('/users/', data),
-  // T1.1 UC-A05
+  // UC-A05
   updateRole: (id: string, payload: { role: Role; is_active?: boolean }) =>
     api.put(`/users/${id}/role`, payload),
   delete: (id: string) => api.delete(`/users/${id}`),
@@ -367,7 +367,7 @@ export const aiAPI = {
   }) => api.post('/ai/chat', data),
 };
 
-// T1.2b — Multi-format ingestion. Mirrors backend/api/v1/ingestion.py.
+// Multi-format ingestion. Mirrors backend/api/v1/ingestion.py.
 export const ingestionAPI = {
   preview: (formData: FormData) => api.post('/ingestion/preview', formData, {
     headers: { 'Content-Type': 'multipart/form-data' },
@@ -381,7 +381,7 @@ export const ingestionAPI = {
   }),
 };
 
-// T5.2 — Quality Dashboard API (UC-L03, UC-L04).
+// Quality Dashboard API (UC-L03, UC-L04).
 export interface DashboardPeriod {
   from: string;
   to: string;

@@ -480,7 +480,7 @@ def test_validate_answer_escalates_to_corrected_when_spec_is_fabricated():
 
 
 # ---------------------------------------------------------------------------
-# T4.3-regression — storage on variants[] (the real DB shape)
+# regression — storage on variants[] (the real DB shape)
 # ---------------------------------------------------------------------------
 #
 # Bug caught on 2026-09-22: iPhone 18 Pro's storage (256GB / 512GB)

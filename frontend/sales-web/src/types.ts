@@ -1,4 +1,4 @@
-// T2.1b — switched from PC components to finished consumer electronics.
+// switched from PC components to finished consumer electronics.
 // Old fields (socket, memory, tdp_watts, wattage, form_factor, scalar price/stock,
 // warranty_months) are gone; the new shape mirrors the T2.1b product schema.
 
@@ -57,7 +57,7 @@ export interface Category {
 }
 
 // ---------------------------------------------------------------------------
-// T4.1 — Assistant (UC-I01, UC-I02, UC-I06)
+// Assistant (UC-I01, UC-I02, UC-I06)
 // ---------------------------------------------------------------------------
 
 export type AssistantOutcome = 'OK' | 'NO_DATA' | 'FALLBACK' | 'CORRECTED';
@@ -114,7 +114,7 @@ export interface FeedbackResponse {
 }
 
 // ---------------------------------------------------------------------------
-// T4.4 — UC-C05: Context Viewer (Transparency Tool)
+// UC-C05: Context Viewer (Transparency Tool)
 // ---------------------------------------------------------------------------
 
 export interface ContextSegmentMeta {
@@ -144,12 +144,12 @@ export interface ContextBuildData {
   /** Full prompt string actually sent to the LLM. */
   C: string;
   /**
-   * T5.7 — the system half, exactly as delivered to the LLM.
+   * the system half, exactly as delivered to the LLM.
    * `null` on records written before T5.7; treat as "not recorded".
    */
   system_prompt: string | null;
   /**
-   * T5.7 — the user half: retrieved data (D/R/P/F) + question.
+   * the user half: retrieved data (D/R/P/F) + question.
    * `null` on records written before T5.7.
    */
   user_prompt: string | null;
@@ -160,7 +160,7 @@ export interface ContextBuildData {
 }
 
 // ---------------------------------------------------------------------------
-// T5.1 — History (UC-L01) and Trace (UC-L02)
+// History (UC-L01) and Trace (UC-L02)
 // ---------------------------------------------------------------------------
 
 export interface MessageListItem {

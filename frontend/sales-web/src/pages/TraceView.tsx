@@ -1,4 +1,4 @@
-// T5.1 — Truy vết phiên bản dữ liệu (UC-L02)
+// Truy vết phiên bản dữ liệu (UC-L02)
 //
 // Trả lời câu hỏi "tại sao hệ thống trả lời vậy?" cho Sales Manager
 // và System Admin. Hiển thị:

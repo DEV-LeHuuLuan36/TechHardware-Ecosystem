@@ -105,7 +105,7 @@ def _product_version(product: Dict[str, Any]) -> Optional[int]:
 def _fmt_money(amount: Optional[float]) -> str:
     if amount is None:
         return "không áp dụng"
-    # T5.11 — switch the F-block to the Vietnamese dot-grouped format
+    # switch the F-block to the Vietnamese dot-grouped format
     # (``35.000.000đ``) instead of the comma-grouped ``35,000,000đ``.
     # The validator reads numbers from the structured PricingResult list
     # (T5.9-fix), not from this prose, so the format change cannot
@@ -515,11 +515,11 @@ def _pricing_result_to_facts(result: PricingResult) -> List[Fact]:
             return facts_out
 
         if not result.can_emit_price_line:
-            # BR-05: Discontinued → no price lines after the bare listing.
+            # Discontinued → no price lines after the bare listing.
             return facts_out
 
         # Discount line for the qty, shared by all variants of this product.
-        # T5.10 — natural Vietnamese phrasing, no internal codes (no
+        # natural Vietnamese phrasing, no internal codes (no
         # policy title, no ``vN``, no bracket). The validator reads
         # numbers from the structured PricingResult list, not this prose.
         if result.has_discount:
@@ -583,7 +583,7 @@ def _pricing_result_to_facts(result: PricingResult) -> List[Fact]:
     if not result.can_emit_price_line:
         return facts_out  # BR-05: Discontinued → no price line
 
-    # T5.10 — same natural Vietnamese phrasing as in the multi-variant
+    # same natural Vietnamese phrasing as in the multi-variant
     # branch. ``_format_discount_line`` is the single source of truth
     # so the two branches cannot drift apart.
     if result.has_discount:

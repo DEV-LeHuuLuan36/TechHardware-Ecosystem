@@ -27,7 +27,6 @@ from repositories.products import product_repo
 from services.context_assembly.extractor import Entities
 from services.rule_engine import facts as rule_engine_facts
 
-
 @dataclass
 class DocCandidate:
     """One approved DocumentVersion, in raw form."""
@@ -41,7 +40,6 @@ class DocCandidate:
     #: the LAYOUT stage can restore original order.
     original_order_index: int
     token_count: int
-
 
 @dataclass
 class PolicyVersion:
@@ -62,7 +60,6 @@ class PolicyVersion:
     tiers: List[Dict[str, Any]] = field(default_factory=list)
     approved_at: Optional[datetime] = None
 
-
 @dataclass
 class ProductRecord:
     """A product rendered into a single-line R-block entry."""
@@ -76,13 +73,13 @@ class ProductRecord:
     warranty_official_months: Optional[int]
     warranty_import_months: Optional[int]
     model_family: Optional[str]
-    # T4.3-fix — carry the parsed specs so the BR-09 post-validator can
+    # fix — carry the parsed specs so the BR-09 post-validator can
     # substitute fabricated specs with the real values from this row.
     # The R-block body also embeds the same ``specs{key=value, ...}``
     # blob (see ``_render_product_record``) so the validator's
     # textual-R fallback (``_parse_specs_from_r_text``) finds them too.
     specs: List[Dict[str, Any]] = field(default_factory=list)
-    # T4.3-regression — variants[] holds storage / color / region
+    # regression — variants[] holds storage / color / region
     # because the T2.1b data model keeps them there rather than on
     # ``specs[]``. The collector surfaces them in the R-block
     # ``specs{...}`` blob AND on this attribute so the validator's
@@ -91,7 +88,6 @@ class ProductRecord:
     variants: List[Dict[str, Any]] = field(default_factory=list)
     body: str = ""
     token_count: int = 0
-
 
 @dataclass
 class CollectionPlan:
@@ -115,7 +111,6 @@ class CollectionPlan:
     def has_signal(self) -> bool:
         return bool(self.D) or bool(self.P) or bool(self.R)
 
-
 # ---------------------------------------------------------------------------
 # Rendering helpers
 # ---------------------------------------------------------------------------
@@ -126,7 +121,6 @@ def _warranty_months(warranty: Dict[str, Any], key: str) -> Optional[int]:
         return int(val) if val is not None else None
     except (TypeError, ValueError):
         return None
-
 
 def _first_variant_price(product: Dict[str, Any]) -> Optional[float]:
     variants = product.get("variants") or []
@@ -139,7 +133,6 @@ def _first_variant_price(product: Dict[str, Any]) -> Optional[float]:
                 except (TypeError, ValueError):
                     continue
     return None
-
 
 def _resolve_variant_sku(
     product: Dict[str, Any],
@@ -214,7 +207,7 @@ def _resolve_variant_sku(
         if storage_ok and color_ok:
             candidates.append(v)
 
-    # T5.11 — storage-first preference. If exactly one variant
+    # storage-first preference. If exactly one variant
     # matches the user's storage token, take it regardless of colour
     # alignment. This makes "30 chiec iphone 18 pro 512GB bac" pin
     # to the 512GB variant even if the colour token is unknown.
@@ -251,7 +244,6 @@ def _resolve_variant_sku(
         return str(sku) if sku else None
     return None
 
-
 def _strip_diacritics(s: str) -> str:
     """T5.11 — drop Vietnamese diacritics for fuzzy colour matching.
 
@@ -261,7 +253,6 @@ def _strip_diacritics(s: str) -> str:
     import unicodedata
     nfkd = unicodedata.normalize("NFKD", s)
     return "".join(ch for ch in nfkd if not unicodedata.combining(ch))
-
 
 def _render_product_record(product: Dict[str, Any]) -> ProductRecord:
     """Render one product into a ProductRecord (R-block entry).
@@ -296,7 +287,7 @@ def _render_product_record(product: Dict[str, Any]) -> ProductRecord:
             continue
         unit = sp.get("unit")
         if unit:
-            # T4.3 — bug fix. If ``value`` already ends with the unit
+            # bug fix. If ``value`` already ends with the unit
             # (e.g. value="6.3 inch", unit="inch"), naïve concatenation
             # would render ``screen='6.3 inch inch'`` and the
             # validator's normaliser would emit the malformed
@@ -349,7 +340,6 @@ def _render_product_record(product: Dict[str, Any]) -> ProductRecord:
         token_count=0,  # filled later by budgeter
     )
 
-
 def _render_specs_blob(specs: list) -> str:
     """Render a list of ``{key, value, unit}`` specs into a ``specs{...}`` string.
 
@@ -375,7 +365,6 @@ def _render_specs_blob(specs: list) -> str:
     if not parts:
         return ""
     return "specs{" + ", ".join(parts) + "}"
-
 
 def _render_policy_record(policy: Dict[str, Any], idx: int) -> PolicyVersion:
     """Render the policy block (P) of the composed prompt.
@@ -422,7 +411,7 @@ def _render_policy_record(policy: Dict[str, Any], idx: int) -> PolicyVersion:
             f"  • {range_label}: {pct:g}%"
         )
     body = "\n".join(body_lines)
-    # T4.1 BR-10 fix — keep the live tiers + approved_at on the
+    # fix — keep the live tiers + approved_at on the
     # record so the orchestrator can snapshot them into
     # ``context_builds.policy_snapshots``. Downstream code MUST NOT
     # re-read ``discount_policies``; this field is the audit-of-record.
@@ -449,7 +438,6 @@ def _render_policy_record(policy: Dict[str, Any], idx: int) -> PolicyVersion:
         approved_at=approved_at if isinstance(approved_at, datetime) else None,
     )
 
-
 # ---------------------------------------------------------------------------
 # Counter shim — budgeter will replace with real counts but collector
 # pre-fills the obvious text sizes so test code can reason about them.
@@ -460,7 +448,6 @@ class _CountTokensFn:
 
     def __call__(self, text: str) -> int:  # pragma: no cover - interface
         raise NotImplementedError
-
 
 # ---------------------------------------------------------------------------
 # Public entry: collect(snapshot, entities, count_tokens)
@@ -514,7 +501,7 @@ async def collect(
         version_no = int(d.get("version_no") or 0)
         title = str(d.get("title") or "")
         row = next((r for r in loaded_versions if str(r.get("id") or r.get("_id") or "") == vid), None)
-        # NFR-06 / BR-03 — skip any DocumentVersion whose live status is
+        # / BR-03 — skip any DocumentVersion whose live status is
         # not Approved. The snapshot row is only a hint; the live DB
         # row is the source of truth.
         if row is None:
@@ -608,7 +595,7 @@ async def collect(
     # double-fetching.
     # ------------------------------------------------------------------
     if plan.R:
-        # T5.8-fix — narrow each build_item to the variant_sku that the
+        # fix — narrow each build_item to the variant_sku that the
         # query actually asked for. The facts renderer will then price
         # the EXACT variant instead of the first positive price in
         # ``variants[]``. When the query did not mention storage or color,
@@ -641,7 +628,7 @@ async def collect(
                 snapshot_version=plan.snapshot_version,
             )
             plan.F = rendered.text
-            # T5.9-fix — also carry the structured PricingResult list
+            # fix — also carry the structured PricingResult list
             # so the post-validator can do VND/% matching against the
             # canonical numbers (not regex-parsed text). See
             # ``answer_validator.validate_answer``.
@@ -652,7 +639,6 @@ async def collect(
     plan.F_token_count = count_tokens(plan.F) if plan.F else 0
 
     return plan
-
 
 def _product_to_facts_input(product: Dict[str, Any]) -> Dict[str, Any]:
     """Adapter: keep the field set small so the facts renderer only sees
@@ -667,7 +653,6 @@ def _product_to_facts_input(product: Dict[str, Any]) -> Dict[str, Any]:
         "variants": product.get("variants"),
         "sku": product.get("sku"),
     }
-
 
 def _now():
     from datetime import datetime

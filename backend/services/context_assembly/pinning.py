@@ -136,7 +136,7 @@ def build_metadata(
     block, question). The orchestrator subtracts that overhead from
     ``B_eff`` before segment selection; see :mod:`budgeter`.
     """
-    # T5.7 — ``tokens_used`` is the sum of tokens on the wire,
+    # ``tokens_used`` is the sum of tokens on the wire,
     # not a tokenisation of the joiner string ``C``.
     #
     # Old behaviour: ``tokens_used = count(C)``. That was an

@@ -1,5 +1,5 @@
 /**
- * T4.1 — Sales Copilot (Trợ lý Sales có căn cứ).
+ * Sales Copilot (Trợ lý Sales có căn cứ).
  *
  * Replaces the T2.1b stub. Wires the frontend to:
  *   - POST /api/v1/assistant/ask           (UC-I01)

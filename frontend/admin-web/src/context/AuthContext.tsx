@@ -34,7 +34,7 @@ const AuthContext = createContext<AuthContextValue | null>(null);
  * AuthProvider — top-level wrapper that keeps the current admin user and JWT
  * token in sync with localStorage and the backend.
  *
- * T1.1 behaviour:
+ * behaviour:
  * - On mount, hydrate from localStorage if present.
  * - Listen for ``th:auth:401`` events (dispatched by the axios interceptor in
  *   services/api.ts) and force logout + redirect to /login.

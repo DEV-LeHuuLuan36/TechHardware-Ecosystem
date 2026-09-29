@@ -2,7 +2,7 @@ import React from 'react';
 import { FileText, Calculator } from 'lucide-react';
 
 /**
- * T2.1b — stub for the bulk quote builder.
+ * stub for the bulk quote builder.
  * Full implementation lands in T4.x — uses Rule Engine for tier selection.
  */
 export const QuoteBuilder: React.FC = () => {

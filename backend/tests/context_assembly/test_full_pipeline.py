@@ -106,7 +106,7 @@ async def test_no_data_returns_no_data_mode():
     opts = ContextBuildOptions(query="asdf qwer zxcv", persist=False)
     build = await build_context(opts)
     assert build.mode == "NO_DATA"
-    # BR-08: tokens_used is non-zero only because of the marker text;
+    # tokens_used is non-zero only because of the marker text;
     # the orchestrator MUST NOT have called into the snapshot/collector.
     assert build.snapshot_version == 0
 

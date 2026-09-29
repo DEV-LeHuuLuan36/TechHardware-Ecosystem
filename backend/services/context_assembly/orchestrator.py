@@ -48,10 +48,8 @@ from services.knowledge_builder import knowledge_builder
 #: finds no signal (BR-08).
 NO_DATA = "NO_DATA"
 
-
 class SnapshotNotBuilt(RuntimeError):
     """Raised when no KnowledgeSnapshot exists yet (HTTP 503)."""
-
 
 @dataclass
 class ContextBuildOptions:
@@ -62,7 +60,6 @@ class ContextBuildOptions:
     force_mode: Optional[str] = None              # only for tests
     persist: bool = True                          # skip DB write in unit tests
 
-
 async def _load_snapshot() -> Dict[str, Any]:
     snapshot = await knowledge_builder.get_latest()
     if not snapshot:
@@ -70,7 +67,6 @@ async def _load_snapshot() -> Dict[str, Any]:
             "no knowledge snapshot exists yet; POST /knowledge/rebuild first"
         )
     return snapshot
-
 
 def _pricing_result_to_dict(p: Any) -> Dict[str, Any]:
     """Serialise a :class:`PricingResult` for storage on the
@@ -121,7 +117,6 @@ def _pricing_result_to_dict(p: Any) -> Dict[str, Any]:
     out["tier_max_qty"] = getattr(p, "tier_max_qty", None)
     return out
 
-
 def _safe_count_tokens(text: str) -> int:
     """Count tokens for ``text`` using the real Llama-3.1 BPE tokenizer.
 
@@ -138,7 +133,6 @@ def _safe_count_tokens(text: str) -> int:
     if not text:
         return 0
     return LocalLlamaTokenizer.count(text)
-
 
 def _NO_DATA_build(query: str) -> ContextBuild:
     """Build the BR-08 stub when no entities can be extracted."""
@@ -170,7 +164,6 @@ def _NO_DATA_build(query: str) -> ContextBuild:
         P_size=0,
         D_size=0,
     )
-
 
 async def build_context(options: ContextBuildOptions) -> ContextBuild:
     """Top-level orchestrator.
@@ -251,7 +244,7 @@ async def build_context(options: ContextBuildOptions) -> ContextBuild:
     # produce ``C``; pinning owns the truthful accounting.
     C_tokens_for_plan = LocalLlamaTokenizer.count(C)
     D_size = sum(s.token_count for s in build_plan.D_segments)
-    # T4.1 BR-10 fix — capture an immutable policy snapshot from
+    # fix — capture an immutable policy snapshot from
     # the BuildPlan's P-list (which was sourced from CollectionPlan.P
     # in the collector) and persist it into ``context_builds``. The
     # trace endpoint and the citation panel read this snapshot
@@ -282,7 +275,7 @@ async def build_context(options: ContextBuildOptions) -> ContextBuild:
         D_size=D_size,
         build_latency_ms=int((time.perf_counter() - t0) * 1000),
         policy_snapshots=policy_snapshots,
-        # T5.9-fix — the structured pricing data the post-validator
+        # fix — the structured pricing data the post-validator
         # needs for VND/% matching. Serialised as plain dicts here
         # so the row survives MongoDB round-trips (PricingResult is
         # not BSON-friendly).
@@ -293,7 +286,6 @@ async def build_context(options: ContextBuildOptions) -> ContextBuild:
     if options.persist:
         await persist(build)
     return build
-
 
 __all__ = [
     "build_context",

@@ -307,7 +307,7 @@ async def test_admin_can_create_user_with_role():
 
 
 # ---------------------------------------------------------------------------
-# T2.2: parameterised sweep over every protected route.
+# parameterised sweep over every protected route.
 #
 # The single-endpoint ``test_expired_jwt_returns_401`` only proves that
 # ``GET /api/v1/users/`` rejects an expired JWT. It tells us nothing

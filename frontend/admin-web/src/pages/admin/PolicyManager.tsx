@@ -47,8 +47,8 @@ function TierPreview({ tiers }: { tiers: DiscountTier[] }) {
 /**
  * PolicyManager — T1.3 UC-P05 (PriceList) + UC-P06 (DiscountPolicy).
  * Two tabs: "Bảng giá" / "Chiết khấu".
- * BR-04: tier editor validates non-overlap before submit.
- * BR-02: submit visible only to version creator.
+ * tier editor validates non-overlap before submit.
+ * submit visible only to version creator.
  */
 export const PolicyManager: React.FC = () => {
   const { user: actor } = useAuth();

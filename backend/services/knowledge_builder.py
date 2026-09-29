@@ -120,7 +120,7 @@ async def _compute_product_hash() -> str:
             },
         )
         async for p in cursor:
-            # T2.1b schema: price lives in variants[].price.
+            # schema: price lives in variants[].price.
             # Include the first variant's price as a signal for queries that
             # don't specify a variant (e.g. "iPhone 18 Pro price").
             raw_variants = p.get("variants") or []

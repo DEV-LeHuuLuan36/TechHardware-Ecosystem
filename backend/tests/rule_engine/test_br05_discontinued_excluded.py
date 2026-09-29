@@ -119,7 +119,7 @@ async def test_compute_pricing_returns_discontinued_for_real_db_row(db):
     if sample is None:
         pytest.skip("No Discontinued product in DB; re-run seed_data.py")
 
-    # T2.1b: schema switched to variants[].price
+    # schema switched to variants[].price
     first_variant_price = (sample.get("variants") or [{}])[0].get("price", 0.0)
     sample_for_kernel = {
         "id": str(sample["_id"]),

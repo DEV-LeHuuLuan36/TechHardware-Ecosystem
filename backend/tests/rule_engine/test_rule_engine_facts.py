@@ -312,7 +312,7 @@ class TestPricingFacet:
             snapshot_version=1,
             pricing_lookup=_stub_pricing_lookup(pricing_result),
         )
-        # T5.10 — the F-block now renders the discount as a clean
+        # the F-block now renders the discount as a clean
         # Vietnamese phrase instead of leaking the policy title /
         # version / bracket. The validator already reads the
         # structured PricingResult, so this prose-only rewrite is

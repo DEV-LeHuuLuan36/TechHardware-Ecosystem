@@ -167,7 +167,7 @@ async def _seeded_messages(_cleanup):
 
 
 # ---------------------------------------------------------------------------
-# UC-L01: list — sales sees own, SM sees all
+# list — sales sees own, SM sees all
 # ---------------------------------------------------------------------------
 
 @pytest.mark.asyncio
@@ -221,7 +221,7 @@ async def test_sales_manager_sees_all_messages(_seeded_messages):
 
 
 # ---------------------------------------------------------------------------
-# UC-L01: detail — IDOR protection
+# detail — IDOR protection
 # ---------------------------------------------------------------------------
 
 @pytest.mark.asyncio
@@ -263,7 +263,7 @@ async def test_sales_manager_can_view_any_message(_seeded_messages):
 
 
 # ---------------------------------------------------------------------------
-# UC-L02: trace — only SM/SA, not SALES
+# trace — only SM/SA, not SALES
 # ---------------------------------------------------------------------------
 
 @pytest.mark.asyncio

@@ -63,7 +63,7 @@ def _auth_headers(token: str) -> dict:
 
 
 # ---------------------------------------------------------------------------
-# BR-10: policy citation shows 9% (snapshot), not 10% (live)
+# policy citation shows 9% (snapshot), not 10% (live)
 # ---------------------------------------------------------------------------
 
 @pytest.mark.asyncio
@@ -204,7 +204,7 @@ async def test_br10_policy_citation_preserves_snapshot_tiers(_cleanup):
     assert res2.status_code == 200, f"unexpected status: {res2.status_code} {res2.text}"
     body2 = res2.json()
     pol_cit2 = body2["citations"][0]
-    # BR-10 contract: excerpt must still show 9.0% from the snapshot,
+    # contract: excerpt must still show 9.0% from the snapshot,
     # NOT 10.0% from the live discount_policies row.
     assert "9.0%" in pol_cit2["excerpt"], \
         f"BR-10 VIOLATION: excerpt shows live 10.0% instead of snapshot 9.0% — got: {pol_cit2['excerpt']!r}"

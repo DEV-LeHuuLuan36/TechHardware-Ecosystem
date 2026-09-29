@@ -44,10 +44,8 @@ from repositories.documents import (
 )
 from services.ai import ai_service
 
-
 def _now() -> datetime:
     return datetime.utcnow()
-
 
 def _validate_status(value: str, *, allowed: Tuple[str, ...]) -> None:
     if value not in allowed:
@@ -55,7 +53,6 @@ def _validate_status(value: str, *, allowed: Tuple[str, ...]) -> None:
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Invalid status {value!r}; allowed: {list(allowed)}",
         )
-
 
 async def _record_approval(
     *,
@@ -79,7 +76,6 @@ async def _record_approval(
     }
     return await approval_record_repo.create(record)
 
-
 async def _audit(
     *,
     actor: Dict[str, Any],
@@ -98,7 +94,6 @@ async def _audit(
         "created_at": _now(),
     }
     return await audit_log_repo.create(entry)
-
 
 def _count_tokens(text: str) -> int:
     """Count ``token_count`` using the real Llama-3.1 BPE tokenizer.
@@ -123,12 +118,11 @@ def _count_tokens(text: str) -> int:
     from core.local_tokenizer import LocalLlamaTokenizer  # local to avoid cycles
     return LocalLlamaTokenizer.count(text)
 
-
 class DocumentLifecycleService:
     """All state-changing operations on Documents and DocumentVersions."""
 
     # ------------------------------------------------------------------
-    # UC-D01 — Upload a new document, creates v1 Draft.
+    # Upload a new document, creates v1 Draft.
     # ------------------------------------------------------------------
     async def create_document_with_first_version(
         self,
@@ -186,7 +180,7 @@ class DocumentLifecycleService:
         return {"document": doc, "version": version}
 
     # ------------------------------------------------------------------
-    # UC-D02 — Upload a new version of an existing document.
+    # Upload a new version of an existing document.
     # ------------------------------------------------------------------
     async def create_new_version(
         self,
@@ -235,7 +229,7 @@ class DocumentLifecycleService:
         return {"document": doc_fresh, "version": version}
 
     # ------------------------------------------------------------------
-    # UC-D03 — Submit Draft → PendingApproval.
+    # Submit Draft → PendingApproval.
     # ------------------------------------------------------------------
     async def submit_for_approval(
         self, *, document_id: str, version_id: str, actor: Dict[str, Any]
@@ -279,7 +273,7 @@ class DocumentLifecycleService:
         return updated
 
     # ------------------------------------------------------------------
-    # UC-D04 — Approve or Reject a PendingApproval version.
+    # Approve or Reject a PendingApproval version.
     # ------------------------------------------------------------------
     async def approve_or_reject(
         self,
@@ -327,7 +321,7 @@ class DocumentLifecycleService:
             updated = await document_version_repo.update_status(
                 version_id, status=new_status, extra=extra
             )
-            # BR-12: supersede every previously Approved version of the
+            # supersede every previously Approved version of the
             # same document (excluding the one we just approved).
             superseded_count = await document_version_repo.supersede_previous_approved(
                 document_id, except_version_id=version_id
@@ -362,7 +356,7 @@ class DocumentLifecycleService:
                 # Don't propagate — the approval itself is valid; cache
                 # will be rebuilt on next chat request.
                 pass
-            # T2.2 BR-12: snapshot_version must bump whenever the set of
+            # snapshot_version must bump whenever the set of
             # approved versions changes. We rebuild after the in-memory
             # cache is cleared so the next chat request reads the new
             # snapshot. Failures here are non-fatal (the approval stands;
@@ -407,7 +401,7 @@ class DocumentLifecycleService:
         return updated
 
     # ------------------------------------------------------------------
-    # UC-D06 — Expire an Approved version.
+    # Expire an Approved version.
     # ------------------------------------------------------------------
     async def expire(
         self,
@@ -462,7 +456,7 @@ class DocumentLifecycleService:
             ai_service.refresh_context()
         except Exception:
             pass
-        # T2.2 BR-12: expiring an Approved version changes the
+        # expiring an Approved version changes the
         # included set of the knowledge snapshot, so we rebuild.
         try:
             from services.knowledge_builder import knowledge_builder
@@ -528,6 +522,5 @@ class DocumentLifecycleService:
             "removed_lines": removed,
             "diff": "\n".join(rendered),
         }
-
 
 document_lifecycle_service = DocumentLifecycleService()

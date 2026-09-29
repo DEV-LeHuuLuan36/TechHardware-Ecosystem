@@ -1,5 +1,5 @@
 /**
- * T4.1 — CitationPanel
+ * CitationPanel
  *
  * Renders the citation list returned by /api/v1/assistant/ask and
  * /api/v1/assistant/messages/{id}/citations (UC-I02).

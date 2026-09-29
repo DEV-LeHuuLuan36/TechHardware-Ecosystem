@@ -307,7 +307,7 @@ def select(
     used = 0
     for seg in ranked:
         cost = max(seg.token_count, 1)
-        # BR-11: a single segment that doesn't fit the D-budget MUST NOT
+        # a single segment that doesn't fit the D-budget MUST NOT
         # be partially included. Skip it and move on.
         if cost > D_budget_tokens:
             continue

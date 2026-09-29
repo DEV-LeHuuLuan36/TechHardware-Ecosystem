@@ -55,7 +55,7 @@ async def test_admin_login():
         assert "access_token" in data
         assert data["token_type"] == "bearer"
         assert data["user"]["role"] == "SYSTEM_ADMIN"
-        # T1.1: full user payload includes id, email, full_name.
+        # full user payload includes id, email, full_name.
         for field in ("id", "username", "email", "full_name", "role", "is_active"):
             assert field in data["user"], f"missing field {field} in user payload"
 
@@ -63,7 +63,7 @@ async def test_admin_login():
 async def test_list_products_and_categories():
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-        # T5.3: /categories/ and /products/ now require auth.
+        # /categories/ and /products/ now require auth.
         token = await _login(client, "sysadmin", "SysAdm@2026")
 
         cat_res = await client.get("/api/v1/categories/", headers=_bearer(token))
@@ -95,7 +95,7 @@ async def test_list_products_and_categories():
 async def test_compatibility_checker():
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-        # T5.3: /products/ and /compatibility/check require auth.
+        # /products/ and /compatibility/check require auth.
         token = await _login(client, "sysadmin", "SysAdm@2026")
         prod_res = await client.get(
             "/api/v1/products/", headers=_bearer(token)

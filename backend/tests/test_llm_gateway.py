@@ -203,7 +203,7 @@ async def test_timeout_returns_fallback_within_window(monkeypatch, fake_token_co
     # ReadTimeout is a subclass of httpx.TimeoutException, so the gateway
     # translates it to error_class='timeout'.
     assert result.error_class == "timeout"
-    # NFR-10 says the assistant must fall back in <= 2s of perceived wall
+    # says the assistant must fall back in <= 2s of perceived wall
     # time. We allow a generous 3s here to account for slower CI runners,
     # but the gateway itself returns as soon as the timeout fires.
     assert elapsed < 3.0, f"gateway took {elapsed:.2f}s to fail"

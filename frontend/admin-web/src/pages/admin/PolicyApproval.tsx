@@ -18,10 +18,10 @@ const S: Record<string, string> = {
  *
  * Combined queue of PriceLists and DiscountPolicies with status PendingApproval.
  *
- * BR-02 surface: if pending item was created by the same manager, the
+ * surface: if pending item was created by the same manager, the
  *   "Duyệt" button is disabled and a badge explains BR-02.
  *
- * BR-03: when approving a DiscountPolicy, if backend returns an
+ * when approving a DiscountPolicy, if backend returns an
  *   ``_overlap_warning`` (full scope overlap, auto-superseded), the
  *   FE shows a confirmation dialog: "Policy X sẽ được tự động đánh dấu
  *   Superseded. Tiếp tục?"

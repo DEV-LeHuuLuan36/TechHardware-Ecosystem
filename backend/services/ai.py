@@ -109,7 +109,7 @@ class OllamaProvider(BaseLLMProvider):
                         "model": self.model,
                         "messages": messages,
                         "stream": False,
-                        # NFR-01: see core.config.Settings.OLLAMA_KEEP_ALIVE.
+                        # see core.config.Settings.OLLAMA_KEEP_ALIVE.
                         "keep_alive": settings.OLLAMA_KEEP_ALIVE,
                         "options": {
                             "temperature": 0.3,   # Low temperature for factual hardware accuracy
@@ -200,7 +200,7 @@ class HardwareAdvisoryFallbackProvider(BaseLLMProvider):
     The surfaced provider label is :data:`FALLBACK_PROVIDER_LABEL`.
     """
     async def generate(self, messages: List[Dict[str, str]]) -> str:
-        # T5.11-freeze: single neutral sentence. No keyword switch,
+        # freeze: single neutral sentence. No keyword switch,
         # no product name, no domain-specific content. Numeric facts
         # are delivered by the Rule Engine F-block further down the
         # pipeline; this string only signals "we could not draft a
@@ -403,7 +403,7 @@ class AIService:
                 [{"role": m.role, "content": m.content} for m in messages]
             )
 
-        # T5.11 — recommended_products used to be filled by a hard-coded
+        # recommended_products used to be filled by a hard-coded
         # keyword switch that is silently wrong for the current catalog.
         # Replaced with an empty list until the Rule Engine exposes a
         # compatible-accessories surface (out of scope for this commit).

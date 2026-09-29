@@ -156,7 +156,7 @@ async def test_commit_rejects_mismatched_hash():
             },
         )
         assert r.status_code == 409, r.text
-        # T5.3: the unified envelope wraps structured detail under
+        # the unified envelope wraps structured detail under
         # ``error.detail``; a plain dict response means the handler
         # raised HTTPException(409, dict).
         err = r.json()["error"]
@@ -193,7 +193,7 @@ async def test_commit_rejects_missing_file():
             },
         )
         assert r.status_code == 400
-        # T5.3: the unified envelope wraps any structured HTTPException
+        # the unified envelope wraps any structured HTTPException
         # detail under ``error.detail`` while ``message`` carries the
         # human-readable string.
         err = r.json()["error"]

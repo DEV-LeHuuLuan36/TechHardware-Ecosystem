@@ -2,7 +2,7 @@ import React from 'react';
 import { Search, Package } from 'lucide-react';
 
 /**
- * T2.1b — stub for the Sales product lookup page.
+ * stub for the Sales product lookup page.
  * Full implementation lands in T4.x.
  */
 export const ProductLookup: React.FC = () => {

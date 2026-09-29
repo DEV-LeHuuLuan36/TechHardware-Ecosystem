@@ -37,14 +37,14 @@ from api.v1.dashboard import router as dashboard_router
 async def lifespan(app: FastAPI):
     # Startup
     await connect_to_mongo()
-    # T5.4 — refuse to start when ENV=prod and any user still uses a
+    # refuse to start when ENV=prod and any user still uses a
     # plaintext password from ``scripts/seed_users.py``. We VERIFY
     # against the hash (bcrypt-verbatim), not the hash string itself,
     # because bcrypt salts the hash so the same password yields a
     # different hash every time.
     if settings.ENV == "prod":
         await _verify_no_demo_passwords()
-    # T1.1: removed auto-seed of ``admin/admin123`` on startup.
+    # removed auto-seed of ``admin/admin123`` on startup.
     # The four demo users (SALES, PRODUCT_ADMIN, SALES_MANAGER, SYSTEM_ADMIN)
     # are seeded via ``scripts/seed_data.py`` instead, which gives explicit
     # control and avoids the legacy default password being silently inserted.
@@ -107,7 +107,7 @@ async def _verify_no_demo_passwords() -> None:
         {}, {"username": 1, "hashed_password": 1}
     ).to_list(length=None)
 
-    # T5.4 — combine the demo seed passwords with the legacy default
+    # combine the demo seed passwords with the legacy default
     # list (``admin123`` and friends). The legacy list catches
     # accounts someone may have re-created by hand or restored from
     # a database dump. Both lists are checked in a single pass so a
@@ -148,13 +148,13 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# T5.4 — Runtime guards (loopback bind + tunnel allowlist). Must be
+# Runtime guards (loopback bind + tunnel allowlist). Must be
 # installed BEFORE any router so they can short-circuit before routing
 # cost is paid.
 install_runtime_guards(app)
 
 # ---------------------------------------------------------------------------
-# T5.3: global error format.
+# global error format.
 #
 # All error responses — whether raised by FastAPI (HTTPException, body
 # validation) or by an uncaught exception inside a handler — are rewritten

@@ -208,7 +208,7 @@ class LLMGateway:
         # Pre-flight: estimate the rendered prompt length so we can warn
         # before Ollama silently truncates. We use the character-based
         # heuristic only — the live ``LlamaTokenizer`` is reserved for
-        # T3.1's budgeter (the authoritative gate for BR-11). Asking
+        # 's budgeter (the authoritative gate for BR-11). Asking
         # the live tokenizer here would multiply the user's perceived
         # FALLBACK wait by the tokenizer's 3-attempt probe when Ollama
         # is down, which violates NFR-10 (≤ 2s perceived wait).
@@ -232,7 +232,7 @@ class LLMGateway:
             "model": model,
             "messages": messages,
             "stream": bool(req.stream),
-            # NFR-01: keep the model resident in VRAM. ``-1`` means
+            # keep the model resident in VRAM. ``-1`` means
             # permanent (Ollama never evicts between requests), so the
             # first call after daemon startup does not pay the ~30 s
             # model-load cost. Source of truth: core.config.Settings.

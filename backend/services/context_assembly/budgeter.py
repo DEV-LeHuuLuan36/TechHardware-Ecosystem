@@ -228,7 +228,7 @@ def choose(
     """
     static_cost = _sum_F_R_P(plan_in)
 
-    # T5.7 — charge the system half FIRST, before anything else.
+    # charge the system half FIRST, before anything else.
     #
     # The gateway sends two chat messages: ``system`` (voice +
     # anti-fabrication rules, 174 tokens) and ``user`` (D/R/P/F +
@@ -305,7 +305,7 @@ def choose(
             D_tokens=full_D_cost,
             B_eff=B_eff,
             snapshot_version=plan_in.snapshot_version,
-            # T5.9-fix — thread the structured pricing data through
+            # fix — thread the structured pricing data through
             # the plan so the post-validator can do VND/% matching
             # without parsing the rendered text.
             F_pricing_results=list(getattr(plan_in, "F_pricing_results", []) or []),
@@ -340,7 +340,7 @@ def choose(
         D_tokens=chosen_cost,
         B_eff=B_eff,
         snapshot_version=plan_in.snapshot_version,
-        # T5.9-fix — see FULL_CONTEXT branch above.
+        # fix — see FULL_CONTEXT branch above.
         F_pricing_results=list(getattr(plan_in, "F_pricing_results", []) or []),
     )
 

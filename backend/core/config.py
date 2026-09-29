@@ -44,7 +44,7 @@ class Settings(BaseSettings):
     JWT_ALGORITHM: str = "HS256"
     JWT_EXPIRE_MINUTES: int = 480  # 8 hours (NFR-09: JWT exp <= 8h)
 
-    # T5.4 — When ENV=prod, ``JWT_SECRET`` must be a unique value not
+    # When ENV=prod, ``JWT_SECRET`` must be a unique value not
     # on ``JWT_SECRET_BLACKLIST`` and at least 32 characters long.
     # ``field_validator`` is unsuitable for cross-field checks (and
     # ``info.data`` is unreliable across declaration order in
@@ -72,7 +72,7 @@ class Settings(BaseSettings):
                 )
         return self
 
-    # T5.4 — In-memory sliding-window rate limits for the tunnel
+    # In-memory sliding-window rate limits for the tunnel
     # ingress. The default of 60 requests/hour/user is the contract
     # value for the public tunnel endpoint (was 10 in an earlier
     # iteration; flipped in ``t5.4-fix-hourly-limit-direction`` to
@@ -90,7 +90,7 @@ class Settings(BaseSettings):
     LOGIN_FAIL_WINDOW_SECONDS: int = 15 * 60
     ASSISTANT_HEARTBEAT_SECONDS: float = 15.0
 
-    # T1.1: removed ADMIN_USERNAME/EMAIL/PASSWORD fields — the legacy
+    # removed ADMIN_USERNAME/EMAIL/PASSWORD fields — the legacy
     # ``admin/admin123`` default account is no longer auto-seeded. Four demo
     # users (SALES/PRODUCT_ADMIN/SALES_MANAGER/SYSTEM_ADMIN) are seeded via
     # ``scripts/seed_data.py`` instead.
@@ -103,7 +103,7 @@ class Settings(BaseSettings):
     # ``OLLAMA_HTTP_TIMEOUT`` env var; tests set this to a short value
     # so a stuck Ollama daemon fails the test fast instead of hanging.
     OLLAMA_HTTP_TIMEOUT: float = 180.0
-    # NFR-01: keep Ollama model resident in VRAM. Ollama's ``/api/chat``
+    # keep Ollama model resident in VRAM. Ollama's ``/api/chat``
     # accepts an integer second count or a duration string ("5m", "1h").
     # ``-1`` means "never evict" (permanent residency). Default is
     # permanent so a freshly started daemon does not pay the ~30 s

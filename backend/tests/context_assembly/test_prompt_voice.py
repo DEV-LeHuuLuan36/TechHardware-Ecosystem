@@ -98,7 +98,7 @@ def test_anti_hallucination_guard_still_present():
         "CHỈ dùng số/tên SP trong C",
         "KHÔNG tự bịa giá, chiết khấu, thông số",
         "khớp khối F",
-        # T5.10 — the "no data" escape hatch was rephrased to a tighter
+        # the "no data" escape hatch was rephrased to a tighter
         # fragment to pay for the new banned-openers. The literal
         # rule still appears in the prompt; only the prefix changed.
         "Hiện chưa có dữ liệu trong cơ sở tri thức.",

@@ -229,7 +229,7 @@ async def compute_pricing(
     if not product_id:
         raise ValueError("product.id is required")
 
-    # T5.7-fix — read list_price from the right place.
+    # fix — read list_price from the right place.
     #
     # Two product shapes coexist in the corpus:
     #   (a) legacy/seed-data: ``product["price"]`` is the root-level list price
@@ -267,7 +267,7 @@ async def compute_pricing(
                 list_price = candidate
                 break
 
-    # T5.8-fix: resolve which variant to price
+    # fix: resolve which variant to price
     all_product_variants = list(product.get('variants') or [])
     resolved_variant = None
     data_error = False  # set explicitly below for each branch
@@ -323,7 +323,7 @@ async def compute_pricing(
     )
 
     # ------------------------------------------------------------------
-    # BR-05: Discontinued products keep their list_price but no discount
+    # Discontinued products keep their list_price but no discount
     # is queried and no total is computed.
     # ------------------------------------------------------------------
     if product.get('status') == 'Discontinued':
@@ -331,7 +331,7 @@ async def compute_pricing(
         result.discount_percent = 0.0
         return result
 
-    # T5.7-fix: if the product has no real price anywhere
+    # fix: if the product has no real price anywhere
     if data_error:
         return result
 

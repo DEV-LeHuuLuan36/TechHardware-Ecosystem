@@ -73,7 +73,7 @@ def _build_to_response(row: dict) -> ContextBuildResponse:
         P_size=int(row.get("P_size") or 0),
         D_size=int(row.get("D_size") or 0),
         C=row.get("C") or "",
-        # T5.7 — both chat halves, as actually sent. Absent on rows
+        # both chat halves, as actually sent. Absent on rows
         # written before T5.7; ``None`` means "not recorded", and
         # the viewer falls back to showing ``C`` alone.
         system_prompt=row.get("system_prompt"),

@@ -1,5 +1,5 @@
 /**
- * T4.1 — ModeBadge
+ * ModeBadge
  *
  * Displays the assistant answer's mode (FULL_CONTEXT / DOS_RAG /
  * FALLBACK) as a small inline chip. When the response is NO_DATA the

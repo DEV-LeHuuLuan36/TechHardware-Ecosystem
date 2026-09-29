@@ -32,7 +32,7 @@ interface NavItem {
   allowedRoles: Role[];
 }
 
-// T1.1 RBAC: each nav item is gated by allowedRoles. The SALES user sees
+// RBAC: each nav item is gated by allowedRoles. The SALES user sees
 // only items they can read; SYSTEM_ADMIN sees everything.
 const NAV_ITEMS: NavItem[] = [
   { name: 'Dashboard', path: '/dashboard', icon: LayoutDashboard,

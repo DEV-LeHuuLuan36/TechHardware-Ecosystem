@@ -1,4 +1,4 @@
-// T5.1 — Lịch sử tư vấn (UC-L01)
+// Lịch sử tư vấn (UC-L01)
 //
 // Hiển thị các câu trả lời gần nhất của user hiện tại (SALES chỉ của
 // mình; SALES_MANAGER/SYSTEM_ADMIN thấy tất cả). Nhấp vào một dòng →

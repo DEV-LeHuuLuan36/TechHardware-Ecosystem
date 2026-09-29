@@ -177,7 +177,7 @@ def test_system_deduction_actually_changes_the_dos_rag_decision():
 
     # And the decisive one: the SAME budget, evaluated as if the system
     # half were free, fits whole. That is exactly the over-commitment
-    # T5.7 closes.
+    # closes.
     bp3 = choose(plan_in, B_eff=B_EFF, count_tokens=_count, query=query)
     assert bp3.mode != "FULL_CONTEXT"
 

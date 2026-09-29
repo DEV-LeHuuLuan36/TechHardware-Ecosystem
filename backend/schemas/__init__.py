@@ -168,7 +168,7 @@ class CategoryResponse(CategoryBase):
     product_count: int | None = 0
 
 # ================= PRODUCT =================
-# T2.1b — switched domain from PC components to finished consumer
+# switched domain from PC components to finished consumer
 # electronics. Replaced (socket, ram_type, tdp_watt, form_factor,
 # compatibility_tags, scalar price/stock, warranty_months) with:
 #   model_family  — groups variants of the same device model
@@ -209,7 +209,7 @@ class ProductBase(BaseModel):
     brand: str
     sku: str = Field(..., description="BR-04: unique SKU at the model level")
     model_family: str = Field(..., description="e.g. 'iPhone 18 Pro', 'Galaxy S26'")
-    # BR-05: a Discontinued product MUST NOT be suggested for new quotes.
+    # a Discontinued product MUST NOT be suggested for new quotes.
     status: Literal["Active", "Discontinued"] = "Active"
     variants: list[VariantSpec] = Field(default_factory=list)
     accessory_fits: list[str] = Field(
@@ -296,16 +296,16 @@ class PricingPolicyResponse(PricingPolicyBase):
     id: str
 
 # ================= PRICING & DISCOUNT POLICY (T1.3) =================
-# T1.3 introduces three new collections: price_lists, discount_policies,
+# introduces three new collections: price_lists, discount_policies,
 # discount_tiers.  The legacy PricingPolicy* schemas above are kept for
 # backward compatibility with existing adapters and are NOT used by new
-# T1.3 endpoints.
+# endpoints.
 #
 # Policy lifecycle:  Draft → PendingApproval → Approved | Rejected
 #                    Approved → Superseded (newer policy approved) | Expired
-# BR-03: full scope overlap + time overlap → auto-supersede
-# BR-03: partial scope overlap + time overlap → HTTP 409 block
-# BR-06: only Approved + within [effective_from, effective_to] is live
+# full scope overlap + time overlap → auto-supersede
+# partial scope overlap + time overlap → HTTP 409 block
+# only Approved + within [effective_from, effective_to] is live
 
 
 class DiscountTierSchema(BaseModel):
@@ -475,7 +475,7 @@ class KnowledgeMatrixResponse(BaseModel):
     matrix: dict[str, dict[str, str]]  # doc_title -> prompt_name -> answer
 
 
-# T2.2 — KnowledgeSnapshot contract for the CAA layer (T3.1).
+# KnowledgeSnapshot contract for the CAA layer (T3.1).
 class KnowledgeSnapshotDocVersion(BaseModel):
     """One row of ``included_doc_versions``.
 
@@ -703,8 +703,8 @@ class HealthResponse(BaseModel):
 
 
 # ================= T4.2 — Content Consult (UC-I03 + UC-I04) =================
-# T4.2 had three content types (customer_reply / quote_email / cskh_script).
-# T4.3 adds two more (marketing_post / marketing_description) on top of the
+# had three content types (customer_reply / quote_email / cskh_script).
+# adds two more (marketing_post / marketing_description) on top of the
 # SAME storage collection (``generated_contents``) and the SAME PATCH
 # workflow — so T4.2's tests and FE flows stay unchanged.
 _LiteralContentType = Literal[
@@ -718,7 +718,7 @@ _LiteralTone = Literal[
     "friendly",
     "formal",
     "concise",
-    # T4.3 — marketing-only tones. Reusing the existing literal keeps
+    # marketing-only tones. Reusing the existing literal keeps
     # the ContentConsultRequest payload backward compatible (older
     # clients keep sending "friendly"/"formal"/"concise").
     "persuasive",

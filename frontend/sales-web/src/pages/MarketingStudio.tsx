@@ -1,5 +1,5 @@
 /**
- * T4.3 — Marketing Studio (Sinh nội dung marketing có ràng buộc).
+ * Marketing Studio (Sinh nội dung marketing có ràng buộc).
  *
  * Same shape as ContentStudio (T4.2) but:
  *   - Two content types: ``marketing_post`` (Facebook) and
@@ -203,7 +203,7 @@ export const MarketingStudio: React.FC = () => {
         if (data.outcome === 'NO_DATA') {
           setToast('Hệ thống chưa có dữ liệu duyệt cho câu hỏi này (BR-08).');
         } else if (data.outcome === 'CORRECTED') {
-          // T4.3-fix — BR-09 BLOCKING behaviour. The validator physically
+          // fix — BR-09 BLOCKING behaviour. The validator physically
           // rewrote fabricated specs (A14 Bionic → A19 Pro, 128GB →
           // 256GB / 512GB) and escalated outcome to CORRECTED. Sales
           // must see the message changed, not just a count.

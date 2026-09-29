@@ -43,7 +43,7 @@ def _sales_or_manager() -> Any:
 
 
 # ---------------------------------------------------------------------------
-# UC-L01: History list  GET /conversations
+# History list  GET /conversations
 # ---------------------------------------------------------------------------
 
 @router.get(
@@ -100,7 +100,7 @@ async def get_conversation_message(
 
 
 # ---------------------------------------------------------------------------
-# UC-L02: Trace  GET /messages/{id}/trace
+# Trace  GET /messages/{id}/trace
 # ---------------------------------------------------------------------------
 
 @router.get(

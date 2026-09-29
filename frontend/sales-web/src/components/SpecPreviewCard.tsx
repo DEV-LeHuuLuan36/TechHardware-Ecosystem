@@ -1,5 +1,5 @@
 /**
- * T4.3 — SpecPreviewCard for the MarketingStudio.
+ * SpecPreviewCard for the MarketingStudio.
  *
  * Reads the target product's specs (via GET /products/{id}) and shows
  * the Sales rep exactly which specs the BR-09 validator will WHITELIST

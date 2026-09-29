@@ -36,7 +36,7 @@ from typing import AsyncIterator
 # the whole pytest run for 180s.
 os.environ.setdefault("OLLAMA_HTTP_TIMEOUT", "5")
 
-# T3.1b: route tests to a dedicated database so they NEVER touch
+# route tests to a dedicated database so they NEVER touch
 # ``tech_hardware_db``. The dev database carries ingested knowledge
 # documents from manual demos and the ingest scripts — wiping it
 # would lose real T2.1b data. Setter must run before ``settings`` is
@@ -49,7 +49,7 @@ import pytest
 import pytest_asyncio
 from motor.motor_asyncio import AsyncIOMotorClient
 
-# T5.4 — ``tests/manual_evidence/`` contains operator scripts that
+# ``tests/manual_evidence/`` contains operator scripts that
 # collect real HTTP traffic by hand (curl transcripts, screenshot
 # checklists, etc). They are not pytest tests — they live under
 # ``tests/`` only so they ship next to the test fixtures they
@@ -79,7 +79,7 @@ DEMO_USERS = [
     {"username": "sales", "email": "sales@techhardware.com",
      "full_name": "Sales Representative",
      "password": "Sales@2026", "role": "SALES"},
-    # T5.1 IDOR: secondary sales users with the same role.
+    # IDOR: secondary sales users with the same role.
     {"username": "sales_a", "email": "sales_a@techhardware.com",
      "full_name": "Sales A",
      "password": "SalesA@2026", "role": "SALES"},
@@ -132,7 +132,7 @@ def _isolate_test_database() -> None:
     yield
 
 
-# T5.4 — Pydantic Settings caches the constructed instance for the
+# Pydantic Settings caches the constructed instance for the
 # lifetime of the process. When a test mutates ``os.environ`` (e.g.
 # ``ENV=prod`` for the JWT-guard test) the singleton does not pick
 # it up, which makes the runtime guard see a stale ``settings.ENV``.
@@ -267,7 +267,7 @@ async def _reset_rate_limiters() -> AsyncIterator[None]:
         assistant_local_limiter,
         login_fail_limiter,
     )
-    # T5.4 ``test_t54_rate_limit.py::app`` REPLACES the module-level
+    # ``test_t54_rate_limit.py::app`` REPLACES the module-level
     # singleton (``rl_mod.login_fail_limiter = RateLimiter(...)``)
     # to apply per-test ``settings.LOGIN_FAIL_LIMIT`` overrides.
     # That rebinds the module attribute but does NOT update the
@@ -284,7 +284,7 @@ async def _reset_rate_limiters() -> AsyncIterator[None]:
     login_fail_limiter._buckets.clear()
     assistant_call_limiter._buckets.clear()
     assistant_local_limiter._buckets.clear()
-    # T5.4: the AssistantQueue singleton is reset by the
+    # the AssistantQueue singleton is reset by the
     # ``_reset_assistant_queue`` autouse fixture below — not here,
     # because rebuilding the queue requires touching the assistant
     # module's lazy attribute, which is a different concern from

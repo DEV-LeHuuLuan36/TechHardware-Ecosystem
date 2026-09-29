@@ -21,7 +21,7 @@ import { QualityDashboard } from './pages/QualityDashboard';
 import { Users } from './pages/Users';
 import { ChangePassword } from './pages/ChangePassword';
 
-// T1.1 RBAC: map each route to its allowed roles.
+// RBAC: map each route to its allowed roles.
 // Read-only routes (Dashboard, Compatibility, Knowledge read) are open to
 // every authenticated user. Mutation routes are restricted.
 const ADMIN_ONLY: Role[] = [ROLES.SYSTEM_ADMIN];

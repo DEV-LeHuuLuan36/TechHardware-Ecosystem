@@ -39,7 +39,7 @@ from repositories.policies import (
 )
 from services.ai import ai_service
 
-# T2.1: pure helpers (select_tier / tiers_valid / scope_matches / dt_overlaps)
+# pure helpers (select_tier / tiers_valid / scope_matches / dt_overlaps)
 # moved to the Rule Engine kernel and made public. The kernel must not depend
 # on the policy-lifecycle service; this service now imports from the kernel.
 # The local underscores keep the rest of this file untouched.
@@ -354,7 +354,7 @@ class PolicyService:
         if policy["created_by"] == actor.get("username"):
             raise HTTPException(409, "BR-02: approver must differ from creator")
 
-        # BR-03 overlap check
+        # overlap check
         approved_overlapping = await discount_policy_repo.find_overlapping(
             product_ids=policy.get("product_ids", []),
             category_ids=policy.get("category_ids", []),

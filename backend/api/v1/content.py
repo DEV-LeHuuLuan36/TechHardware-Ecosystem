@@ -72,7 +72,7 @@ async def create_consult(
     ``content_final`` (Sales-edited, set to ``content_generated``
     on first create — Sales will PATCH if they want to edit).
     """
-    # T4.3 — input gating for marketing types. Done at the HTTP edge
+    # input gating for marketing types. Done at the HTTP edge
     # so unit tests around the service layer stay focused on prompts
     # and validators.
     if payload.content_type == "marketing_post":
@@ -88,7 +88,7 @@ async def create_consult(
                 detail="marketing_description_requires_target_product_id",
             )
 
-    # T4.3 SKU→_id normalisation at the HTTP edge. Accept either
+    # SKU→_id normalisation at the HTTP edge. Accept either
     # shape (Mongo _id OR sku) from the FE, normalise to ``str(_id)``
     # so the service layer and validator see a single key space. A
     # missing product is a 422 — never falls through to the validator

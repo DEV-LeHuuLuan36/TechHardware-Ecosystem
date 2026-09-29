@@ -62,7 +62,7 @@ async def seeded_sample(db):
         "content_text": "# Sample\n\nThis is the doc body used for testing citation enrichment.",
     })
 
-    # BR-10 fix: create a synthetic context_builds row with policy_snapshots
+    # fix: create a synthetic context_builds row with policy_snapshots
     # so _enrich_citations can resolve POL-SI-BAC from the snapshot path.
     build_id = ObjectId()
     await db["context_builds"].insert_one({
@@ -127,7 +127,7 @@ async def test_policy_citation_uses_snapshot_tiers(seeded_sample):
     assert isinstance(c.approved_at, str), \
         f"approved_at must be str, got {type(c.approved_at).__name__}"
     assert "T" in c.approved_at, f"approved_at must be ISO format: {c.approved_at!r}"
-    # BR-10: excerpt reflects the snapshot tiers, not the live policy.
+    # excerpt reflects the snapshot tiers, not the live policy.
     assert c.excerpt, "policy excerpt MUST be non-null"
     assert "bậc 20" in c.excerpt, f"tier 20-49 excerpt missing: {c.excerpt!r}"
 

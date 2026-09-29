@@ -1,5 +1,5 @@
 /**
- * T4.4 — ContextViewer (UC-C05: Transparency Tool)
+ * ContextViewer (UC-C05: Transparency Tool)
  *
  * Renders the exact prompt string (C) that was sent to the LLM for
  * a given message, together with per-segment token counts and layout
@@ -205,7 +205,7 @@ export const ContextViewer: React.FC<ContextViewerProps> = ({ messageId, onClose
     F_size, R_size, P_size, D_size,
     system_prompt, user_prompt, system_tokens, user_tokens } = data;
 
-  // T5.7 — the LLM never receives the joined `C`. It receives two
+  // the LLM never receives the joined `C`. It receives two
   // chat messages: a system message (voice + anti-fabrication rules)
   // and a user message (retrieved data + question). Records written
   // before T5.7 have neither field, so we fall back to showing `C`

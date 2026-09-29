@@ -1,4 +1,4 @@
-# T5.2 — Quality Dashboard API (UC-L03, UC-L04).
+# Quality Dashboard API (UC-L03, UC-L04).
 #
 # GET  /api/v1/dashboard/quality
 # GET  /api/v1/dashboard/quality/export.csv
