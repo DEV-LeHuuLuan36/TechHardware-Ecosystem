@@ -94,7 +94,7 @@ def save_image(
     sku: str,
     upload_root: Optional[str] = None,
 ) -> ImageMeta:
-
+    """Validate an uploaded file and store it under the products tree."""
 
     if not _SKU_SAFE_RE.match(sku):
         raise ImageValidationError(

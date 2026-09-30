@@ -449,7 +449,7 @@ class PolicyService:
         category_id: Optional[str] = None,
         as_of: Optional[datetime] = None,
     ) -> Dict[str, Any]:
-
+        """Return the active pricing for a product at the given quantity."""
 
         if qty < 1:
             raise HTTPException(400, "qty must be >= 1")

@@ -28,7 +28,7 @@ class _Waiter:
 
 @dataclass
 class ActiveRequest:
-
+    """An in-flight call to Ollama."""
 
     user_id: str
     started_at: float
@@ -94,7 +94,7 @@ class AssistantQueue:
         upstream: Callable[[], Awaitable[AsyncIterator[dict]]],
         receive: Callable[[], Awaitable[dict]],
     ) -> AsyncIterator[dict]:
-
+        """Run the upstream call under the global Ollama lock with heartbeats."""
 
         if self.has_user(user_id):
             yield {

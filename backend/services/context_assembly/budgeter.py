@@ -53,7 +53,7 @@ _D_PREFIX_SAMPLE = "[#1] sample_document_title_synthetic_dos_rag (v1)\n"
 
 
 class ContextBudgetExceeded(RuntimeError):
-
+    """Raised when F + R + P alone exceed the effective budget."""
 
     pass
 

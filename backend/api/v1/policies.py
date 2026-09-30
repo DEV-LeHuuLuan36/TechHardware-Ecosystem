@@ -163,7 +163,7 @@ async def delete_price_list(
     policy_id: str,
     actor: dict = Depends(_policy_admin()),
 ):
-
+    """Delete a PriceList; blocked if any version is Approved."""
     from repositories.policies import price_list_repo
     row = await policy_service.get_price_list(policy_id)
     if not row:
@@ -309,7 +309,7 @@ async def delete_discount_policy(
     policy_id: str,
     actor: dict = Depends(_policy_admin()),
 ):
-
+    """Delete a DiscountPolicy; blocked if any version is Approved."""
     from repositories.policies import discount_policy_repo
     row = await policy_service.get_discount_policy(policy_id)
     if not row:
@@ -341,7 +341,7 @@ async def get_active_policy(
     ),
     actor: dict = Depends(get_current_user),
 ):
-
+    """Return the active PriceList, DiscountPolicy, and selected tier."""
 
     when = _parse_dt(as_of) or datetime.utcnow()
     result = await policy_service.get_active_policy(

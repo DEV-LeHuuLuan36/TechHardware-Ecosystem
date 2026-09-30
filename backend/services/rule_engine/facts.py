@@ -25,7 +25,7 @@ PricingLookup = Callable[..., Awaitable[PricingResult]]
 
 @dataclass
 class Fact:
-
+    """One verifiable line in the F-block."""
 
     text: str
     source_kind: str                          # "product" | "price_list" | "discount_policy"
@@ -51,7 +51,7 @@ class Fact:
 
 @dataclass
 class RenderedFacts:
-
+    """Structured output of render_facts."""
 
     text: str
     pricing_results: List[PricingResult] = field(default_factory=list)
@@ -529,7 +529,7 @@ async def render_facts(
     snapshot_version: Optional[int] = None,
     pricing_lookup: PricingLookup = compute_pricing,
 ) -> str:
-
+    """Render the structured F-block text for the LLM context."""
 
     rendered = await render_facts_structured(
         products=products,
@@ -551,7 +551,7 @@ async def render_facts_structured(
     snapshot_version: Optional[int] = None,
     pricing_lookup: PricingLookup = compute_pricing,
 ) -> RenderedFacts:
-
+    """Render the F-block and return the structured pricing data."""
 
     products_by_id = _product_by_id(products)
     compat_facts = _render_compatibility_section(

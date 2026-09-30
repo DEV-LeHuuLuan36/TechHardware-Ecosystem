@@ -1,4 +1,4 @@
-"""T5.1 db-verifier: verify API contracts against real DB data."""
+"""T5.1 evidence: verify the assistant / cursor API contracts against real DB data."""
 from __future__ import annotations
 
 import asyncio
@@ -143,7 +143,7 @@ async def main():
         print(f"  message_id: {detail['message_id']}")
         print("  PASS: correct detail response shape")
 
-        # Test 3: UC-L02 trace 403 for SALES
+        # test 3: UC-L02 trace 403 for SALES
         print("\n=== TEST 3: SALES calls trace -> 403 ===")
         res3 = await http.get(
             f"/api/v1/messages/{msg_id}/trace", headers=headers

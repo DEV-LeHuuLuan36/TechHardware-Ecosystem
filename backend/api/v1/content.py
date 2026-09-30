@@ -39,7 +39,7 @@ async def create_consult(
     payload: ContentConsultRequest,
     user: dict = Depends(get_current_user),
 ) -> ContentConsultResponse:
-
+    """Generate one AI draft for the requested content type."""
 
     # input gating for marketing types. Done at the HTTP edge
     # so unit tests around the service layer stay focused on prompts
@@ -93,7 +93,7 @@ async def patch_consult(
     payload: ContentPatchRequest,
     user: dict = Depends(get_current_user),
 ) -> ContentPatchResponse:
-
+    """Edit content_final on an existing draft."""
 
     row = await generated_contents_repo.get_by_id(doc_id)
     if not row:
@@ -129,7 +129,7 @@ async def list_my_consults(
     limit: int = Query(default=20, ge=1, le=100),
     skip: int = Query(default=0, ge=0),
 ) -> ContentListResponse:
-
+    """List drafts owned by the current user, newest first."""
     user_id = str(user.get("id") or user.get("_id") or "")
     items, total = await generated_contents_repo.list_by_user(
         user_id, limit=limit, skip=skip,

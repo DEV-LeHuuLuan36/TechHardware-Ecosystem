@@ -22,7 +22,7 @@ class IntentKind(str, Enum):
 
 @dataclass
 class Entities:
-
+    """Output of GIAI DOAN 1 entity extraction."""
 
     product_keywords: List[str] = field(default_factory=list)
     sku_mentions: List[str] = field(default_factory=list)

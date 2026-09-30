@@ -1323,7 +1323,7 @@ def validate_answer(
     llm_outcome: str,
     pricing_results: Sequence[Any] | None = None,
 ) -> ValidationOutcome:
-
+    """Run all rule groups against the answer and return the outcome."""
 
     # / FALLBACK / NO_DATA — skip silently.
     if not answer or llm_outcome in ("FALLBACK", "NO_DATA"):

@@ -1,16 +1,16 @@
-"""NFR-01 Bước 2: đo TTFT 3 lần, mỗi lần cách nhau 6 phút.
+"""NFR-01 step 2: measure TTFT three times at six-minute intervals to detect cold calls."""
 
-Sau khi backend khởi động, lần 1 phải là 'cold' (pay model load).
-Hai lần tiếp theo cách 6 phút > 5 phút TTL mặc định của Ollama
-— nếu keep_alive=-1 có hiệu lực thì cả hai đều là 'hot'.
 
-Mỗi lần gọi /api/v1/assistant/ask. Trích ``ttft_ms`` từ response body.
 
-Toàn bộ thời gian chờ (~12 phút) được trừ vào ngân sách LLM của
-NFR-01. Đo xong có thể chạy pytest lại nếu cần.
 
-Yêu cầu: backend uvicorn đã chạy,Ollama daemon đã chạy.
-"""
+
+
+
+
+
+
+
+
 from __future__ import annotations
 
 import json
@@ -22,7 +22,7 @@ import urllib.error
 from datetime import datetime, timezone
 from pathlib import Path
 
-# Force UTF-8 on Windows so the banner "—" / "ố" / "iPhone" render
+# force UTF-8 on Windows so the banner "—" / "ố" / "iPhone" render
 # cleanly when piped through PowerShell's default cp1252.
 try:
     sys.stdout.reconfigure(encoding="utf-8")

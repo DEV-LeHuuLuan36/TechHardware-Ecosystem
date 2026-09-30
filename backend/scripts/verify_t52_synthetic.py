@@ -1,11 +1,11 @@
-"""T5.2 — Verification script: check that synthetic / test data are
-properly marked, and that the dashboard filters them out by default.
+"""T5.2 evidence: confirm the dashboard filters out synthetic and test data by default."""
 
-Heuristic test:
-  1. The migration script should have marked ~14-16 synthetic documents.
-  2. With include_test=false, the dashboard's data quality group should
-     not include any synthetic documents in its pending/expired counts.
-"""
+
+
+
+
+
+
 from __future__ import annotations
 
 import os

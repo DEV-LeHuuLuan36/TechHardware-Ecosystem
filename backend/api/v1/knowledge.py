@@ -130,7 +130,7 @@ async def generate_knowledge_for_group(group_id: str, user: dict = Depends(requi
 async def rebuild_snapshot(
     user: dict = Depends(require_role(Role.SYSTEM_ADMIN, Role.SALES_MANAGER)),
 ):
-
+    """Force a rebuild of the knowledge snapshot."""
 
     try:
         snapshot = await knowledge_builder.rebuild()
@@ -149,7 +149,7 @@ async def rebuild_snapshot(
 
 @router.get("/snapshot", response_model=KnowledgeSnapshotResponse)
 async def get_snapshot(user: dict = Depends(get_current_user)):
-
+    """Return the most recent knowledge snapshot."""
 
     snapshot = await knowledge_builder.get_latest()
     if snapshot is None:
@@ -162,7 +162,7 @@ async def get_snapshot(user: dict = Depends(get_current_user)):
 
 @router.get("/snapshot/versions", response_model=KnowledgeSnapshotVersionsResponse)
 async def list_snapshot_versions(user: dict = Depends(get_current_user)):
-
+    """List every snapshot version, newest first."""
 
     versions = await knowledge_snapshot_repo.list_versions(limit=200)
     return KnowledgeSnapshotVersionsResponse(

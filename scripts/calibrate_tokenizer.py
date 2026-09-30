@@ -1,25 +1,25 @@
-"""Standalone calibration script: compare LocalLlamaTokenizer against Ollama.
+"""Calibrate the local BPE token counter against Ollama prompt_eval_count."""
 
-Acceptance criteria (revised 2026-09-19)
----------------------------------------
-The canonical token count for stored documents is the Ollama
-prompt_eval_count captured at ingest time (see T1.2). The BPE local
-counter is only used at runtime for new content (segment scoring,
-F/R/P block generation). We require:
 
-  1. BPE local >= runtime on EVERY sample (conservative).
-  2. Mean abs overshoot <= 5% of runtime.
 
-The previous "BPE within 2% of runtime" criterion was retired after
-post-mortem on T3.1b revealed a systematic +3% gap between the
-unsloth-mirror tokenizer.json and the GGUF runtime shipped to Ollama
-(see results/tokenizer_accuracy.md). The contract was rewritten
-because being conservative by 3% is safe, but being off by 3% in
-either direction breaks the BR-11 invariant.
 
-Usage:
-    python scripts/calibrate_tokenizer.py
-"""
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 from __future__ import annotations
 
 import json
@@ -181,7 +181,7 @@ def main() -> int:
         print(f"  BPE vs runtime:   {bpe_agg:+.2f}%")
         print(f"  len/4 vs runtime: {len4_agg:+.2f}%")
 
-    # T3.1b acceptance criteria (revised after calibration 2026-09-19):
+    # acceptance criteria (revised after calibration 2026-09-19):
     # the canonical truth for token_count stored in DB is the Ollama
     # prompt_eval_count at ingest time (one-shot, not per-query). The
     # BPE local counter is the runtime estimate used when no stored

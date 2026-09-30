@@ -1,12 +1,12 @@
-"""Sinh them N documents de tong corpus vuot B_eff = 13884.
+"""Generate extra synthetic documents so the corpus exceeds the DOS_RAG threshold."""
 
-Tong snapshot hien tai = 4042 tokens (7 file knowledge/*.md).
-De DOS_RAG can thiet, tong phai vuot 13884. Them 12 docs ~1000 tokens/doc
-an toan cho B_eff=13884.
 
-Moi doc qua dung vong doi Draft -> Approved qua HTTP (product_admin tao,
-sales_manager duyet) de khong phai insert thang.
-"""
+
+
+
+
+
+
 from __future__ import annotations
 
 import io

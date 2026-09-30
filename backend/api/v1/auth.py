@@ -21,7 +21,7 @@ router = APIRouter(prefix="/auth", tags=["auth"])
 
 @router.post("/register", response_model=UserResponse, status_code=status.HTTP_201_CREATED)
 async def register(user_in: UserCreate):
-
+    """Register a new user with the lowest-privilege default role."""
 
     db = get_database()
     existing = await db["users"].find_one({
@@ -55,7 +55,7 @@ async def login(
     credentials: UserLogin,
     request: Request,
 ):
-
+    """Authenticate by username or email and return an access token."""
 
     db = get_database()
     user = await db["users"].find_one({
@@ -100,7 +100,7 @@ async def get_me(current_user: dict = Depends(get_current_user)):
 
 @router.post("/change-password", status_code=status.HTTP_204_NO_CONTENT)
 async def change_password(payload: PasswordChange, current_user: dict = Depends(get_current_user)):
-
+    """Change the current user's password after verifying the old one."""
 
     db = get_database()
     # Always re-fetch the freshest record; ``current_user`` may be a stale

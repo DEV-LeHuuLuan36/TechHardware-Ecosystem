@@ -1,20 +1,20 @@
-"""T2.1b — Seed the finished-consumer-electronics catalog.
+"""Seed the finished-consumer-electronics catalog (categories, products, discount policy)."""
 
-Categories first (idempotent upsert by slug), then ≥60 products across
-≥6 groups. Products are upserted by ``sku`` so this script is safe to
-re-run.
 
-Layout:
-  - PHONES        12 products, ≥3 variants each
-  - TABLETS        6 products
-  - LAPTOPS       10 products
-  - WATCHES        8 products (one fits 46mm band; one fits 42mm band)
-  - EARPHONES      8 products
-  - ACCESSORIES   16 products (ốp, dây đồng hồ, củ sạc, cáp, dán)
 
-Discontinued products: 2 (BR-05 coverage).
-Discount tiers: 1-9/10-19/20-49/50+ (idempotent, no overlap).
-"""
+
+
+
+
+
+
+
+
+
+
+
+
+
 from __future__ import annotations
 
 import asyncio
@@ -566,7 +566,7 @@ EARPHONES = [
 
 
 # ----------------------------------------------------------------------------
-# ACCESSORIES — 16 sp (Ốp, dây đồng hồ, củ sạc, cáp, dán)
+# aCCESSORIES — 16 sp (Ốp, dây đồng hồ, củ sạc, cáp, dán)
 # ----------------------------------------------------------------------------
 
 ACCESSORIES = [
@@ -611,7 +611,7 @@ ACCESSORIES = [
         accessory_fits=["Xiaomi 14 Pro"],
         warranty={"months": 1, "type": "ChinhHang"},
     ),
-    # Dây đồng hồ — must reference case_size
+    # dây đồng hồ — must reference case_size
     _product(
         sku="ACC-BAND-46", model_family="Dây đồng hồ 46mm",
         name="Dây đồng hồ Apple 46mm Silicone", slug="band-apple-46",
@@ -639,7 +639,7 @@ ACCESSORIES = [
         accessory_fits=["Galaxy Watch 7 44mm"],
         warranty={"months": 6, "type": "ChinhHang"},
     ),
-    # Củ sạc
+    # củ sạc
     _product(
         sku="ACC-CHARGER-65W", model_family="Củ sạc USB-C 65W",
         name="Củ sạc Anker USB-C 65W", slug="charger-anker-65w",
@@ -664,7 +664,7 @@ ACCESSORIES = [
         specs=[_spec("wattage", "200", "W")],
         warranty={"months": 24, "type": "ChinhHang"},
     ),
-    # Cáp
+    # cáp
     _product(
         sku="ACC-CABLE-USBC-1M", model_family="Cáp USB-C 1m",
         name="Cáp Anker USB-C 1m", slug="cable-anker-usbc-1m",
@@ -689,7 +689,7 @@ ACCESSORIES = [
         specs=[_spec("connector", "MagSafe")],
         warranty={"months": 12, "type": "ChinhHang"},
     ),
-    # Dán màn hình
+    # dán màn hình
     _product(
         sku="ACC-DAN-IP18P", model_family="Dán cường lực iPhone 18 Pro",
         name="Dán cường lực iPhone 18 Pro", slug="dan-cuong-luc-iphone-18-pro",
@@ -716,7 +716,7 @@ ACCESSORIES = [
 DISCOUNT_POLICY = {
     "_id": "POL-SI-BAC",  # stable id for idempotency
     "name": "Sỉ theo bậc",
-    # T5.10 — drop the internal "(T2.1b)" tag from the rendered title.
+    # — drop the internal "(T2.1b)" tag from the rendered title.
     # The previous form leaked a code name into the Sales-visible
     # answer text whenever the LLM copied the F-block verbatim. The
     # Rule Engine still owns the policy under POL-SI-BAC v1 in
@@ -822,9 +822,9 @@ async def main():
     #     previously written by a seed run under the wrong console
     #     encoding that mangled Vietnamese diacritics) is corrected on
     #     the next invocation. This was the root cause of the
-    #     "Chiet khau si theo bac" report: $set toàn bộ đã làm đúng,
-    #     nhưng tách riêng $setOnInsert cho created_at làm rõ ý đồ và
-    #     chặn lệch timestamp giữa các lần seed.
+    # "Chiet khau si theo bac" report: $set toàn bộ đã làm đúng,
+    # nhưng tách riêng $setOnInsert cho created_at làm rõ ý đồ và
+    # chặn lệch timestamp giữa các lần seed.
     policy_now = _now()
     policy_set = {k: v for k, v in DISCOUNT_POLICY.items() if k not in ("_id", "created_at")}
     policy_set["updated_at"] = policy_now

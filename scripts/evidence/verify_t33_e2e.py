@@ -1,18 +1,18 @@
-"""Smoke test for T3.3 Post-Validator end-to-end via real HTTP calls.
+"""Smoke test for the post-validator end-to-end via real HTTP calls."""
 
-Goal: prove the four checklist items of T3.3 with a live backend
-(uvicorn must be running on 127.0.0.1:8000). For each of the four items
-we send a fake LLM answer by monkey-patching the gateway the same way
-the unit tests do — but here we go through the real HTTP layer.
 
-Items:
-  1. Wrong discount % -> outcome=CORRECTED, corrected_fields[] has
-     field='discount_percent', answer contains the F-block value.
-  2. Hallucinated product name -> warnings[] contains 'hallucinated
-     product name detected'.
-  3. Empty citations -> warnings[] contains 'chua co can cu day du'.
-  4. Audit_logs row created with action='post_validator_can_thiep'.
-"""
+
+
+
+
+
+
+
+
+
+
+
+
 from __future__ import annotations
 
 import asyncio

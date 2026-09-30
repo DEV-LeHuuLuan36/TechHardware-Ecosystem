@@ -22,7 +22,7 @@ async def get_compatible_parts(
     model_family: Optional[str] = Query(None),
     _user: Dict[str, Any] = Depends(get_current_user),
 ):
-
+    """List parts compatible with the given model family."""
 
     if model_family:
         items, _ = await product_repo.search_and_filter(

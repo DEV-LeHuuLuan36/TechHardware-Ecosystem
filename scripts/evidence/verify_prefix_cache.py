@@ -1,55 +1,55 @@
-"""T0.1c - Benchmark whether Ollama reuses the prefix KV cache when the
-opening of the prompt is identical across requests and only the closing
-question changes.
+"""Benchmark whether Ollama reuses the prefix KV cache across requests."""
 
-The baseline benchmark from T0.1 reported ~65.5s for a single question. The
-bulk of that latency was the 17K tokens being re-loaded from scratch on
-every request. Prefix caching lets Ollama reuse the KV cache of the
-opening of the prompt if it is byte-identical to a previous request.
 
-Method
-------
-We compare two ways Ollama can be called:
 
-A. /api/chat (multi-turn messages, currently used by ``services/ai.py``)
-   The current code packs the system prompt and the knowledge corpus into a
-   single ``user`` message, followed by the question. The whole user
-   message changes when the question changes -> the prefix the cache sees
-   is different on every call.
 
-B. /api/generate (single-prompt mode)
-   The system prompt + knowledge corpus form a static prefix; only the
-   final ``[QUESTION]`` block varies. Ollama's KV cache can be reused.
 
-We send 5 questions that vary only in the last line of the prompt. After
-the 5th call we send a 6th "negative control" where the knowledge corpus
-has been mutated by one line so the prefix is no longer byte-identical; a
-working cache must report a much higher ``prompt_eval_count`` for that
-call.
 
-The decisive metrics are reported in every Ollama response:
 
-* ``prompt_eval_count``     - tokens the model actually evaluated (excludes
-                              prefix cache hits). A drop from request #1
-                              to #2 is the smoking gun for cache reuse.
-* ``prompt_eval_duration``  - wall time spent evaluating those tokens
-                              (nanoseconds, converted to ms).
-* ``total_duration``        - end-to-end wall time per request.
 
-Usage
------
-    python scripts/verify_prefix_cache.py
 
-Requires
---------
-* Ollama daemon running at ``OLLAMA_BASE_URL`` with ``llama3.1:8b`` loaded
-* ``backend/core/config.py`` importable (path added automatically)
 
-Exit codes
-----------
-* 0 - measurement completed and report written
-* 1 - Ollama unreachable after retries
-"""
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 from __future__ import annotations
 

@@ -1,26 +1,26 @@
-"""T5.3 — Seed the 4 demo RBAC users.
+"""Seed the four demo RBAC users used by the verify scripts and tests."""
 
-Cheatsheet says ``scripts/seed_data.py`` is enough, but that file only
-wipes & reseeds the T2.1b catalog (categories + products + discount
-policy). It does NOT create the 4 RBAC users required for
-``POST /auth/login`` to succeed.
 
-Until T2.1b landed the users were created by an earlier T1.1 step; this
-script fills the gap so a fresh ``git clone`` can complete README §7a
-without manual intervention.
 
-Idempotency: re-running only resets ``$setOnInsert`` fields, never
-overwrites an existing user's password hash.
 
-Usage::
 
-    cd backend
-    python scripts/seed_users.py              # uses MONGODB_DATABASE
-    MONGODB_DATABASE=ipksa_fresh_install python scripts/seed_users.py
 
-The 4 demo accounts and their passwords are documented in
-``docs/TAI_KHOAN.md`` (gitignored).
-"""
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 from __future__ import annotations
 
 import asyncio

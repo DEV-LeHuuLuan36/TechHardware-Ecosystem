@@ -16,7 +16,7 @@ _DOT_RUN_RE = re.compile(r"\.{3,}")
 
 
 def normalize(text: str) -> str:
-
+    """Return the normalised version of the input text."""
 
     if not text:
         return ""

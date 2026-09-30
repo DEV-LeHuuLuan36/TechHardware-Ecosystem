@@ -1,18 +1,18 @@
-"""E2E NFR-01 retry: gọi /assistant/ask, chờ 6 phút, gọi lại mà KHÔNG restart backend.
+"""E2E NFR-01 retry: prove the keep-alive fix lets a second call work after 6 minutes."""
 
-Mục đích: xác nhận fix của llm_gateway.py (keep_alive_expiry + 1-shot retry)
-chữa được ConnectionResetError mà NFR-01 step 2 gặp phải. Nếu sau 6 phút
-idle mà backend vẫn trả 200 với câu trả lời LLM, fix OK.
 
-Test khác gì so với step 2:
-- step 2 chỉ phát hiện bug; script này verify fix.
-- step 2 sử dụng ``urllib`` (cũng bị ConnectionResetError). Script này
-  cũng dùng ``urllib`` (client-side vấn đề là riêng). Trọng tâm là: nếu
-  urllib trả lỗi thì log ra, nếu urllib trả 200 thì backend đã recover.
 
-Một lần gọi LLM (call 1 chỉ warm-up; call 2 mới là test thật). Tổng 2 LLM
-call, nằm trong ngân sách (4/nghiệm thu).
-"""
+
+
+
+
+
+
+
+
+
+
+
 from __future__ import annotations
 
 import json

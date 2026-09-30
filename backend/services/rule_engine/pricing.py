@@ -18,7 +18,7 @@ def dt_overlaps(
     b_from: Optional[datetime],
     b_to: Optional[datetime],
 ) -> bool:
-
+    """Return True when two half-open intervals share any value."""
 
     if a_from is None or b_from is None:
         return False
@@ -30,7 +30,7 @@ def dt_overlaps(
 def select_tier(
     tiers: List[Dict[str, Any]], qty: int
 ) -> Optional[Dict[str, Any]]:
-
+    """Return the single best tier that matches the given quantity."""
 
     if qty < 1:
         return None
@@ -135,7 +135,7 @@ class PricingResult:
 
     @property
     def can_emit_price_line(self) -> bool:
-
+        """Return True when a price line may be emitted for this product."""
         return not self.discontinued
 
                                                                   
@@ -172,7 +172,7 @@ async def compute_pricing(
     #: first-positive-price behaviour.
     selected_variant: Optional[Dict[str, Any]] = None,
 ) -> PricingResult:
-
+    """Compute the PricingResult for a (product, quantity) pair."""
 
     if qty < 1:
         raise ValueError("qty must be >= 1")

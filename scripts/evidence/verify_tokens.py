@@ -1,22 +1,22 @@
-"""T0.1a — Compare old len/3.5 heuristic against the real Llama-3.1 token count.
+"""Compare the old heuristic token count against the real Llama-3.1 count."""
 
-Reads up to 20 Vietnamese text samples from ``knowledge/*.md`` and writes
-the comparison report to ``docs/tokenizer_accuracy.md``.
 
-Usage
------
-    python scripts/verify_tokens.py
 
-Requires
---------
-* Ollama daemon running with the ``llama3.1:8b`` model loaded
-* ``backend/core/tokenizer.py`` importable (path is added automatically)
 
-Exit codes
-----------
-* 0 — measurement completed and report written
-* 1 — Ollama unreachable, or fewer than 20 samples found
-"""
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 from __future__ import annotations
 

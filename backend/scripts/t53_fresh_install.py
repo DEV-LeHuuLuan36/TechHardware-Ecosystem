@@ -1,28 +1,28 @@
-"""T5.3 Mục 1: verify fresh install end-to-end.
+"""T5.3 evidence: verify a fresh install end-to-end on a disposable database."""
 
-Runs against a DEDICATED database (``$MONGODB_DATABASE`` must already be
-set by the caller to e.g. ``ipksa_fresh_install``). Never touches
-``tech_hardware_db``.
 
-Steps:
- 1. Run ``scripts/seed_data.py`` (catalog) + ``scripts/seed_users.py``
-    + ``scripts/ingest_knowledge.py`` (knowledge snapshot via T1.2).
- 2. POST /api/v1/auth/login for 4 demo users -> expect 4x200
- 3. POST /api/v1/assistant/ask with the iPhone-30-chiếc scenario ->
-    expect substring "819.000.000" (or "819000000") in the answer
 
-Exit code 0 on success, 1 on failure.
 
-Usage (PowerShell):
 
-    $env:MONGODB_DATABASE = "ipksa_fresh_install"
-    $env:OLLAMA_HTTP_TIMEOUT = "180"
-    python backend/scripts/t53_fresh_install.py
 
-Usage (Bash):
 
-    MONGODB_DATABASE=ipksa_fresh_install python backend/scripts/t53_fresh_install.py
-"""
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 from __future__ import annotations
 
 import json

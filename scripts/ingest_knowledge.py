@@ -1,31 +1,31 @@
-"""T2.1b(c2) - Ingest ``knowledge/*.md`` qua vòng đời tài liệu T1.2.
+"""Ingest every knowledge markdown file through the Draft to Approved lifecycle."""
 
-Đây là tiêu chí cuối của mục c2 trong TASKLIST:
-  "Tất cả nạp vào hệ thống qua vòng đời Draft -> Approved của T1.2,
-   không insert thẳng vào DB."
 
-Script gọi HTTP THẬT tới backend đang chạy (mặc định localhost:8000).
-Không bypass vòng đời, không insert thẳng MongoDB. Mỗi file qua đúng:
 
-  1. POST /api/v1/documents/        multipart upload -> v1 Draft
-                                   (yêu cầu PRODUCT_ADMIN hoặc SYSTEM_ADMIN)
-  2. POST /api/v1/documents/{id}/versions/{vid}/submit
-                                   Draft -> PendingApproval
-                                   (cùng creator)
-  3. POST /api/v1/documents/{id}/versions/{vid}/approve
-                                   PendingApproval -> Approved
-                                   (SALES_MANAGER / SYSTEM_ADMIN, KHÁC creator - BR-02)
 
-Sau mỗi lần approve, lifecycle service tự gọi ``knowledge_builder.rebuild()``
-(xem services/document_lifecycle.py), nên snapshot sẽ tự cập nhật.
-Script gọi thêm POST /knowledge/rebuild cuối cùng để chắc chắn (idempotent).
 
-Nghiệm thu:
-    documents: 7
-    document_versions (status=Approved): 7
-    knowledge_snapnapshot.mới nhất.total_tokens > 0
-    included_doc_versions có 7 mục
-"""
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 from __future__ import annotations
 
 import io
@@ -208,7 +208,7 @@ def main() -> int:
             f"tokens={v.get('token_count')}"
         )
 
-    # Tổng kết
+    # tổng kết
     total_v_tokens = sum(v.get("token_count", 0) or 0 for v in (snap.get("included_doc_versions") or []))
     print()
     print("=" * 64)

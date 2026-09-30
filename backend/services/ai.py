@@ -156,7 +156,7 @@ class OllamaProvider(BaseLLMProvider):
             return None
 
 class HardwareAdvisoryFallbackProvider(BaseLLMProvider):
-
+    """Neutral fallback provider used when Ollama is unavailable."""
 
     async def generate(self, messages: List[Dict[str, str]]) -> str:
         # freeze: single neutral sentence. No keyword switch,
@@ -383,7 +383,7 @@ class AIService:
         qty: int = 1,
         product_keywords: Optional[List[str]] = None,
     ) -> Optional[Dict[str, Any]]:
-
+        """Build the prompt via the Context Assembly Algorithm."""
 
         try:
             from services.context_assembly import (

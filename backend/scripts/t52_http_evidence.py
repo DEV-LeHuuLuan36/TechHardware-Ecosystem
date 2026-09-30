@@ -1,8 +1,8 @@
-"""T5.2 — HTTP evidence collector.
+"""T5.2 evidence: hit the dashboard endpoints with four credential scenarios and save responses."""
 
-Hits the dashboard endpoints with three credential scenarios and saves
-each response to a separate file so the report can quote them verbatim.
-"""
+
+
+
 from __future__ import annotations
 
 import json

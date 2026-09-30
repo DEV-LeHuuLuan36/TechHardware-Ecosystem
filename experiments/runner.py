@@ -1,70 +1,70 @@
-"""T6 experiment runner — shared infrastructure.
+"""Shared harness for running TN-series scenarios with caching and resume."""
 
-This module is the shared harness for all TN-01 … TN-05 experiments.
-Each experiment is a *scenario*: a callable that, given one input record,
-calls the backend (or a test stub) and returns a structured result dict.
 
-The harness drives scenarios over a JSONL input file, writes results
-incremental to a JSONL output file, and is fully resumable — a run that
-is interrupted mid-way can be restarted and will skip all records that
-already have a result.
 
-Design constraints
------------------
-- Card: RTX 3050 4GB → one Ollama request at a time.
-- Serial execution enforced by the harness. Parallel execution in the
-  harness is NOT supported (card 4GB can handle exactly one context at a
-  time).
-- Timeout: if Ollama does not respond within OLLAMA_HTTP_TIMEOUT seconds,
-  the run records an error for that record and continues. It does NOT
-  abort the entire run.
-- Idempotent by design: each input record has a deterministic unique
-  key (hash of its fields). A record is skipped if its key already
-  appears in the output JSONL — this makes runs fully resumable without
-  any lock file.
 
-Usage
------
-```python
-# Define a scenario (pure function, no I/O in the function itself)
-from experiments.runner import ExperimentRunner
 
-async def my_scenario(record: dict) -> dict:
-    # call backend here
-    return {
-        "prompt_tokens": n,
-        "completion_tokens": m,
-        "answer": answer,
-        "accuracy": score,
-    }
 
-runner = ExperimentRunner(
-    scenario=my_scenario,
-    input_path="experiments/dataset/my_inputs.jsonl",
-    output_path="experiments/results/my_results.jsonl",
-    max_consecutive_failures=10,
-   ollama_timeout=180.0,
-)
-await runner.run()
-```
 
-Output format
--------------
-Each line in the output JSONL is a JSON object:
 
-{
-  "run_id": "20260923-143000",
-  "experiment": "TN-05",
-  "input_key": "<sha256 of input record>",
-  "input": { ... the full input record ... },
-  "output": { ... result from scenario ... },
-  "started_at": "2026-09-23T14:30:01.234Z",
-  "completed_at": "2026-09-23T14:32:05.678Z",
-  "duration_ms": 124444,
-  "error": null,               # null = success, string = error message
-  "ollama_model": "llama3.1:8b",
-}
-"""
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 from __future__ import annotations
 
 import asyncio

@@ -141,7 +141,7 @@ async def create_document(
     group_id: Optional[str] = Form(None),
     actor: dict = Depends(require_role(Role.PRODUCT_ADMIN, Role.SYSTEM_ADMIN)),
 ):
-
+    """Upload a new document and create the initial Draft version."""
     if not _is_allowed_extension(file.filename or ""):
         raise HTTPException(
             400,
@@ -188,7 +188,7 @@ async def create_new_version(
     file: UploadFile = File(...),
     actor: dict = Depends(require_role(Role.PRODUCT_ADMIN, Role.SYSTEM_ADMIN)),
 ):
-
+    """Upload a new version of an existing document."""
     if not _is_allowed_extension(file.filename or ""):
         raise HTTPException(
             400,
@@ -223,7 +223,7 @@ async def submit_version(
     version_id: str,
     actor: dict = Depends(require_role(Role.PRODUCT_ADMIN, Role.SYSTEM_ADMIN)),
 ):
-
+    """Submit a Draft version for approval."""
     return DocumentVersionResponse(
         **await document_lifecycle_service.submit_for_approval(
             document_id=doc_id, version_id=version_id, actor=actor
@@ -239,7 +239,7 @@ async def decide_version(
     payload: ApprovalDecision,
     actor: dict = Depends(require_role(Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
 ):
-
+    """Approve or reject a pending version."""
     return DocumentVersionResponse(
         **await document_lifecycle_service.approve_or_reject(
             document_id=doc_id,
@@ -259,7 +259,7 @@ async def expire_version(
     payload: ExpireRequest,
     actor: dict = Depends(require_role(Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
 ):
-
+    """Expire an Approved version."""
     return DocumentVersionResponse(
         **await document_lifecycle_service.expire(
             document_id=doc_id,
@@ -275,7 +275,7 @@ async def delete_document(
     doc_id: str,
     actor: dict = Depends(get_current_user),
 ):
-
+    """Delete a document; blocked while any version is Approved."""
 
     doc = await document_repo.get_by_id(doc_id)
     if not doc:
@@ -342,7 +342,7 @@ async def upload_document_legacy(
     group_id: Optional[str] = Form(None),
     actor: dict = Depends(require_role(Role.PRODUCT_ADMIN, Role.SYSTEM_ADMIN)),
 ):
-
+    """Legacy alias kept for backward compatibility."""
 
     return await create_document(
         file=file, title=title, group_id=group_id, actor=actor

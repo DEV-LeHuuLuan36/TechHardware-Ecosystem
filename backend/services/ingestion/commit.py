@@ -145,7 +145,7 @@ async def commit_document(
     file_path: Optional[str],
     file_size: int,
 ) -> IngestionCommitResponse:
-
+    """Persist a document preview through DocumentLifecycleService."""
 
     from services.document_lifecycle import document_lifecycle_service
 

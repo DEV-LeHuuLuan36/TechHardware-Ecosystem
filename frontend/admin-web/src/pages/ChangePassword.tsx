@@ -5,10 +5,10 @@ import { useAuth } from '../context/AuthContext';
 import { useTranslation } from '../context/I18nContext';
 import { getErrorMessage } from '../services/api';
 
-/**
- * change the current admin's password.
- * Requires the current password for authorization (mirrors backend).
- */
+/** Change the current admin's password after verifying the current one. */
+
+
+
 export const ChangePassword: React.FC = () => {
   const { changePassword, logout } = useAuth();
   const { t } = useTranslation();

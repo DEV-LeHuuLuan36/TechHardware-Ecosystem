@@ -202,7 +202,7 @@ async def generate_content(
     channel: str | None = None,
     context_build_id: str | None = None,
 ) -> dict[str, Any]:
-
+    """Generate one content draft."""
 
     t_start = time.perf_counter()
 

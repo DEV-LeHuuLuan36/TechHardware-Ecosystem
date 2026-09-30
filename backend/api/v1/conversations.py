@@ -67,7 +67,7 @@ async def get_conversation_message(
     message_id: str,
     current_user: dict[str, Any] = Depends(_sales_or_manager()),
 ) -> MessageListItem:
-
+    """Return one assistant message by id."""
 
                                                                          
     items, _ = await get_message_history(
@@ -95,7 +95,7 @@ async def get_message_trace_endpoint(
     message_id: str,
     current_user: dict[str, Any] = Depends(get_current_user),
 ) -> TraceResponse:
-
+    """Return the full provenance trail for one message."""
 
     # Explicit role check so we return 403 (not 404) for unauthorized roles.
     if not (current_user.get("role") in (Role.SALES_MANAGER.value, Role.SYSTEM_ADMIN.value)):

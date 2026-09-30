@@ -1,31 +1,31 @@
-"""Download the Llama-3.1 BPE tokenizer.json to backend/assets/.
+"""Download the Llama-3.1 BPE tokenizer.json to backend/assets/ and verify its hash."""
 
-Why this script exists (T3.1b)
-------------------------------
-The Llama-3.1-8B-Instruct tokenizer is ~9 MB. Committing it bloats
-the repo (each delta carries the full blob, even after deletion) and
-inflates every clone. Instead, this script downloads it on demand
-from a Hugging Face mirror and writes it to
-``backend/assets/llama31_tokenizer.json``.
 
-Usage
------
-    python scripts/setup_tokenizer.py            # download if missing
-    python scripts/setup_tokenizer.py --force    # always re-download
-    python scripts/setup_tokenizer.py --check    # exit 0 if present, 1 otherwise
 
-Mirror choice
--------------
-The unsloth mirror (``unsloth/llama-3.1-8b-instruct``) is used because:
-  - the tokenizer.json there matches the GGUF runtime quantised by
-    unsloth and shipped to Ollama as ``llama3.1:8b``;
-  - it is permissively available (Apache-2.0 + Llama community licence);
-  - other mirrors (meta-llama) require a Hugging Face access token,
-    which we explicitly want to avoid for a single-file bootstrap.
 
-The script uses no third-party dependency beyond the standard library
-so it works on a fresh checkout without ``pip install``.
-"""
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 from __future__ import annotations
 
 import argparse

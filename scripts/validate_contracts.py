@@ -1,34 +1,34 @@
-"""
-validate_contracts.py
-=====================
+"""Validate the IPKSA data contracts against the JSON Schemas and run negative tests."""
 
-Frozen validator for the IPKSA data contracts (TASKLIST T0.2).
 
-Goals
------
-1. Make sure the two JSON Schema files parse and are well-formed Draft 2020-12.
-2. Make sure every committed example validates against its schema.
-3. Make sure the absolute contracts are actually enforced:
-   - ``tokens_used <= 13884`` (NFR-05, BR-11)
-   - ``answer``, ``citations``, ``context_build_id``, ``outcome``,
-     ``latency_ms``, ``mode``, ``snapshot_version`` are all required on
-     assistant responses.
-4. Run a few negative cases that MUST fail to prove the schemas are strict.
 
-Usage
------
-::
 
-    python scripts/validate_contracts.py
 
-Exit code is 0 on full success, 1 on any failure.  No external services
-are required: this script is intentionally pure-Python and offline so it
-can run inside CI without MongoDB / Ollama.
 
-The script is deliberately short and explicit.  No pytest fixtures, no
-parametrize magic — the whole point of T0.2 is that a human can read
-the validator and trust it.
-"""
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 from __future__ import annotations
 

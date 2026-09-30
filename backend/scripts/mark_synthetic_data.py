@@ -1,28 +1,28 @@
-"""T5.2 — Mark synthetic / test data in tech_hardware_db.
+"""Mark synthetic documents and test messages so the dashboard can filter them."""
 
-  - documents.is_synthetic = true    (synthetic docs from seed_data.py)
-  - messages.source = "test"          (test-created messages)
 
-Run with:
 
-    MONGODB_DATABASE=tech_hardware_db python scripts/mark_synthetic_data.py
 
-Does NOT delete anything. Adds two fields only.
 
-Heuristics for what counts as "synthetic" / "test":
 
-  Documents / document_versions:
-    1. The document title contains a marker token ("synthetic", "T6",
-       "TN-0", "bo sung kho") OR
-    2. The document was imported by scripts/seed_data.py (no
-       ingest_trace.user_id, but ingest_source = "synthetic_seed")
-       — applied via the seed_data bulk write.
 
-  Messages:
-    1. Any document with _test_marker = true OR
-    2. Any document with source field missing AND created_by username in
-       {"test", "pytest", "test-script"} — covers all verify_*.py scripts.
-"""
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 from __future__ import annotations
 
 import os

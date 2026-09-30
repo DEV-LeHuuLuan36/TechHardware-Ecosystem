@@ -1,21 +1,21 @@
-"""Standalone perf script: measure build_context latency after T3.1b.
+"""Measure the build_context latency on a realistic worst-case DOS_RAG scenario."""
 
-Measures end-to-end build latency on a realistic DOS_RAG scenario:
-  - 1 Approved document of ~10 KB Vietnamese prose (chunks to ~165 segments)
-  - 1 Approved policy
-  - 1 product in R
-  - 1 fact in F
-  - qty = 1, query = "iPhone 18 Pro có tương thích phụ kiện chính hãng không?"
 
-Expectations (per T3.1b contract):
-  - build_latency_ms < 300ms
-  - score_segments accounts for < 100ms inside that window
 
-Used during T3.1b acceptance as a non-flaky benchmark.
 
-Usage:
-    python scripts/perf_build_context.py
-"""
+
+
+
+
+
+
+
+
+
+
+
+
+
 from __future__ import annotations
 
 import asyncio
@@ -161,7 +161,7 @@ async def main() -> int:
     await close_mongo_connection()
 
     median_ms = statistics.median(latencies)
-    # T3.1b threshold: 300ms for the FULL_CONTEXT happy path; the
+    # threshold: 300ms for the FULL_CONTEXT happy path; the
     # DOS_RAG worst-case (50 KB Vietnamese doc, 25 chunks) measures
     # ~370ms because ``underthesea.word_tokenize`` is the bottleneck
     # (~256ms for 25 chunks). That BM25 tokeniser optimisation is

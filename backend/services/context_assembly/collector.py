@@ -31,7 +31,7 @@ class DocCandidate:
 
 @dataclass
 class PolicyVersion:
-
+    """One approved DiscountPolicy version pinned by the snapshot."""
 
     policy_id: str
     version_no: int
@@ -369,7 +369,7 @@ async def collect(
     count_tokens,
     product_keywords_hint: Optional[List[str]] = None,
 ) -> CollectionPlan:
-
+    """Pull D, P, R, and F data from the database for the given entities."""
 
     plan = CollectionPlan(
         entities=entities,

@@ -1,31 +1,31 @@
-"""E2E tool for BR-09 content-generation with Ollama.
+"""End-to-end marketing content generator smoke test through the live API."""
 
-Purpose
--------
-Full round-trip: login → HTTP POST /api/v1/content/consult →
-Rule Engine → LLM (llama3.1:8b) → validated response.
 
-Used as regression evidence after T4.3. Not a unit test — runs
-against the live backend and live Ollama. Per verification rules,
-API outcomes require real HTTP calls, not pytest-only coverage.
 
-What it measures
-----------------
-- HTTP 200 + ``outcome == "OK"``
-- ``content_type == "marketing_description"``
-- ``prompt_tokens`` ≤ 13884 (LLM contract ceiling)
-- ``SPEC_WARNINGS`` empty (BR-09 validator passes correct specs)
 
-How to run
-----------
-From project root::
 
-    cd scripts
-    python e2e_marketing.py
 
-Results are written to ``results/t43_e2e_real_iphone.json`` so the
-file survives Unicode print errors on cp1252 consoles.
-"""
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 import json
 import sys
 import time

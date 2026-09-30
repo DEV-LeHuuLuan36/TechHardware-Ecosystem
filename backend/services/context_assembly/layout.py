@@ -184,7 +184,7 @@ def compose(
     query: str,
     F_token_count: int = 0,
 ) -> tuple[str, List[SegmentMeta]]:
-
+    """Compose the final prompt string and segment metadata list."""
 
     header = (
         f"[CONTEXT BUILD — snapshot_version={plan.snapshot_version}  "
@@ -241,7 +241,7 @@ def compose(
 
 
 def split_system_and_prompt(prompt: str) -> tuple[str, str]:
-
+    """Split a composed prompt into system rules and user content."""
 
     idx = prompt.find(_GUARD_HEADER)
     if idx == -1:
@@ -285,7 +285,7 @@ SYSTEM_PROMPT = (
 
 
 def split_and_count(prompt: str) -> tuple[str, str, int, int, int]:
-
+    """Split a prompt and tokenise both halves with the real BPE."""
 
     from core.local_tokenizer import LocalLlamaTokenizer
 

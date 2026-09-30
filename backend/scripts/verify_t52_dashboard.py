@@ -1,10 +1,10 @@
-"""T5.2 — Standalone HTTP verifier for the Quality Dashboard.
+"""T5.2 evidence: standalone HTTP verifier for the Quality Dashboard metrics."""
 
-Hits /api/v1/dashboard/quality and validates that each metric matches
-the value computed by an independent MongoDB query on tech_hardware_db.
 
-Runs without invoking the LLM (no /assistant/ask calls).
-"""
+
+
+
+
 from __future__ import annotations
 
 import json

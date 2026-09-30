@@ -1,8 +1,8 @@
-"""TN-05 dataset — stub for harness testing.
+"""Stub dataset for harness testing of the experiment runner."""
 
-Real dataset (120 questions × 3 MIN_SCORE = 360 runs) to be generated later.
-This stub has 5 records for dry-run validation of the runner.
-"""
+
+
+
 import json, os
 
 queries = [

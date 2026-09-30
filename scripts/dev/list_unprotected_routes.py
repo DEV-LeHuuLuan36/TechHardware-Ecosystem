@@ -1,28 +1,28 @@
-"""List every UNPROTECTED API route in this project.
+"""List every API route that does NOT require authentication."""
 
-Mirror of ``list_protected_routes.py``: instead of finding routes with
-``Depends(get_current_user)`` / ``require_role`` / ``require_admin``, it
-finds routes whose decorator block does NOT mention any of those
-keywords — these are RBAC holes that the T5.3 sweep must close.
 
-Allowlist (intentionally public):
-  - ``health.py``            — every ``GET /health*`` route
-  - ``auth.py`` ``/login``   — credentials exchange
-  - ``auth.py`` ``/register``— public signup (role=SALES only)
 
-The script prints every other unprotected route in::
 
-    GET    /api/v1/ai/config
-    POST   /api/v1/products/
 
-Use this when you add a new endpoint, to keep
-``tests/test_t53_rbac_sweep.py`` in sync.
 
-Run::
 
-    python scripts/dev/list_unprotected_routes.py
-    python scripts/dev/list_unprotected_routes.py --strict  # exit 1 if holes
-"""
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 from __future__ import annotations
 
 import re

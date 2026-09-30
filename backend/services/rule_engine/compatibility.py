@@ -67,7 +67,7 @@ def _parse_watt(value: Optional[str]) -> Optional[int]:
 def check_discontinued(
     product: Optional[Dict[str, Any]],
 ) -> Optional[CompatibilityIssue]:
-
+    """Emit a blocker fact when a product is discontinued."""
 
     if not product:
         return None
@@ -90,7 +90,7 @@ def check_accessory_fits(
     accessory: Optional[Dict[str, Any]],
     target_product: Optional[Dict[str, Any]],
 ) -> Optional[CompatibilityIssue]:
-
+    """Emit an issue when an accessory does not fit the selected model."""
 
     if not accessory or not target_product:
         return None
@@ -125,7 +125,7 @@ def check_charger_wattage(
     charger: Optional[Dict[str, Any]],
     device: Optional[Dict[str, Any]],
 ) -> Optional[CompatibilityIssue]:
-
+    """Emit an issue when a charger's wattage is below the device requirement."""
 
     if not charger or not device:
         return None
@@ -170,7 +170,7 @@ def check_band_size(
     band: Optional[Dict[str, Any]],
     watch: Optional[Dict[str, Any]],
 ) -> Optional[CompatibilityIssue]:
-
+    """Emit an issue when a watch band does not match the wrist size."""
     if not band or not watch:
         return None
     band_size = _parse_watt(_spec_value(band, "band_size_mm"))
@@ -201,7 +201,7 @@ def check_cable_type(
     cable: Optional[Dict[str, Any]],
     device: Optional[Dict[str, Any]],
 ) -> Optional[CompatibilityIssue]:
-
+    """Emit an issue when a cable connector does not match the device port."""
     if not cable or not device:
         return None
     cable_type = _spec_value(cable, "connector") or _spec_value(cable, "type")

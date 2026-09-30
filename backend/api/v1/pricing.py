@@ -86,7 +86,7 @@ async def _collect_legacy() -> List[Dict[str, Any]]:
 async def list_legacy_policies(
     _user: Dict[str, Any] = Depends(get_current_user),
 ):
-
+    """Read-only adapter exposing frozen pricing policies."""
 
     rows = await _collect_legacy()
     return rows

@@ -66,7 +66,7 @@ def _parse_with_markitdown(file_path: str) -> str:
 
 
 def extract(file_path: str, *, title: Optional[str] = None) -> DocumentText:
-
+    """Parse a PDF file and return a DocumentText ready for the DB."""
 
     if not file_path.lower().endswith(".pdf"):
         # Not an error per se — we still try markitdown which can sniff

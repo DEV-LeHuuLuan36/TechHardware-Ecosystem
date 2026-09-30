@@ -1,35 +1,35 @@
-"""T0.1b — Determine where Ollama truncates a prompt that exceeds num_ctx.
+"""Determine where Ollama truncates a prompt that exceeds num_ctx."""
 
-The benchmark from T0.1 warned "estimated prompt exceeded 16K". Ollama's
-default behaviour is to silently chop whatever overflows the configured
-``num_ctx``. We need to know *where* it chops:
 
-    * Head only  -> the 422-token system prompt (containing every anti-
-      hallucination constraint) is gone BEFORE the model even sees the
-      user's question. Every "4/4 PASS" result from the baseline benchmark
-      is invalidated.
-    * Tail only  -> the user's question or the closing context is gone.
-      Still bad, but the safety constraints survive.
-    * Both      -> catastrophic, nothing from the prompt survives.
 
-We measure with two sentinels placed at the HEAD and TAIL boundaries of
-the knowledge block. If Ollama reports ``prompt_eval_count ~= num_ctx``,
-it has done some chopping; whether the sentinel survives tells us where.
 
-Usage
------
-    python scripts/verify_truncation.py
 
-Requires
---------
-* Ollama daemon running at ``OLLAMA_BASE_URL`` with ``llama3.1:8b`` loaded
-* ``backend/core/config.py`` importable (path added automatically)
 
-Exit codes
-----------
-* 0 — measurement completed and report written
-* 1 — Ollama unreachable after retries
-"""
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 from __future__ import annotations
 

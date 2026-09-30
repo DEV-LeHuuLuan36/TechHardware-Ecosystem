@@ -1,8 +1,8 @@
-/**
- * Language switch button used in both sales-web and admin-web nav bars.
- * Renders as `VI | EN` with the active locale highlighted. Persisted via
- * the I18nProvider (localStorage `TH_LOCALE`).
- */
+/** Language switch button used in both sales-web and admin-web nav bars. */
+
+
+
+
 import React from 'react';
 import { useLocaleSwitch } from '../context/I18nContext';
 

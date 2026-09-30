@@ -817,7 +817,7 @@ async def assistant_ask(
     payload: AssistantAskRequest,
     user: dict = Depends(get_current_user),
 ) -> AssistantAskResponse:
-
+    """Handle POST /assistant/ask and return the assistant answer."""
 
     queue = get_assistant_queue()
     user_id = str(user.get("id") or user.get("_id") or user.get("username") or "")
@@ -900,7 +900,7 @@ async def assistant_ask_stream(
     user: dict = Depends(get_current_user),
     _rl: None = Depends(rate_limit_assistant_dep),
 ):
-
+    """Stream the /assistant/ask response as Server-Sent Events."""
 
     queue = get_assistant_queue()
     user_id = str(user.get("id") or user.get("_id") or user.get("username") or "")

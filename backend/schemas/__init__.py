@@ -31,12 +31,12 @@ class Token(BaseModel):
     user: UserResponse
 
 class PasswordChange(BaseModel):
-
+    """Change own password; current password required for authorization."""
     current_password: str = Field(..., min_length=1, description="Plaintext current password")
     new_password: str = Field(..., min_length=8, description="New password, >= 8 chars")
 
 class UserCreateByAdmin(BaseModel):
-
+    """Admin creates a user with a specific role."""
     username: str = Field(..., min_length=3, max_length=64)
     email: EmailStr
     full_name: str | None = None
@@ -45,7 +45,7 @@ class UserCreateByAdmin(BaseModel):
     is_active: bool = True
 
 class UserUpdateRole(BaseModel):
-
+    """Admin updates another user's role."""
     role: str = Field(..., description="One of SALES, PRODUCT_ADMIN, SALES_MANAGER, SYSTEM_ADMIN")
     is_active: bool | None = None
 
@@ -96,14 +96,14 @@ class DocumentVersionWithContent(DocumentVersionResponse):
 
 
 class ApprovalDecision(BaseModel):
-
+    """Approve or reject a pending document version."""
 
     decision: str = Field(..., description="Either 'approve' or 'reject'")
     note: str | None = Field(default=None, max_length=2000)
 
 
 class ExpireRequest(BaseModel):
-
+    """Expire an Approved document version."""
     note: str | None = Field(default=None, max_length=2000)
 
 
@@ -474,7 +474,7 @@ class KnowledgeMatrixResponse(BaseModel):
 
                                                       
 class KnowledgeSnapshotDocVersion(BaseModel):
-
+    """One row of included_doc_versions in a knowledge snapshot."""
 
     doc_id: str
     version_id: str
@@ -568,7 +568,7 @@ AssistantMode = _Literal["FULL_CONTEXT", "DOS_RAG", "FALLBACK"]
 
 
 class AssistantAskRequest(BaseModel):
-
+    """Body of POST /api/v1/assistant/ask."""
 
     query: str = Field(..., min_length=1, max_length=4000)
     qty: int = Field(default=1, ge=1, le=10_000)
@@ -596,7 +596,7 @@ class AssistantCitation(BaseModel):
 
 
 class AssistantAskResponse(BaseModel):
-
+    """Response of POST /api/v1/assistant/ask."""
 
     answer: str
     citations: List[Dict[str, Any]] = Field(default_factory=list)
@@ -650,7 +650,7 @@ class AssistantCitationsResponse(BaseModel):
 
 
 class FeedbackRequest(BaseModel):
-
+    """Body of POST /api/v1/assistant/messages/{id}/feedback."""
 
     rating: _Literal["up", "down"]
     comment: str | None = Field(default=None, max_length=2000)
@@ -700,7 +700,7 @@ _LiteralChannel = Literal["facebook", "website", "zalo"]
 
 
 class ContentConsultRequest(BaseModel):
-
+    """Body of POST /api/v1/content/consult."""
 
     content_type: _LiteralContentType = Field(
         ...,
@@ -748,7 +748,7 @@ class ContentConsultRequest(BaseModel):
 
 
 class ContentConsultResponse(BaseModel):
-
+    """Response of POST /api/v1/content/consult."""
 
     id: str = Field(..., min_length=1)
     content_type: _LiteralContentType
@@ -784,7 +784,7 @@ class ContentConsultResponse(BaseModel):
 
 
 class ContentPatchRequest(BaseModel):
-
+    """Body of PATCH /api/v1/content/consult/{id}."""
 
     content: str = Field(..., min_length=1, max_length=10000)
     title: str | None = Field(default=None, max_length=200)

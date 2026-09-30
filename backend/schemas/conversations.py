@@ -90,7 +90,7 @@ class MessageListResponse(BaseModel):
 # ---------------------------------------------------------------------------
 
 class TraceResponse(BaseModel):
-
+    """Full provenance trail for one assistant message."""
 
     model_config = ConfigDict(populate_by_name=True)
 

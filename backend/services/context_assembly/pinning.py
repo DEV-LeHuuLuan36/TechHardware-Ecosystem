@@ -110,7 +110,7 @@ def build_metadata(
     policy_snapshots: Optional[List[Dict[str, Any]]] = None,
     F_pricing_results: Optional[List[Dict[str, Any]]] = None,
 ) -> ContextBuild:
-
+    """Construct a ContextBuild in memory without writing to the DB."""
 
     # ``tokens_used`` is the sum of tokens on the wire,
     # not a tokenisation of the joiner string ``C``.

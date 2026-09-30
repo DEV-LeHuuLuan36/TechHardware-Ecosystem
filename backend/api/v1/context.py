@@ -68,7 +68,7 @@ async def preview_context(
     payload: ContextPreviewRequest,
     user: dict = Depends(get_current_user),
 ) -> ContextBuildResponse:
-
+    """Build a context preview for a query and return it."""
 
     try:
         build = await build_context(
@@ -128,7 +128,7 @@ async def get_context_for_message(
     message_id: str,
     _: dict = Depends(require_role(Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
 ) -> ContextBuildResponse:
-
+    """Load the persisted context for an existing message."""
 
     # Step 1: load the message.
     message = await messages_repo.get_by_id(message_id)

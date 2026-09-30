@@ -54,7 +54,7 @@ def _parse_with_markitdown(file_path: str) -> str:
 
 
 def extract(file_path: str, *, title: Optional[str] = None) -> DocumentText:
-
+    """Parse a .docx file into normalised text plus a token count."""
 
     if not os.path.exists(file_path):
         return DocumentText(

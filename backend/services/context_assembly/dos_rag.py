@@ -193,7 +193,7 @@ def score_segments(
     query: str,
     count_tokens: Callable[[str], int],
 ) -> List[DocSegment]:
-
+    """Fill token_count and bm25_score for every segment."""
 
     query_tokens = _tokenize_vi(query)
     if not segments:
@@ -233,7 +233,7 @@ def select(
     *,
     D_budget_tokens: int,
 ) -> List[DocSegment]:
-
+    """Select segments within the document-segment token budget."""
 
     if D_budget_tokens <= 0 or not segments:
         return []

@@ -1,15 +1,15 @@
-"""NFR-01 Bước 1: phân nhóm nguội/nóng từ messages có ttft_ms.
+"""NFR-01 step 1: classify each recorded message as cold or warm from created_at gaps."""
 
-0 LLM call. Read-only trên tech_hardware_db.
 
-Quy ước "nguội/nóng":
-- Sắp messages theo created_at.
-- Với mỗi message i, khoảng cách = created_at[i] - created_at[i-1].
-- NGUỘI: khoảng cách > 5 phút (300 000 ms), HOẶC là message đầu tiên.
-- NÓNG:   khoảng cách <= 5 phút.
 
-Sau đó so p50/p95 TTFT của hai nhóm.
-"""
+
+
+
+
+
+
+
+
 from __future__ import annotations
 
 import statistics

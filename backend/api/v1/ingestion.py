@@ -146,7 +146,7 @@ async def commit_ingestion(
     payload: IngestionCommitRequest,
     actor: dict = Depends(require_role(Role.PRODUCT_ADMIN, Role.SYSTEM_ADMIN)),
 ):
-
+    """Persist a previously-previewed ingestion batch."""
 
     if payload.kind in {"document_pdf", "document_docx"}:
         if not payload.file_path or not os.path.exists(payload.file_path):
@@ -213,7 +213,7 @@ async def upload_documents(
     files: List[UploadFile] = File(...),
     actor: dict = Depends(require_role(Role.PRODUCT_ADMIN, Role.SYSTEM_ADMIN)),
 ):
-
+    """Upload multiple documents at once and create Drafts."""
 
     if not files:
         raise HTTPException(400, "No files supplied")
@@ -272,7 +272,7 @@ async def upload_images(
     files: List[UploadFile] = File(...),
     actor: dict = Depends(require_role(Role.PRODUCT_ADMIN, Role.SYSTEM_ADMIN)),
 ):
-
+    """Save product images to disk and return their paths."""
 
     if not files:
         raise HTTPException(400, "No files supplied")

@@ -16,7 +16,7 @@ _ADMIN_ONLY = [Depends(require_role(Role.SYSTEM_ADMIN))]
 
 @router.get("/", response_model=List[UserResponse], dependencies=[Depends(require_role(Role.SYSTEM_ADMIN))])
 async def list_users():
-
+    """List all users."""
     db = get_database()
     users: List[UserResponse] = []
     async for u in db["users"].find().limit(100):
@@ -28,7 +28,7 @@ async def list_users():
 @router.post("/", response_model=UserResponse, status_code=status.HTTP_201_CREATED,
              dependencies=_ADMIN_ONLY)
 async def create_user(payload: UserCreateByAdmin):
-
+    """Create a new user with an explicit role."""
     valid_roles = {r.value for r in Role}
     if payload.role not in valid_roles:
         raise HTTPException(
@@ -67,7 +67,7 @@ async def update_user_role(
     payload: UserUpdateRole,
     actor: dict = Depends(get_current_user),
 ):
-
+    """Change another user's role."""
 
     valid_roles = {r.value for r in Role}
     if payload.role not in valid_roles:

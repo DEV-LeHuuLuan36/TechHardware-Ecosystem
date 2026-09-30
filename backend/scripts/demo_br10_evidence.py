@@ -1,9 +1,9 @@
-"""T4.1 BR-10 evidence collector.
+"""Run the BR-10 policy-versioning scenario end-to-end against the FastAPI app."""
 
-Runs the BR-10 scenario end-to-end through the FastAPI ASGI app and
-prints the HTTP response bodies required by the acceptance check.
-Does NOT call the LLM.
-"""
+
+
+
+
 from __future__ import annotations
 
 import asyncio

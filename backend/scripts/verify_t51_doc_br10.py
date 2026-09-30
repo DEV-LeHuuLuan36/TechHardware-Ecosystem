@@ -1,15 +1,15 @@
-"""T5.1 Ô 3 ca TÀI LIỆU — verify BR-10 cho documents.
+"""T5.1 evidence: verify BR-10 for documents via HTTP calls against the live app."""
 
-Test không gọi LLM. Chạy trên tech_hardware_test.
 
-Kịch bản:
-  1. Tạo document_versions row D v3 (Approved) với _id=ObjectId
-  2. Tạo knowledge_snapshot chứa D v3 trong included_doc_versions
-  3. Tạo context_build + message với snapshot v3
-  4. Tạo document_versions row D v4 (Approved) → v3 phải thành Superseded
-  5. GET /messages/{id}/trace → included_doc_versions trả D v3
-  6. GET /messages/{id}/citations → citation D phải có version_no=3 + excerpt v3
-"""
+
+
+
+
+
+
+
+
+
 from __future__ import annotations
 
 import asyncio
