@@ -1,9 +1,13 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   BadgePercent, Plus, Send, X, AlertCircle,
-  Loader2,
+  Loader2, FileUp, FileDown,
 } from 'lucide-react';
-import { policiesAPI, DiscountPolicy, PriceList, DiscountTier, getErrorMessage } from '../../services/api';
+import {
+  policiesAPI, DiscountPolicy, PriceList, DiscountTier,
+  policyImportAPI, PolicyPreviewResponse, PolicyImportRow,
+  getErrorMessage,
+} from '../../services/api';
 import { useAuth } from '../../context/AuthContext';
 import { useTranslation } from '../../context/I18nContext';
 
@@ -205,6 +209,9 @@ export const PolicyManager: React.FC = () => {
     await load();
   };
 
+  // ---- Bulk import (P) ----
+  const [showImport, setShowImport] = useState<null | 'pl' | 'dp'>(null);
+
   return (
     <div className="space-y-6">
       {/* Header */}
@@ -246,7 +253,14 @@ export const PolicyManager: React.FC = () => {
       {/* === Price Lists tab === */}
       {tab === 'pl' && (
         <div className="space-y-4">
-          <div className="flex justify-end">
+          <div className="flex justify-end gap-2">
+            <button
+              onClick={() => setShowImport('pl')}
+              className="flex items-center gap-2 px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold rounded-xl border border-slate-700"
+            >
+              <FileUp className="w-4 h-4" />
+              {t('policyManager.importFromFile')}
+            </button>
             <button onClick={openPL} className="flex items-center gap-2 px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold rounded-xl">
               <Plus className="w-4 h-4" /> {t('policyManager.createPriceList')}
             </button>
@@ -285,7 +299,14 @@ export const PolicyManager: React.FC = () => {
       {/* === Discount Policies tab === */}
       {tab === 'dp' && (
         <div className="space-y-4">
-          <div className="flex justify-end">
+          <div className="flex justify-end gap-2">
+            <button
+              onClick={() => setShowImport('dp')}
+              className="flex items-center gap-2 px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold rounded-xl border border-slate-700"
+            >
+              <FileUp className="w-4 h-4" />
+              {t('policyManager.importFromFile')}
+            </button>
             <button onClick={openDP} className="flex items-center gap-2 px-4 py-2 bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold rounded-xl">
               <Plus className="w-4 h-4" /> {t('policyManager.createPolicy')}
             </button>
@@ -501,6 +522,14 @@ export const PolicyManager: React.FC = () => {
           </div>
         </Modal>
       )}
+
+      {showImport && (
+        <ImportPolicyModal
+          kind={showImport === 'pl' ? 'price_list' : 'discount_policy'}
+          onClose={() => setShowImport(null)}
+          onImported={async () => { setShowImport(null); await load(); }}
+        />
+      )}
     </div>
   );
 };
@@ -553,6 +582,199 @@ function Table({
         </table>
       </div>
     </div>
+  );
+}
+
+function ImportPolicyModal({
+  kind, onClose, onImported,
+}: {
+  kind: 'price_list' | 'discount_policy';
+  onClose: () => void;
+  onImported: () => void | Promise<void>;
+}) {
+  const { t } = useTranslation();
+  const fileInput = useRef<HTMLInputElement>(null);
+  const [filename, setFilename] = useState<string | null>(null);
+  const [preview, setPreview] = useState<PolicyPreviewResponse | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [done, setDone] = useState<{ created: number; detail: Array<{ row_title?: string; ok: boolean; reason?: string; id?: string }> } | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+
+  const onPick = async (file: File) => {
+    setFilename(file.name);
+    setPreview(null);
+    setErr(null);
+    setDone(null);
+    setBusy(true);
+    try {
+      const res = await policyImportAPI.preview(kind, file);
+      setPreview(res.data);
+    } catch (e: any) {
+      setErr(getErrorMessage(e, t('policyManager.importPreviewError')));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onCommit = async () => {
+    if (!preview) return;
+    setBusy(true);
+    setErr(null);
+    try {
+      const rows: PolicyImportRow[] = preview.preview_rows
+        .filter((r) => r.title && r.effective_from)
+        .map((r) => ({
+          title: r.title!,
+          product_id: r.product_id ?? null,
+          product_ids: r.product_ids ?? null,
+          category_ids: r.category_ids ?? null,
+          list_price: r.list_price ?? null,
+          effective_from: r.effective_from!,
+          effective_to: r.effective_to ?? null,
+          tiers: r.tiers ?? null,
+          notes: r.notes ?? null,
+        }));
+      const res = await policyImportAPI.commit(kind, rows);
+      setDone(res.data);
+      await onImported();
+    } catch (e: any) {
+      setErr(getErrorMessage(e, t('policyManager.importCommitError')));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onDownloadSample = () => {
+    const blob = policyImportAPI.sampleExcel(kind);
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = kind === 'price_list' ? 'sample_price_list.csv' : 'sample_discount_policy.csv';
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const previewRows = preview?.preview_rows ?? [];
+  const rowErrors = preview?.row_errors ?? [];
+  const hasErrors = rowErrors.length > 0;
+
+  return (
+    <Modal
+      title={kind === 'price_list' ? t('policyManager.importPriceListTitle') : t('policyManager.importDiscountTitle')}
+      onClose={onClose}
+    >
+      <div className="space-y-4">
+        <div className="flex flex-wrap items-center gap-2">
+          <input
+            ref={fileInput}
+            type="file"
+            accept=".xlsx,.xls,.csv,.docx,.pdf"
+            className="hidden"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (f) onPick(f);
+            }}
+          />
+          <button
+            type="button"
+            onClick={() => fileInput.current?.click()}
+            disabled={busy}
+            className="flex items-center gap-2 px-3 py-2 bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-xs font-bold rounded-lg"
+          >
+            <FileUp className="w-4 h-4" /> {t('policyManager.chooseFile')}
+          </button>
+          <button
+            type="button"
+            onClick={onDownloadSample}
+            className="flex items-center gap-2 px-3 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold rounded-lg border border-slate-700"
+          >
+            <FileDown className="w-4 h-4" /> {t('policyManager.downloadSample')}
+          </button>
+          {filename && <span className="text-xs text-slate-400">{filename}</span>}
+        </div>
+
+        {err && (
+          <div className="p-3 bg-rose-500/10 border border-rose-500/30 rounded-lg text-xs text-rose-300 flex items-center gap-2">
+            <AlertCircle className="w-4 h-4" />
+            <span>{err}</span>
+          </div>
+        )}
+
+        {busy && !preview && (
+          <div className="text-xs text-slate-400 flex items-center gap-2">
+            <Loader2 className="w-4 h-4 animate-spin" /> {t('policyManager.previewing')}
+          </div>
+        )}
+
+        {preview && (
+          <>
+            <div className="text-[11px] text-slate-400">
+              {t('policyManager.previewSummary', {
+                n: String(preview.row_count),
+                cols: preview.detected_columns.join(', '),
+              })}
+            </div>
+            {hasErrors && (
+              <div className="p-3 bg-rose-500/10 border border-rose-500/30 rounded-lg text-xs text-rose-300 space-y-1 max-h-32 overflow-auto">
+                {rowErrors.slice(0, 10).map((e, i) => (
+                  <div key={i}>
+                    {t('policyManager.rowError', { row: e.row, column: e.column, message: e.message })}
+                  </div>
+                ))}
+                {rowErrors.length > 10 && (
+                  <div className="italic">… {t('policyManager.moreErrors', { n: String(rowErrors.length - 10) })}</div>
+                )}
+              </div>
+            )}
+            <div className="overflow-x-auto max-h-64 overflow-y-auto border border-slate-800 rounded-lg">
+              <table className="w-full text-left text-[11px]">
+                <thead className="bg-slate-950 text-slate-400 sticky top-0">
+                  <tr>
+                    {(preview.detected_columns.length ? preview.detected_columns : ['title', 'product_id', 'list_price', 'effective_from', 'effective_to']).map((c) => (
+                      <th key={c} className="px-2 py-1.5">{c}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800 text-slate-300">
+                  {previewRows.slice(0, 20).map((r, i) => (
+                    <tr key={i}>
+                      {preview.detected_columns.map((c) => (
+                        <td key={c} className="px-2 py-1.5">{String((r as any)[c] ?? '')}</td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            {done && (
+              <div className="p-3 bg-emerald-500/10 border border-emerald-500/30 rounded-lg text-xs text-emerald-300 space-y-1">
+                <div>{t('policyManager.importedCount', { n: String(done.created) })}</div>
+                {done.detail.filter((d) => !d.ok).map((d, i) => (
+                  <div key={i}>• {d.row_title}: {d.reason}</div>
+                ))}
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                onClick={onClose}
+                className="px-4 py-2 bg-slate-800 text-slate-300 text-xs font-bold rounded-lg hover:bg-slate-700"
+              >
+                {t('common.close')}
+              </button>
+              <button
+                onClick={onCommit}
+                disabled={busy || hasErrors || previewRows.length === 0 || done !== null}
+                className="px-4 py-2 bg-blue-600 hover:bg-blue-500 disabled:bg-slate-800 disabled:text-slate-500 text-white text-xs font-bold rounded-lg"
+              >
+                {busy ? t('policyManager.importing') : t('policyManager.importN', { n: String(previewRows.length) })}
+              </button>
+            </div>
+          </>
+        )}
+      </div>
+    </Modal>
   );
 }
 

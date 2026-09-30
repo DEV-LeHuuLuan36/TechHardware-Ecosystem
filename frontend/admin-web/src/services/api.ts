@@ -334,6 +334,76 @@ export const policiesAPI = {
   listPending: () => api.get<DiscountPolicy[]>('/policies/pending'),
 };
 
+export interface PolicyImportRow {
+  title: string;
+  product_id?: string | null;
+  product_ids?: string[] | null;
+  category_ids?: string[] | null;
+  list_price?: number | null;
+  effective_from: string;
+  effective_to?: string | null;
+  tiers?: Array<{ min_qty: number; max_qty?: number | null; percent: number }> | null;
+  notes?: string | null;
+}
+
+export interface PolicyPreviewRow {
+  title?: string;
+  product_id?: string;
+  category_id?: string;
+  list_price?: number;
+  effective_from?: string;
+  effective_to?: string;
+  tiers?: Array<{ min_qty: number; max_qty?: number | null; percent: number }>;
+  notes?: string;
+  product_ids?: string[];
+  category_ids?: string[];
+}
+
+export interface PolicyPreviewResponse {
+  kind: 'price_list' | 'discount_policy';
+  filename: string;
+  file_size_bytes: number;
+  sha256: string;
+  row_count: number;
+  preview_rows: PolicyPreviewRow[];
+  row_errors: Array<{ row: string; column: string; message: string }>;
+  detected_columns: string[];
+  file_path?: string | null;
+}
+
+export interface PolicyImportResponse {
+  created: number;
+  ids: string[];
+  detail: Array<{ row_title?: string; ok: boolean; reason?: string; id?: string }>;
+}
+
+export const policyImportAPI = {
+  preview: (kind: 'price_list' | 'discount_policy', file: File) => {
+    const form = new FormData();
+    form.append('kind', kind);
+    form.append('file', file);
+    return api.post<PolicyPreviewResponse>('/ingestion/policy/preview', form, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    });
+  },
+  commit: (kind: 'price_list' | 'discount_policy', rows: PolicyImportRow[]) =>
+    api.post<PolicyImportResponse>('/ingestion/policy/commit', { kind, rows }),
+  sampleExcel: (kind: 'price_list' | 'discount_policy') => {
+    // Tiny client-side sample generator — small enough to embed here so
+    // we don't add an extra dependency.
+    const headers = kind === 'price_list'
+      ? ['title', 'product_id', 'list_price', 'effective_from', 'effective_to', 'notes']
+      : ['title', 'product_id', 'category_id', 'tiers', 'effective_from', 'effective_to'];
+    const lines: string[] = [headers.join(',')];
+    if (kind === 'price_list') {
+      lines.push('Demo Price List,APPLE-IP18P,30000000,2026-01-01,,Sample note');
+    } else {
+      lines.push('Demo Discount Policy,,,1-9:0;10-19:5;20-49:9;50-:13,2026-01-01,');
+    }
+    return new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8' });
+  },
+};
+
 export const ordersAPI = {
   list: () => api.get('/orders/'),
   updateStatus: (id: string, status: string) => api.put(`/orders/${id}/status?new_status=${status}`),

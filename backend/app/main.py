@@ -26,6 +26,7 @@ from api.v1.health import router as health_router
 from api.v1.audit_logs import router as audit_logs_router
 from api.v1.policies import router as policies_router
 from api.v1.ingestion import router as ingestion_router
+from api.v1.ingestion_policy import router as ingestion_policy_router
 from api.v1.context import router as context_router
 from api.v1.assistant import router as assistant_router
 from api.v1.content import router as content_router
@@ -263,6 +264,7 @@ app.include_router(ai_router, prefix=api_v1_prefix)
 app.include_router(audit_logs_router, prefix=api_v1_prefix)
 app.include_router(policies_router, prefix=api_v1_prefix)
 app.include_router(ingestion_router, prefix=api_v1_prefix)
+app.include_router(ingestion_policy_router, prefix=api_v1_prefix)
 app.include_router(context_router, prefix=api_v1_prefix)
 app.include_router(assistant_router, prefix=api_v1_prefix)
 app.include_router(content_router, prefix=api_v1_prefix)
