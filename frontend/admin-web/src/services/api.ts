@@ -1,16 +1,10 @@
 import axios, { AxiosError } from 'axios';
+import { ROLES, Role } from '../roles';
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000';
 
-// RBAC roles matching backend ``core/rbac.py::Role``.
-export const ROLES = {
-  SALES: 'SALES',
-  PRODUCT_ADMIN: 'PRODUCT_ADMIN',
-  SALES_MANAGER: 'SALES_MANAGER',
-  SYSTEM_ADMIN: 'SYSTEM_ADMIN',
-} as const;
-
-export type Role = typeof ROLES[keyof typeof ROLES];
+export { ROLES };
+export type { Role };
 
 export const TOKEN_KEY = 'th_admin_token';
 export const USER_KEY = 'th_admin_user';
@@ -154,6 +148,63 @@ export function getErrorDetail<T = unknown>(err: unknown): T | null {
   const ax = err as AxiosError<{ error?: ApiErrorEnvelope }>;
   const d = ax.response?.data?.error?.detail;
   return (d ?? null) as T | null;
+}
+
+/**
+ * Categorize a thrown API error for UI rendering.
+ * Returns one of:
+ *   'auth'      — 401 (no/invalid session)
+ *   'forbidden' — 403 (role / permission)
+ *   'network'   — no response (server unreachable, CORS, offline)
+ *   'server'    — 5xx (backend error)
+ *   'client'    — 4xx other (validation, not found, conflict)
+ *   'unknown'   — anything else
+ */
+export type ApiErrorCategory =
+  | 'auth'
+  | 'forbidden'
+  | 'network'
+  | 'server'
+  | 'client'
+  | 'unknown';
+
+export function getErrorCategory(err: unknown): ApiErrorCategory {
+  if (!err || typeof err !== 'object') return 'unknown';
+  const ax = err as AxiosError<{ error?: ApiErrorEnvelope }>;
+  if (!ax.response) {
+    // No response means the request never reached the server.
+    return 'network';
+  }
+  const status = ax.response.status;
+  if (status === 401) return 'auth';
+  if (status === 403) return 'forbidden';
+  if (status >= 500 && status < 600) return 'server';
+  if (status >= 400 && status < 500) return 'client';
+  return 'unknown';
+}
+
+/**
+ * Localized short label for an error category. Use this to render a
+ * top-of-card banner title for error states (network, server, etc.).
+ */
+export function getErrorCategoryLabel(
+  category: ApiErrorCategory,
+  t: (key: string, fallback?: string) => string,
+): string {
+  switch (category) {
+    case 'auth':
+      return t('errors.forbiddenTitle', '403 - Không có quyền truy cập');
+    case 'forbidden':
+      return t('errors.forbiddenTitle', '403 - Không có quyền truy cập');
+    case 'network':
+      return t('errors.networkErrorTitle', 'Không kết nối được máy chủ');
+    case 'server':
+      return t('errors.serverErrorTitle', 'Máy chủ gặp lỗi');
+    case 'client':
+      return t('errors.serverErrorTitle', 'Máy chủ gặp lỗi');
+    default:
+      return t('errors.serverErrorTitle', 'Máy chủ gặp lỗi');
+  }
 }
 
 export const authAPI = {

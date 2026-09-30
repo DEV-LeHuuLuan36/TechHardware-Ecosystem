@@ -342,6 +342,7 @@
     "errorAssistantFallback": "⚠️ Có lỗi xảy ra trong quá trình xử lý tri thức. Vui lòng kiểm tra dịch vụ backend hoặc mô hình Ollama.",
     "quickPromptsTitle": "Gợi ý tác vụ nhanh ({label}):",
     "modeSwitchNotice": "🔄 **Đã chuyển sang chế độ: {label}**\n\n{welcome}",
+    "qaWelcome": "Xin chào! Tôi là trợ lý tư vấn thiết bị công nghệ nguyên bộ.\n\nTôi có thể tra cứu sản phẩm (iPhone, Galaxy, MacBook, Xiaomi, OPPO...), kiểm tra tương thích phụ kiện (ốp, dây đồng hồ, củ sạc, cáp), báo giá sỉ theo bậc và tư vấn bảo hành chính hãng / nhập khẩu.\n\nBạn cần hỗ trợ gì?",
     "qa": {
       "label": "Tư vấn Sản phẩm & Phụ kiện",
       "description": "Tra cứu thiết bị công nghệ nguyên bộ, phụ kiện tương thích, giá sỉ và bảo hành",

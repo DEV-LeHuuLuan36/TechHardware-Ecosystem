@@ -38,7 +38,8 @@ function lookup(obj: Record<string, unknown>, key: string): unknown {
 export interface I18nContextValue {
   locale: Locale;
   setLocale: (l: Locale) => void;
-  t: (key: string, fallback?: string) => string;
+  toggleLocale: () => void;
+  t: (key: string, paramsOrFallback?: string | Record<string, string | number>) => string;
 }
 
 const I18nContext = createContext<I18nContextValue | null>(null);
@@ -66,23 +67,40 @@ export const I18nProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     setLocaleState(l);
   }, []);
 
+  const toggleLocale = useCallback(() => {
+    setLocaleState((prev) => (prev === 'vi' ? 'en' : 'vi'));
+  }, []);
+
   const t = useCallback(
-    (key: string, fallback?: string): string => {
+    (key: string, fallbackOrParams?: string | Record<string, string | number>): string => {
+      const params =
+        typeof fallbackOrParams === 'object' && fallbackOrParams !== null
+          ? fallbackOrParams
+          : undefined;
+      const fallback = typeof fallbackOrParams === 'string' ? fallbackOrParams : undefined;
       const dict = dictionaries[locale] ?? dictionaries[DEFAULT_LOCALE];
-      const val = lookup(dict, key);
-      if (typeof val === 'string') return val;
-      // Fallback to the other locale, then to the supplied fallback,
-      // then to the key itself so missing translations are visible.
-      const alt = lookup(dictionaries[DEFAULT_LOCALE] as Record<string, unknown>, key);
-      if (typeof alt === 'string') return alt;
-      return fallback ?? key;
+      let val = lookup(dict, key);
+      if (typeof val !== 'string') {
+        val = lookup(dictionaries[DEFAULT_LOCALE] as Record<string, unknown>, key);
+      }
+      if (typeof val !== 'string') {
+        if (import.meta.env.DEV) {
+          // eslint-disable-next-line no-console
+          console.warn(`[i18n] missing key: ${key}`);
+        }
+        return fallback ?? key;
+      }
+      if (!params) return val;
+      return val.replace(/\{(\w+)\}/g, (_: string, name: string) =>
+        Object.prototype.hasOwnProperty.call(params, name) ? String(params[name]) : '{' + name + '}'
+      );
     },
     [locale]
   );
 
   const value = useMemo<I18nContextValue>(
-    () => ({ locale, setLocale, t }),
-    [locale, setLocale, t]
+    () => ({ locale, setLocale, toggleLocale, t }),
+    [locale, setLocale, toggleLocale, t]
   );
 
   return <I18nContext.Provider value={value}>{children}</I18nContext.Provider>;
@@ -101,7 +119,7 @@ export function useTranslation(): I18nContextValue {
  * for components that only need to toggle, e.g. the nav bar `VI | EN`
  * button.
  */
-export function useLocaleSwitch(): Pick<I18nContextValue, 'locale' | 'setLocale'> {
-  const { locale, setLocale } = useTranslation();
-  return { locale, setLocale };
+export function useLocaleSwitch(): Pick<I18nContextValue, 'locale' | 'setLocale' | 'toggleLocale'> {
+  const { locale, setLocale, toggleLocale } = useTranslation();
+  return { locale, setLocale, toggleLocale };
 }

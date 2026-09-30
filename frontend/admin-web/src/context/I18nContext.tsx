@@ -80,7 +80,13 @@ export const I18nProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       if (typeof val !== 'string') {
         val = lookup(dictionaries[DEFAULT_LOCALE] as Record<string, unknown>, key);
       }
-      if (typeof val !== 'string') return fallback ?? key;
+      if (typeof val !== 'string') {
+        if (import.meta.env.DEV) {
+          // eslint-disable-next-line no-console
+          console.warn(`[i18n] missing key: ${key}`);
+        }
+        return fallback ?? key;
+      }
       if (!params) return val;
       return val.replace(/\\{(\\w+)\\}/g, (_: string, name: string) =>
         Object.prototype.hasOwnProperty.call(params, name) ? String(params[name]) : '{' + name + '}'

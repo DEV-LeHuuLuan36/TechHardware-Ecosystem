@@ -181,15 +181,22 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({ children }) => {
             </div>
 
             <div className="flex items-center gap-1">
-              {                                                                                                                                                                                                                                                                                                                  }
               <button
                 onClick={toggleLocale}
                 type="button"
-                aria-label={t('common.languageSwitchAria')}
-                title={t('common.languageSwitchAria')}
-                className="px-2 py-1 rounded text-slate-300 hover:text-cyan-400 hover:bg-slate-800 transition-colors text-[10px] font-bold tracking-wider uppercase focus:outline-none focus:ring-1 focus:ring-cyan-500"
+                aria-label={
+                  locale === 'en'
+                    ? t('common.languageSwitchAriaToVi')
+                    : t('common.languageSwitchAriaToEn')
+                }
+                title={
+                  locale === 'en'
+                    ? t('common.languageSwitchAriaToVi')
+                    : t('common.languageSwitchAriaToEn')
+                }
+                className="p-1.5 rounded text-slate-400 hover:text-cyan-400 hover:bg-slate-800 transition-colors text-[11px] font-bold tracking-wider focus:outline-none focus:ring-1 focus:ring-cyan-500"
               >
-                {locale === 'en' ? t('common.english') : t('common.vietnamese')}
+                {locale === 'en' ? 'EN' : 'VI'}
               </button>
               <button
                 onClick={() => navigate('/change-password')}

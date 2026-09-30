@@ -65,6 +65,14 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       try {
         const res = await authAPI.login({ username, password });
         const { access_token, user: u } = res.data;
+        const role = (u as AdminUser | undefined)?.role;
+        if (role === 'SALES') {
+          // Don't persist the session — Sales users must use the Sales Portal.
+          // Throw a typed error so the login page can render the notice.
+          const err: any = new Error('USE_SALES_PORTAL');
+          err.code = 'USE_SALES_PORTAL';
+          throw err;
+        }
         persist(u as AdminUser, access_token);
       } finally {
         setLoading(false);

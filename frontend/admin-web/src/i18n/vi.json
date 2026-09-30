@@ -20,7 +20,12 @@
     "all": "Tất cả",
     "none": "Không",
     "optional": "tuỳ chọn",
-    "required": "bắt buộc"
+    "required": "bắt buộc",
+    "english": "EN",
+    "vietnamese": "VI",
+    "languageSwitchAria": "Đổi ngôn ngữ",
+    "languageSwitchAriaToEn": "Switch to English",
+    "languageSwitchAriaToVi": "Chuyển sang tiếng Việt"
   },
   "role": {
     "SALES": "Sales",
@@ -317,7 +322,17 @@
     "forbiddenTitle": "403 - Không có quyền truy cập",
     "forbiddenBody": "Vai trò của bạn không có quyền truy cập trang này.",
     "forbiddenRoleLabel": "Vai trò hiện tại:",
-    "forbiddenBack": "Quay lại Dashboard"
+    "forbiddenBack": "Quay lại Dashboard",
+    "currentRoleLabel": "Vai trò hiện tại",
+    "backToDashboard": "Quay lại Dashboard",
+    "salesUseSalesPortalTitle": "Tài khoản này dùng Sales Portal",
+    "salesUseSalesPortalBody": "Admin Portal chỉ dành cho vai trò Product Admin, Sales Manager và System Admin. Vui lòng dùng Sales Portal để tiếp tục.",
+    "openSalesPortal": "Mở Sales Portal",
+    "useSalesPortalCode": "USE_SALES_PORTAL",
+    "networkErrorTitle": "Không kết nối được máy chủ",
+    "networkErrorBody": "Kiểm tra kết nối và thử lại.",
+    "serverErrorTitle": "Máy chủ gặp lỗi",
+    "serverErrorBody": "Máy chủ trả về lỗi. Vui lòng thử lại sau."
   },
   "quality": {
     "title": "Dashboard Chất Lượng Trợ Lý",

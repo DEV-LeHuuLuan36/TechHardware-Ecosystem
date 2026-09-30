@@ -340,3 +340,37 @@ async def test_expired_jwt_returns_401_on_every_protected_route(verb, protected_
         f"Expired JWT was accepted by {verb} {protected_path} "
         f"(got {res.status_code}, body: {res.text[:200]})"
     )
+
+
+# ---------------------------------------------------------------------------
+# Admin Portal gates (R.2) - Sales role must NOT be allowed to read the
+# knowledge base / policy list endpoints reserved for non-Sales roles.
+# ---------------------------------------------------------------------------
+_ADMIN_PORTAL_GET_ROUTES = [
+    "/api/v1/knowledge/groups",
+    "/api/v1/knowledge/prompts",
+    "/api/v1/knowledge/matrix/000000000000000000000000",
+    "/api/v1/knowledge/matrix/000000000000000000000000/export/excel",
+    "/api/v1/policies/price-lists",
+    "/api/v1/policies/price-lists/000000000000000000000000",
+    "/api/v1/policies/discount-policies",
+    "/api/v1/policies/discount-policies/000000000000000000000000",
+]
+
+
+@pytest.mark.parametrize("protected_path", _ADMIN_PORTAL_GET_ROUTES)
+@pytest.mark.asyncio
+async def test_sales_role_returns_403_on_admin_portal_routes(protected_path):
+    """Sales users must be blocked from the Admin Portal read surface."""
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        body = await _login(client, "sales", "Sales@2026")
+        token = body["access_token"]
+        res = await client.get(
+            protected_path,
+            headers=await _auth_headers(token),
+        )
+    assert res.status_code == 403, (
+        f"Sales role was accepted by {protected_path} "
+        f"(got {res.status_code}, body: {res.text[:200]})"
+    )

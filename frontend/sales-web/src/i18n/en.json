@@ -342,6 +342,7 @@
     "errorAssistantFallback": "⚠️ Error during knowledge processing. Please check the backend service or the Ollama model.",
     "quickPromptsTitle": "Quick-task suggestions ({label}):",
     "modeSwitchNotice": "🔄 **Switched to mode: {label}**\n\n{welcome}",
+    "qaWelcome": "Hi! I'm your full-stack consumer-electronics advisor.\n\nI can look up products (iPhone, Galaxy, MacBook, Xiaomi, OPPO...), verify accessory compatibility (cases, watch bands, chargers, cables), quote wholesale by tier, and advise on genuine / imported warranty.\n\nHow can I help?",
     "qa": {
       "label": "Product & accessory advisor",
       "description": "Look up full-stack consumer electronics, compatible accessories, wholesale prices and warranty",

@@ -9,9 +9,12 @@ import {
   Heart,
 } from 'lucide-react';
 import { useTranslation } from '../context/I18nContext';
+import { useAuth } from '../context/AuthContext';
 
 export const Footer: React.FC = () => {
   const { t } = useTranslation();
+  const { user } = useAuth();
+  const showAdminLink = user !== null && user.role !== 'SALES';
   return (
     <footer className="bg-slate-950 text-slate-400 border-t border-slate-800 text-sm">
       <div className="border-b border-slate-900 bg-slate-900/50 py-8 px-4 sm:px-6 lg:px-8">
@@ -93,20 +96,22 @@ export const Footer: React.FC = () => {
           </ul>
         </div>
 
-        <div>
-          <h5 className="font-semibold text-slate-200 mb-3 text-xs uppercase tracking-wider">{t('footer.adminHeading')}</h5>
-          <p className="text-xs text-slate-400 mb-3">
-            {t('footer.adminDesc')}
-          </p>
-          <a
-            href="http://127.0.0.1:5174"
-            target="_blank"
-            rel="noreferrer"
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-medium transition-colors"
-          >
-            {t('footer.openAdminCta')}
-          </a>
-        </div>
+        {showAdminLink && (
+          <div>
+            <h5 className="font-semibold text-slate-200 mb-3 text-xs uppercase tracking-wider">{t('footer.adminHeading')}</h5>
+            <p className="text-xs text-slate-400 mb-3">
+              {t('footer.adminDesc')}
+            </p>
+            <a
+              href="http://127.0.0.1:5174"
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-medium transition-colors"
+            >
+              {t('footer.openAdminCta')}
+            </a>
+          </div>
+        )}
       </div>
 
       <div className="border-t border-slate-900 py-6 px-4 text-center text-xs text-slate-500">

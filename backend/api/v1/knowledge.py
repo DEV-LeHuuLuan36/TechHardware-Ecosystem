@@ -19,7 +19,7 @@ router = APIRouter(prefix="/knowledge", tags=["knowledge"])
 
 @router.get("/groups", response_model=List[KnowledgeGroupResponse])
 async def list_groups(
-    _user: dict = Depends(get_current_user),
+    _user: dict = Depends(require_role(Role.PRODUCT_ADMIN, Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
 ):
     groups = await group_repo.get_all(limit=100)
     res = []
@@ -39,7 +39,7 @@ async def create_group(group_in: KnowledgeGroupCreate, user: dict = Depends(requ
 
 @router.get("/prompts", response_model=List[KnowledgePromptResponse])
 async def list_prompts(
-    _user: dict = Depends(get_current_user),
+    _user: dict = Depends(require_role(Role.PRODUCT_ADMIN, Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
 ):
     prompts = await prompt_repo.get_all(limit=100)
     return [KnowledgePromptResponse(**p) for p in prompts]
@@ -54,14 +54,14 @@ async def create_prompt(prompt_in: KnowledgePromptCreate, user: dict = Depends(r
 @router.get("/matrix/{group_id}", response_model=KnowledgeMatrixResponse)
 async def get_matrix(
     group_id: str,
-    _user: dict = Depends(get_current_user),
+    _user: dict = Depends(require_role(Role.PRODUCT_ADMIN, Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
 ):
     return await knowledge_service.generate_matrix(group_id)
 
 @router.get("/matrix/{group_id}/export/excel")
 async def export_matrix_excel(
     group_id: str,
-    _user: dict = Depends(get_current_user),
+    _user: dict = Depends(require_role(Role.PRODUCT_ADMIN, Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
 ):
     file_path = await knowledge_service.export_matrix_excel(group_id)
     return FileResponse(

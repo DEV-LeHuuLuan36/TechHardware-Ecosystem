@@ -48,13 +48,18 @@ def _parse_dt(value: Optional[str]) -> Optional[datetime]:
 # =====================================================================
 
 @router.get("/price-lists", response_model=List[PriceListResponse])
-async def list_price_lists(actor: dict = Depends(get_current_user)):
+async def list_price_lists(
+    actor: dict = Depends(require_role(Role.PRODUCT_ADMIN, Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
+):
     rows = await policy_service.list_price_lists()
     return [PriceListResponse(**r) for r in rows]
 
 
 @router.get("/price-lists/{policy_id}", response_model=PriceListResponse)
-async def get_price_list(policy_id: str, actor: dict = Depends(get_current_user)):
+async def get_price_list(
+    policy_id: str,
+    actor: dict = Depends(require_role(Role.PRODUCT_ADMIN, Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
+):
     row = await policy_service.get_price_list(policy_id)
     if not row:
         raise HTTPException(404, "PriceList not found")
@@ -182,7 +187,9 @@ async def delete_price_list(
 # =====================================================================
 
 @router.get("/discount-policies", response_model=List[DiscountPolicyResponse])
-async def list_discount_policies(actor: dict = Depends(get_current_user)):
+async def list_discount_policies(
+    actor: dict = Depends(require_role(Role.PRODUCT_ADMIN, Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
+):
     rows = await policy_service.list_discount_policies()
     return [DiscountPolicyResponse(**r) for r in rows]
 
@@ -192,7 +199,8 @@ async def list_discount_policies(actor: dict = Depends(get_current_user)):
     response_model=DiscountPolicyResponse,
 )
 async def get_discount_policy(
-    policy_id: str, actor: dict = Depends(get_current_user)
+    policy_id: str,
+    actor: dict = Depends(require_role(Role.PRODUCT_ADMIN, Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
 ):
     row = await policy_service.get_discount_policy(policy_id)
     if not row:

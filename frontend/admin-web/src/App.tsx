@@ -1,7 +1,8 @@
 import React from 'react';
 import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
 import { AdminLayout } from './components/AdminLayout';
-import { ProtectedRoute, ROLES, Role } from './components/ProtectedRoute';
+import { ProtectedRoute } from './components/ProtectedRoute';
+import { ADMIN_PORTAL_ROLES, ROLES, Role } from './roles';
 
 // Pages
 import { Login } from './pages/Login';
@@ -26,12 +27,6 @@ import { ChangePassword } from './pages/ChangePassword';
 // authenticated user. Mutation routes are restricted.
 const ADMIN_ONLY: Role[] = [ROLES.SYSTEM_ADMIN];
 const ADMIN_OR_PRODUCT_ADMIN: Role[] = [ROLES.SYSTEM_ADMIN, ROLES.PRODUCT_ADMIN];
-const SALES_OR_HIGHER: Role[] = [
-  ROLES.SALES,
-  ROLES.PRODUCT_ADMIN,
-  ROLES.SALES_MANAGER,
-  ROLES.SYSTEM_ADMIN,
-];
 const SM_OR_ADMIN: Role[] = [ROLES.SALES_MANAGER, ROLES.SYSTEM_ADMIN];
 
 export const App: React.FC = () => {
@@ -54,7 +49,7 @@ export const App: React.FC = () => {
         <Route
           path="/knowledge"
           element={
-            <ProtectedRoute allowedRoles={SALES_OR_HIGHER}>
+            <ProtectedRoute allowedRoles={ADMIN_PORTAL_ROLES}>
               <AdminLayout>
                 <Knowledge />
               </AdminLayout>
@@ -64,7 +59,7 @@ export const App: React.FC = () => {
         <Route
           path="/orders"
           element={
-            <ProtectedRoute allowedRoles={SALES_OR_HIGHER}>
+            <ProtectedRoute allowedRoles={ADMIN_PORTAL_ROLES}>
               <AdminLayout>
                 <Orders />
               </AdminLayout>
@@ -76,7 +71,7 @@ export const App: React.FC = () => {
         <Route
           path="/products"
           element={
-            <ProtectedRoute allowedRoles={SALES_OR_HIGHER}>
+            <ProtectedRoute allowedRoles={ADMIN_PORTAL_ROLES}>
               <AdminLayout>
                 <Products />
               </AdminLayout>
@@ -86,7 +81,7 @@ export const App: React.FC = () => {
         <Route
           path="/categories"
           element={
-            <ProtectedRoute allowedRoles={SALES_OR_HIGHER}>
+            <ProtectedRoute allowedRoles={ADMIN_PORTAL_ROLES}>
               <AdminLayout>
                 <Categories />
               </AdminLayout>

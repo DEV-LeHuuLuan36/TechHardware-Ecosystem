@@ -20,7 +20,12 @@
     "all": "All",
     "none": "None",
     "optional": "optional",
-    "required": "required"
+    "required": "required",
+    "english": "EN",
+    "vietnamese": "VI",
+    "languageSwitchAria": "Switch language",
+    "languageSwitchAriaToEn": "Switch to English",
+    "languageSwitchAriaToVi": "Chuyển sang tiếng Việt"
   },
   "role": {
     "SALES": "Sales",
@@ -317,7 +322,17 @@
     "forbiddenTitle": "403 - Access denied",
     "forbiddenBody": "Your role cannot access this page.",
     "forbiddenRoleLabel": "Current role:",
-    "forbiddenBack": "Back to Dashboard"
+    "forbiddenBack": "Back to Dashboard",
+    "currentRoleLabel": "Current role",
+    "backToDashboard": "Back to Dashboard",
+    "salesUseSalesPortalTitle": "This account uses the Sales Portal",
+    "salesUseSalesPortalBody": "The Admin Portal is reserved for Product Admin, Sales Manager and System Admin roles. Please use the Sales Portal to continue.",
+    "openSalesPortal": "Open Sales Portal",
+    "useSalesPortalCode": "USE_SALES_PORTAL",
+    "networkErrorTitle": "Cannot reach the server",
+    "networkErrorBody": "Check your connection and retry.",
+    "serverErrorTitle": "Server error",
+    "serverErrorBody": "The server returned an error. Please try again later."
   },
   "quality": {
     "title": "Assistant Quality Dashboard",

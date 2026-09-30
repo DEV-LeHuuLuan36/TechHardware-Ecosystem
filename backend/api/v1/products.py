@@ -3,7 +3,8 @@ from typing import List, Optional, Dict, Any
 from datetime import datetime
 from repositories.products import product_repo
 from schemas import ProductCreate, ProductUpdate, ProductResponse
-from core.security import get_current_user, require_admin, require_staff_or_admin
+from core.security import get_current_user, require_admin
+from core.rbac import Role, require_role
 
 router = APIRouter(prefix="/products", tags=["products"])
 
@@ -73,7 +74,7 @@ async def get_product_by_id(
 from services.ai import ai_service
 
 @router.post("/", response_model=ProductResponse, status_code=status.HTTP_201_CREATED)
-async def create_product(product_in: ProductCreate, user: dict = Depends(require_staff_or_admin)):
+async def create_product(product_in: ProductCreate, user: dict = Depends(require_role(Role.PRODUCT_ADMIN, Role.SYSTEM_ADMIN))):
     prod_dict = product_in.model_dump()
     prod_dict["created_at"] = datetime.utcnow()
     prod_dict["rating"] = 5.0
@@ -83,7 +84,7 @@ async def create_product(product_in: ProductCreate, user: dict = Depends(require
     return ProductResponse(**created)
 
 @router.put("/{product_id}", response_model=ProductResponse)
-async def update_product(product_id: str, product_in: ProductUpdate, user: dict = Depends(require_staff_or_admin)):
+async def update_product(product_id: str, product_in: ProductUpdate, user: dict = Depends(require_role(Role.PRODUCT_ADMIN, Role.SYSTEM_ADMIN))):
     update_data = {k: v for k, v in product_in.model_dump().items() if v is not None}
     updated = await product_repo.update(product_id, update_data)
     if not updated:

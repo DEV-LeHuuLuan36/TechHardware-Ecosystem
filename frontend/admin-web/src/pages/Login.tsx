@@ -6,15 +6,17 @@ import { useTranslation } from '../context/I18nContext';
 import { getErrorMessage } from '../services/api';
 
 export const Login: React.FC = () => {
-  const { login, isAuthenticated } = useAuth();
+  const { login, isAuthenticated, logout } = useAuth();
   const { t } = useTranslation();
   const location = useLocation();
   const fromPath = (location.state as any)?.from?.pathname ?? '/dashboard';
+  const noticeFlag = (location.state as any)?.notice as string | undefined;
 
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [salesNotice, setSalesNotice] = useState<boolean>(noticeFlag === 'useSalesPortal');
 
   // If already authenticated, bounce away from /login immediately.
   useEffect(() => {
@@ -28,16 +30,27 @@ export const Login: React.FC = () => {
     return <Navigate to={fromPath} replace />;
   }
 
+  const SALES_PORTAL_URL =
+    (import.meta.env.VITE_SALES_PORTAL_URL as string | undefined) || 'http://127.0.0.1:5173';
+
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoading(true);
     setError(null);
+    setSalesNotice(false);
 
     try {
       await login(username, password);
     } catch (err: any) {
       console.error('Login error:', err);
-      setError(getErrorMessage(err, t('login.fallbackError')));
+      const code = err?.code || err?.response?.data?.error?.code;
+      if (code === 'USE_SALES_PORTAL') {
+        // Clear any stale credentials so a refresh lands clean.
+        logout();
+        setSalesNotice(true);
+      } else {
+        setError(getErrorMessage(err, t('login.fallbackError')));
+      }
     } finally {
       setLoading(false);
     }
@@ -59,6 +72,24 @@ export const Login: React.FC = () => {
           <div className="p-3 bg-rose-500/10 border border-rose-500/30 rounded-xl flex items-center gap-2 text-xs text-rose-400">
             <AlertCircle className="w-4 h-4 shrink-0" />
             <span>{error}</span>
+          </div>
+        )}
+
+        {salesNotice && (
+          <div className="p-4 bg-blue-500/10 border border-blue-500/30 rounded-xl space-y-3">
+            <div className="flex items-center gap-2 text-xs text-blue-300 font-semibold">
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              <span>{t('errors.salesUseSalesPortalTitle')}</span>
+            </div>
+            <p className="text-xs text-slate-300">{t('errors.salesUseSalesPortalBody')}</p>
+            <a
+              href={SALES_PORTAL_URL}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-2 px-3 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold transition-colors"
+            >
+              {t('errors.openSalesPortal')}
+            </a>
           </div>
         )}
 
