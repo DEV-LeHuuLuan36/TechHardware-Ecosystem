@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.responses import FileResponse
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 from datetime import datetime
 from repositories.knowledge import group_repo, prompt_repo, knowledge_item_repo, document_repo
 from repositories.knowledge_snapshots import knowledge_snapshot_repo
@@ -72,19 +72,226 @@ async def export_matrix_excel(
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
     )
 
+async def _generate_one_pair(
+    *,
+    group_id: str,
+    document_id: str,
+    prompt_id: str,
+    force: bool = False,
+) -> Dict[str, Any]:
+    """Generate exactly one Draft knowledge item for one (doc, prompt) pair.
+
+    One HTTP call = one LLM call. Idempotent by default: if the pair
+    already has any knowledge_item row, return it without calling the
+    LLM. When ``force=True`` (per-row regenerate) we always call the
+    LLM and overwrite the existing Draft answer in-place so the
+    reviewer sees the latest content under the same item id.
+    """
+    doc = await document_repo.get_by_id(document_id)
+    if not doc or doc.get("group_id") != group_id:
+        return {"ok": False, "skipped": True, "reason": "document_not_in_group"}
+    prompt = await prompt_repo.get_by_id(prompt_id)
+    if not prompt:
+        return {"ok": False, "skipped": True, "reason": "prompt_not_found"}
+
+    existing = await knowledge_item_repo.get_one({
+        "group_id": group_id,
+        "document_id": document_id,
+        "prompt_id": prompt_id,
+    })
+    if existing and not force:
+        return {
+            "ok": True,
+            "skipped": True,
+            "item_id": str(existing.get("id")),
+            "status": existing.get("status"),
+        }
+
+    doc_text = (doc.get("content") or doc.get("title") or "")[:1500]
+    prompt_content = prompt.get("content") or prompt.get("name") or ""
+    user_msg = (
+        f"[TÀI LIỆU]\n{doc_text}\n\n"
+        f"[CHỦ ĐỀ PHÂN TÍCH]\n{prompt_content}\n\n"
+        "Hãy trả lời ngắn gọn bằng tiếng Việt (tối đa 6 câu). "
+        "Không bịa thông số; nếu tài liệu không đủ dữ liệu, nói rõ."
+    )
+    sys_msg = (
+        "Bạn là trợ lý SME hỗ trợ admin kho tri thức thiết bị công nghệ nguyên bộ. "
+        "Trả lời dựa trên tài liệu được cung cấp; không bịa số liệu."
+    )
+    llm_result = await llm_gateway.ask(LLMRequest(
+        messages=[
+            {"role": "system", "content": sys_msg},
+            {"role": "user", "content": user_msg},
+        ],
+        num_predict=400,
+        timeout_seconds=300,
+    ))
+    if llm_result.ok and llm_result.answer:
+        answer = llm_result.answer.strip()
+        llm_unavailable = False
+    else:
+        answer = (
+            f"[Tạm thời chưa sinh được nội dung cho '{doc.get('title')}' - "
+            f"chủ đề '{prompt.get('name')}'] (LLM: "
+            f"{llm_result.error_class or 'unavailable'})."
+        )
+        llm_unavailable = True
+
+    if existing and force:
+        await knowledge_item_repo.update(str(existing.get("id")), {
+            "answer": answer,
+            "status": "Draft",
+            "regenerated_at": datetime.utcnow(),
+        })
+        return {
+            "ok": True,
+            "skipped": False,
+            "llm_unavailable": llm_unavailable,
+            "item_id": str(existing.get("id")),
+            "status": "Draft",
+            "regenerated": True,
+        }
+
+    created = await knowledge_item_repo.create({
+        "group_id": group_id,
+        "document_id": document_id,
+        "prompt_id": prompt_id,
+        "document_title": doc.get("title"),
+        "prompt_name": prompt.get("name"),
+        "question": prompt_content,
+        "answer": answer,
+        "status": "Draft",
+        "created_at": datetime.utcnow(),
+    })
+    return {
+        "ok": True,
+        "skipped": False,
+        "llm_unavailable": llm_unavailable,
+        "item_id": str(created.get("id")),
+        "status": "Draft",
+    }
+
+
+@router.post("/items/generate-one")
+async def generate_one_item(
+    payload: Dict[str, Any],
+    _user: dict = Depends(require_staff_or_admin),
+):
+    """Generate exactly one Draft item for one (document, prompt) pair.
+
+    Request body: ``{"group_id": "...", "document_id": "...", "prompt_id": "...", "force": bool}``
+    Response: ``{"ok": bool, "skipped": bool, "item_id": str|None, "status": "Draft"}``
+
+    The pair must belong to the same group. One LLM call per invocation —
+    this is the building block the FE background job uses to backfill the
+    matrix one cell at a time. ``force=true`` skips the idempotent early
+    return and re-runs the LLM to refresh the existing Draft answer.
+    """
+    group_id = (payload or {}).get("group_id")
+    document_id = (payload or {}).get("document_id")
+    prompt_id = (payload or {}).get("prompt_id")
+    force = bool((payload or {}).get("force"))
+    if not (group_id and document_id and prompt_id):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={
+                "error_code": "MISSING_FIELDS",
+                "message": "group_id, document_id and prompt_id are required",
+            },
+        )
+    return await _generate_one_pair(
+        group_id=group_id,
+        document_id=document_id,
+        prompt_id=prompt_id,
+        force=force,
+    )
+
+
+@router.get("/items/missing-pairs")
+async def list_missing_pairs(
+    group_id: str,
+    _user: dict = Depends(require_role(Role.PRODUCT_ADMIN, Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
+):
+    """List every (document_id, prompt_id) pair that does NOT yet have a
+    knowledge_item. Used by the FE background job to backfill one cell at
+    a time; pairs are returned in the same stable order as the matrix
+    endpoint (document ``created_at`` then prompt ``created_at``).
+    """
+    docs = await document_repo.get_by_group(group_id)
+    prompts = await prompt_repo.get_all(limit=100)
+    if not docs or not prompts:
+        return {"group_id": group_id, "pairs": [], "total": 0}
+
+    sorted_docs = sorted(docs, key=lambda d: str(d.get("created_at") or ""))
+    sorted_prompts = sorted(prompts, key=lambda p: str(p.get("created_at") or ""))
+
+    pairs: List[Dict[str, str]] = []
+    for d in sorted_docs:
+        for p in sorted_prompts:
+            existing = await knowledge_item_repo.get_one({
+                "group_id": group_id,
+                "document_id": d["id"],
+                "prompt_id": p["id"],
+            })
+            if existing:
+                continue
+            pairs.append({
+                "document_id": d["id"],
+                "prompt_id": p["id"],
+                "document_title": d.get("title"),
+                "prompt_name": p.get("name"),
+            })
+    return {"group_id": group_id, "pairs": pairs, "total": len(pairs)}
+
+
+@router.get("/items/all-pairs")
+async def list_all_pairs(
+    group_id: str,
+    _user: dict = Depends(require_role(Role.PRODUCT_ADMIN, Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
+):
+    """List every (document_id, prompt_id) pair for the group, with a
+    ``has_item`` flag. Lets the FE render a per-row "Sinh" button that
+    knows the IDs of an already-filled cell so the user can re-run a
+    single LLM call for that row.
+    """
+    docs = await document_repo.get_by_group(group_id)
+    prompts = await prompt_repo.get_all(limit=100)
+    if not docs or not prompts:
+        return {"group_id": group_id, "pairs": [], "total": 0}
+
+    sorted_docs = sorted(docs, key=lambda d: str(d.get("created_at") or ""))
+    sorted_prompts = sorted(prompts, key=lambda p: str(p.get("created_at") or ""))
+
+    pairs: List[Dict[str, Any]] = []
+    for d in sorted_docs:
+        for p in sorted_prompts:
+            existing = await knowledge_item_repo.get_one({
+                "group_id": group_id,
+                "document_id": d["id"],
+                "prompt_id": p["id"],
+            })
+            pairs.append({
+                "document_id": d["id"],
+                "prompt_id": p["id"],
+                "document_title": d.get("title"),
+                "prompt_name": p.get("name"),
+                "has_item": existing is not None,
+                "item_id": str(existing.get("id")) if existing else None,
+                "item_status": (existing.get("status") if existing else None),
+            })
+    return {"group_id": group_id, "pairs": pairs, "total": len(pairs)}
+
+
 @router.post("/generate/{group_id}")
 async def generate_knowledge_for_group(group_id: str, user: dict = Depends(require_staff_or_admin)):
-    """Generate one Draft knowledge item per (document, prompt) pair.
+    """Backwards-compatible wrapper kept so old callers don't break.
 
-    Iteration order is the document's ``created_at`` then the prompt's
-    ``created_at`` so re-running yields the same missing-pair list.
-    Items that already exist (any status) are skipped — this is the
-    idempotency contract documented in master context K.4.
-
-    Per K.4 the items are written with ``status="Draft"`` so the
-    snapshot builder excludes them until a future approval flow
-    flips them to ``Approved``. The LLM is called once per pair; we
-    do NOT fan out multiple calls inside one HTTP request.
+    Internally fans out by iterating ``_generate_one_pair`` so every cell
+    becomes its own LLM call (one HTTP request at a time per pair). The
+    FE SHOULD use ``/items/generate-one`` directly instead, because that
+    path lets a background job pause / resume / render per-cell progress.
+    This handler is kept for scripts and admin scripts only.
     """
     docs = await document_repo.get_by_group(group_id)
     prompts = await prompt_repo.get_all(limit=100)
@@ -98,67 +305,19 @@ async def generate_knowledge_for_group(group_id: str, user: dict = Depends(requi
     skipped_existing = 0
     llm_unavailable = 0
 
-    # Iterate deterministically so repeated runs are stable.
     for doc in sorted(docs, key=lambda d: str(d.get("created_at") or "")):
         for prompt in sorted(prompts, key=lambda p: str(p.get("created_at") or "")):
-            existing = await knowledge_item_repo.get_one({
-                "group_id": group_id,
-                "document_id": doc["id"],
-                "prompt_id": prompt["id"],
-            })
-            if existing:
+            res = await _generate_one_pair(
+                group_id=group_id,
+                document_id=doc["id"],
+                prompt_id=prompt["id"],
+            )
+            if res.get("skipped"):
                 skipped_existing += 1
                 continue
-
-            # Single LLM call per pair — composed prompt + system rules
-            # below; the response becomes the cell answer.
-            doc_text = (doc.get("content") or doc.get("title") or "")[:1500]
-            prompt_content = prompt.get("content") or prompt.get("name") or ""
-            user_msg = (
-                f"[TÀI LIỆU]\n{doc_text}\n\n"
-                f"[CHỦ ĐỀ PHÂN TÍCH]\n{prompt_content}\n\n"
-                "Hãy trả lời ngắn gọn bằng tiếng Việt (tối đa 6 câu). "
-                "Không bịa thông số; nếu tài liệu không đủ dữ liệu, nói rõ."
-            )
-            sys_msg = (
-                "Bạn là trợ lý SME hỗ trợ admin kho tri thức thiết bị công nghệ nguyên bộ. "
-                "Trả lời dựa trên tài liệu được cung cấp; không bịa số liệu."
-            )
-            llm_result = await llm_gateway.ask(LLMRequest(
-                messages=[
-                    {"role": "system", "content": sys_msg},
-                    {"role": "user", "content": user_msg},
-                ],
-                num_predict=400,
-                timeout_seconds=300,
-            ))
-            if llm_result.ok and llm_result.answer:
-                answer = llm_result.answer.strip()
-            else:
-                # FALLBACK: keep a stub so the matrix still has rows.
-                answer = (
-                    f"[Tạm thời chưa sinh được nội dung cho '{doc.get('title')}' - "
-                    f"chủ đề '{prompt.get('name')}'] (LLM: "
-                    f"{llm_result.error_class or 'unavailable'})."
-                )
+            if res.get("llm_unavailable"):
                 llm_unavailable += 1
-
-            await knowledge_item_repo.create({
-                "group_id": group_id,
-                "document_id": doc["id"],
-                "prompt_id": prompt["id"],
-                "document_title": doc["title"],
-                "prompt_name": prompt["name"],
-                "question": prompt_content,
-                "answer": answer,
-                "status": "Draft",
-                "created_at": datetime.utcnow(),
-            })
             created_count += 1
-
-    # Only one knowledge_snapshot per call; the existing snapshot is kept
-    # if one already exists. Snapshots never include Draft items, so
-    # nothing changes for the snapshot until a future approval flow.
 
     return {
         "message": f"Successfully generated {created_count} knowledge items",

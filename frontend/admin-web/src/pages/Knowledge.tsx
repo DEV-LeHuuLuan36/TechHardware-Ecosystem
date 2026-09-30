@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useRef } from 'react';
 import {
   Database,
   FileSpreadsheet,
@@ -6,8 +6,9 @@ import {
   Download,
   RefreshCcw,
   AlertCircle,
+  Square,
 } from 'lucide-react';
-import { knowledgeAPI } from '../services/api';
+import { api, knowledgeAPI } from '../services/api';
 import { useTranslation } from '../context/I18nContext';
 
 // A5 + K — the page renders the single knowledge domain "Tech devices"
@@ -60,6 +61,16 @@ function flattenMatrix(
   return { group_name: groupName, rows };
 }
 
+export const knowledgeAPI_extra = {
+  // Background-fill one cell at a time. One HTTP call = one LLM call.
+  generateOne: (payload: { group_id: string; document_id: string; prompt_id: string; force?: boolean }) =>
+    api.post('/knowledge/items/generate-one', payload),
+  listMissingPairs: (groupId: string) =>
+    api.get('/knowledge/items/missing-pairs', { params: { group_id: groupId } }),
+  listAllPairs: (groupId: string) =>
+    api.get('/knowledge/items/all-pairs', { params: { group_id: groupId } }),
+};
+
 export const Knowledge: React.FC = () => {
   const { t } = useTranslation();
   const [groups, setGroups] = useState<KnowledgeGroup[]>([]);
@@ -72,6 +83,13 @@ export const Knowledge: React.FC = () => {
   const [matrixError, setMatrixError] = useState<string | null>(null);
   const [generating, setGenerating] = useState(false);
   const [generateNotice, setGenerateNotice] = useState<string | null>(null);
+
+  // Background-fill state — one LLM call per missing pair.
+  const [fillRunning, setFillRunning] = useState(false);
+  const [fillProgress, setFillProgress] = useState<{ done: number; total: number }>({ done: 0, total: 0 });
+  const [fillError, setFillError] = useState<string | null>(null);
+  const fillStopRef = useRef<boolean>(false);
+  const [regeneratingId, setRegeneratingId] = useState<string | null>(null);
 
   const loadGroups = useCallback(async () => {
     setLoadingGroups(true);
@@ -135,23 +153,113 @@ export const Knowledge: React.FC = () => {
   }, [selectedGroup, fetchMatrix]);
 
   const handleGenerate = async () => {
-    if (!selectedGroup) return;
+    if (!selectedGroup || fillRunning) return;
     setGenerating(true);
     setGenerateNotice(null);
+    setFillError(null);
+    fillStopRef.current = false;
+    setFillRunning(true);
+
+    let created = 0;
+    let skipped = 0;
     try {
-      const res = await knowledgeAPI.generateKnowledge(selectedGroup);
-      const generated = res.data?.total_generated ?? res.data?.message;
-      setGenerateNotice(
-        generated !== undefined
-          ? t('knowledge.generateSuccess', { n: String(generated) })
-          : t('knowledge.generateSuccessPlain'),
-      );
+      const missingRes = await knowledgeAPI_extra.listMissingPairs(selectedGroup);
+      const pairs: Array<{ document_id: string; prompt_id: string; document_title?: string; prompt_name?: string }> =
+        (missingRes.data?.pairs as any[]) || [];
+      const total = pairs.length;
+      setFillProgress({ done: 0, total });
+
+      if (total === 0) {
+        setGenerateNotice(t('knowledge.generateAllCaughtUp'));
+        return;
+      }
+
+      // Per-iteration policy:
+      //   * one HTTP call per pair = one LLM call;
+      //   * if the pair already exists we still call generate-one
+      //     (idempotent, returns skipped=true) so the matrix refreshes;
+      //   * if user clicks "Stop" we exit cleanly after the current call;
+      //   * each successful pair triggers a light-weight matrix refresh
+      //     every 5 cells (cheap; backend reads from DB anyway).
+      let refreshCounter = 0;
+      for (let i = 0; i < pairs.length; i++) {
+        if (fillStopRef.current) break;
+        const pair = pairs[i];
+        try {
+          const res = await knowledgeAPI_extra.generateOne({
+            group_id: selectedGroup,
+            document_id: pair.document_id,
+            prompt_id: pair.prompt_id,
+          });
+          if (res.data?.skipped) {
+            skipped += 1;
+          } else {
+            created += 1;
+          }
+        } catch (err) {
+          console.error('generate-one failed for pair', pair, err);
+          // keep going; remaining pairs still useful.
+        }
+        setFillProgress({ done: i + 1, total });
+        refreshCounter += 1;
+        if (refreshCounter >= 5) {
+          refreshCounter = 0;
+          await fetchMatrix(selectedGroup);
+        }
+      }
       await fetchMatrix(selectedGroup);
+      setGenerateNotice(
+        t('knowledge.fillReport', {
+          created: String(created),
+          skipped: String(skipped),
+          done: String(fillProgressRef.current()),
+        }),
+      );
     } catch (err) {
-      console.error('Generation error', err);
-      setGenerateNotice(t('knowledge.generateFailed'));
+      console.error('Background fill error', err);
+      setFillError(t('knowledge.generateFailed'));
     } finally {
+      setFillRunning(false);
       setGenerating(false);
+    }
+  };
+
+  // Live-ref handle so the final report uses the latest counter.
+  const fillProgressRef = useRef<() => number>(() => fillProgress.done);
+  fillProgressRef.current = () => fillProgress.done;
+
+  const handleStopFill = () => {
+    fillStopRef.current = true;
+  };
+
+  const handleRegenerateRow = async (row: MatrixRow) => {
+    if (!selectedGroup || fillRunning) return;
+    // Fetch the all-pairs list to map (document_title, prompt_name) -> ids.
+    const pairsRes = await knowledgeAPI_extra.listAllPairs(selectedGroup);
+    const pairs: Array<{ document_title?: string; prompt_name?: string; document_id: string; prompt_id: string }> =
+      (pairsRes.data?.pairs as any[]) || [];
+    const match = pairs.find(
+      (p) => p.document_title === row.category && p.prompt_name === row.prompt_title,
+    );
+    if (!match) {
+      setGenerateNotice(t('knowledge.regenerateRowNotFound'));
+      return;
+    }
+    setRegeneratingId(`${row.prompt_title}::${row.category}`);
+    try {
+      await knowledgeAPI_extra.generateOne({
+        group_id: selectedGroup,
+        document_id: match.document_id,
+        prompt_id: match.prompt_id,
+        force: true,
+      });
+      await fetchMatrix(selectedGroup);
+      setGenerateNotice(t('knowledge.regenerateSuccess'));
+    } catch (err) {
+      console.error('Regenerate row failed', err);
+      setGenerateNotice(t('knowledge.regenerateFailed'));
+    } finally {
+      setRegeneratingId(null);
     }
   };
 
@@ -175,14 +283,35 @@ export const Knowledge: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-3">
-          <button
-            onClick={handleGenerate}
-            disabled={generating || !hasGroup}
-            className="flex items-center gap-2 px-4 py-2 bg-gradient-to-r from-blue-600 to-cyan-600 hover:from-blue-500 hover:to-cyan-500 disabled:opacity-50 text-white text-xs font-bold rounded-xl shadow cursor-pointer transition-all"
-          >
-            <Sparkles className="w-4 h-4" />
-            {generating ? t('knowledge.generating') : t('knowledge.generate')}
-          </button>
+          {fillRunning ? (
+            <>
+              <button
+                type="button"
+                onClick={handleStopFill}
+                className="flex items-center gap-2 px-4 py-2 bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold rounded-xl shadow cursor-pointer transition-all"
+                data-testid="knowledge-fill-stop"
+              >
+                <Square className="w-4 h-4" />
+                {t('knowledge.stopFill')}
+              </button>
+              <div
+                className="px-3 py-2 bg-slate-800 border border-slate-700 rounded-xl text-xs text-slate-200 font-mono"
+                data-testid="knowledge-fill-progress"
+              >
+                {fillProgress.done}/{fillProgress.total}
+              </div>
+            </>
+          ) : (
+            <button
+              onClick={handleGenerate}
+              disabled={!hasGroup}
+              data-testid="knowledge-fill-missing"
+              className="flex items-center gap-2 px-4 py-2 bg-gradient-to-r from-blue-600 to-cyan-600 hover:from-blue-500 hover:to-cyan-500 disabled:opacity-50 text-white text-xs font-bold rounded-xl shadow cursor-pointer transition-all"
+            >
+              <Sparkles className="w-4 h-4" />
+              {t('knowledge.fillMissing')}
+            </button>
+          )}
 
           <button
             onClick={handleExportExcel}
@@ -264,19 +393,20 @@ export const Knowledge: React.FC = () => {
               <tr className="border-b border-slate-800 bg-slate-950/70 text-slate-400">
                 <th className="p-4 font-semibold w-1/4">{t('knowledge.colPrompt')}</th>
                 <th className="p-4 font-semibold w-1/4">{t('knowledge.colTarget')}</th>
-                <th className="p-4 font-semibold w-1/2">{t('knowledge.colContent')}</th>
+                <th className="p-4 font-semibold w-[42%]">{t('knowledge.colContent')}</th>
+                <th className="p-4 font-semibold w-[6%] text-right">{t('knowledge.colAction')}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800/60 text-slate-300">
               {loadingMatrix && !matrix ? (
                 <tr>
-                  <td colSpan={3} className="p-8 text-center text-slate-400">
+                  <td colSpan={4} className="p-8 text-center text-slate-400">
                     {t('knowledge.loadingMatrix')}
                   </td>
                 </tr>
               ) : !matrix || matrix.rows.length === 0 ? (
                 <tr>
-                  <td colSpan={3} className="p-8 text-center text-slate-500">
+                  <td colSpan={4} className="p-8 text-center text-slate-500">
                     {hasGroup ? t('knowledge.empty') : t('knowledge.selectDomainFirst')}
                   </td>
                 </tr>
@@ -291,6 +421,20 @@ export const Knowledge: React.FC = () => {
                     </td>
                     <td className="p-4 text-slate-300 leading-relaxed whitespace-pre-line">
                       {row.content}
+                    </td>
+                    <td className="p-4 text-right">
+                      <button
+                        type="button"
+                        onClick={() => handleRegenerateRow(row)}
+                        disabled={fillRunning || regeneratingId === `${row.prompt_title}::${row.category}`}
+                        title={t('knowledge.regenerate')}
+                        className="inline-flex items-center gap-1 px-2 py-1 text-[10px] font-bold rounded border border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-200 disabled:opacity-50"
+                      >
+                        {regeneratingId === `${row.prompt_title}::${row.category}`
+                          ? <RefreshCcw className="w-3 h-3 animate-spin" />
+                          : <Sparkles className="w-3 h-3" />}
+                        {t('knowledge.regenerateShort')}
+                      </button>
                     </td>
                   </tr>
                 ))
