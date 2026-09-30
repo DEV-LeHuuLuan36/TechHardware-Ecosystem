@@ -1,5 +1,5 @@
 import React from 'react';
-import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
+import { BrowserRouter as Router, Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { Header } from './components/Header';
 import { Footer } from './components/Footer';
 import { AIAssistantModal } from './components/AIAssistantModal';
@@ -19,16 +19,23 @@ import { History } from './pages/History';
 import { TraceView } from './pages/TraceView';
 
                                                                                                                                                                                                                                                                                                                                                  
-const Shell: React.FC<{ children: React.ReactNode }> = ({ children }) => (
-  <>
-    <Header />
-    <main className="flex-1">
-      <ErrorBoundary>{children}</ErrorBoundary>
-    </main>
-    <Footer />
-    <AIAssistantModal isOpen={false} onClose={() => undefined} />
-  </>
-);
+const Shell: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const location = useLocation();
+  return (
+    <>
+      <Header />
+      <main className="flex-1">
+        {/* Reset the boundary on every navigation; remount the route
+            content so each page reloads its own state. */}
+        <ErrorBoundary resetKey={location.pathname}>
+          <div key={location.pathname}>{children}</div>
+        </ErrorBoundary>
+      </main>
+      <Footer />
+      <AIAssistantModal isOpen={false} onClose={() => undefined} />
+    </>
+  );
+};
 
                                                                                                                                                                                                                                                                                                                                          
 const ALLOWED = ['SALES', 'PRODUCT_ADMIN', 'SALES_MANAGER', 'SYSTEM_ADMIN'] as const;

@@ -5,6 +5,8 @@ import { useTranslation } from '../context/I18nContext';
 
 interface ErrorBoundaryProps {
   children: React.ReactNode;
+  /** When this value changes the boundary resets its error state. */
+  resetKey?: string | number | null;
 }
 
 interface ErrorBoundaryState {
@@ -25,10 +27,21 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
   }
 
   componentDidCatch(error: unknown, info: React.ErrorInfo): void {
-    // Surface to the dev console — keeps the same behaviour as React's
-    // default uncaught-error logging.
     // eslint-disable-next-line no-console
     console.error('SalesPortal route error boundary caught:', error, info);
+  }
+
+  componentDidUpdate(prevProps: ErrorBoundaryProps): void {
+    // Reset the error state when the consumer asks for it (e.g. when
+    // location.pathname changes). This prevents a stale error from one
+    // route bleeding into the next.
+    if (
+      this.state.hasError &&
+      prevProps.resetKey !== this.props.resetKey
+    ) {
+      // eslint-disable-next-line react/no-did-update-set-state
+      this.setState({ hasError: false, message: null });
+    }
   }
 
   private handleReload = () => {
@@ -66,7 +79,7 @@ const ErrorFallback: React.FC<{ message: string | null; onReload: () => void }> 
         <p className="text-sm text-rose-100/90">
           {t('routeError.body', 'Đã xảy ra lỗi khi tải nội dung. Bạn có thể thử tải lại trang; nếu lỗi lặp lại, vui lòng liên hệ admin.')}
         </p>
-        {message && (
+        {import.meta.env.DEV && message && (
           <pre className="text-[11px] text-rose-100/70 bg-rose-950/40 border border-rose-900/50 rounded-md p-3 overflow-x-auto whitespace-pre-wrap break-all">
             {message}
           </pre>

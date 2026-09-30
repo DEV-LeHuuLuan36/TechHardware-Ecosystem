@@ -31,6 +31,14 @@ const CONTENT_TYPE_LABEL_KEY: Record<ContentType, string> = {
   cskh_script: 'contentStudio.typeCskhScript',
 };
 
+/** Map unknown / legacy content_type values to a safe label key. */
+function contentTypeLabelKey(value: unknown): string {
+  if (typeof value === 'string' && value in CONTENT_TYPE_LABEL_KEY) {
+    return CONTENT_TYPE_LABEL_KEY[value as ContentType];
+  }
+  return 'contentStudio.unknownType';
+}
+
 const TONE_LABEL_KEY: Record<Tone, string> = {
   friendly: 'contentStudio.toneFriendly',
   formal: 'contentStudio.toneFormal',
@@ -201,7 +209,7 @@ export const ContentStudio: React.FC = () => {
                       : 'bg-slate-800/40 border-slate-700 text-slate-300 hover:border-slate-500'
                   }`}
                 >
-                  {t(CONTENT_TYPE_LABEL_KEY[ct])}
+                  {t(contentTypeLabelKey(ct))}
                 </button>
               ))}
             </div>
@@ -340,7 +348,7 @@ export const ContentStudio: React.FC = () => {
                   <div className="flex items-center justify-between gap-3">
                     <div className="flex items-center gap-2 min-w-0">
                       <span className="text-[10px] px-2 py-0.5 rounded-full bg-cyan-500/10 border border-cyan-500/30 text-cyan-300 font-semibold whitespace-nowrap">
-                        {t(CONTENT_TYPE_LABEL_KEY[d.content_type])}
+                        {t(contentTypeLabelKey(d.content_type))}
                       </span>
                       <span className="text-sm text-slate-200 truncate">
                         {d.title || d.source_query.slice(0, 80)}
