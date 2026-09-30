@@ -251,6 +251,10 @@
     "aiEmpty": "Bấm \"Hỏi AI\" để nhận câu trả lời ngắn từ AI.",
     "queueLabel": "Vị trí hàng đợi: {pos}",
     "aiDisclaimer": "AI không nêu giá — xem bảng kết quả và trang Báo giá.",
+    "aiRunning": "AI đang soạn câu trả lời ngắn…",
+    "aiError": "Không lấy được câu trả lời AI.",
+    "aiMeta": "Tổng {ms}ms · TTFT {ttft}ms",
+    "aiWarnings": "{n} cảnh báo từ AI",
     "resultCount": "{count} kết quả"
   },
   "orders": {
@@ -280,6 +284,10 @@
     "aiTitle": "Nội dung báo giá (AI)",
     "aiEmpty": "Bấm \"Tính báo giá\" rồi \"Soạn nội dung AI\" để có bản nháp gửi khách.",
     "aiButton": "Soạn nội dung AI",
+    "aiBusy": "AI đang soạn…",
+    "aiError": "Không lấy được nội dung AI.",
+    "aiSection": "Bản nháp AI",
+    "aiMeta": "Tổng {ms}ms · TTFT {ttft}ms",
     "aiDisclaimer": "Số liệu do Rule Engine cung cấp. Nếu AI lệch, hệ thống sẽ cảnh báo.",
     "copyButton": "Sao chép nội dung",
     "copiedToast": "Đã sao chép nội dung báo giá.",

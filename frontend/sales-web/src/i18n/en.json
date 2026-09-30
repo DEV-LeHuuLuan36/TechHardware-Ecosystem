@@ -251,6 +251,10 @@
     "aiEmpty": "Click \"Ask AI\" to get a short answer grounded on the results above.",
     "queueLabel": "Queue position: {pos}",
     "aiDisclaimer": "AI does not quote prices — see the result table and the Quote page.",
+    "aiRunning": "Drafting a short answer…",
+    "aiError": "Could not fetch the AI answer.",
+    "aiMeta": "Total {ms}ms · TTFT {ttft}ms",
+    "aiWarnings": "{n} AI warning(s)",
     "resultCount": "{count} results"
   },
   "orders": {
@@ -280,6 +284,10 @@
     "aiTitle": "Quote copy (AI)",
     "aiEmpty": "Click \"Compute quote\" then \"Draft AI copy\" to get a customer-ready draft.",
     "aiButton": "Draft AI copy",
+    "aiBusy": "Drafting…",
+    "aiError": "Could not fetch the AI copy.",
+    "aiSection": "AI draft",
+    "aiMeta": "Total {ms}ms · TTFT {ttft}ms",
     "aiDisclaimer": "Numbers come from the Rule Engine. If the AI drifts, the validator will warn.",
     "copyButton": "Copy copy",
     "copiedToast": "Quote copy copied.",

@@ -64,8 +64,16 @@ export const ProductLookup: React.FC = () => {
   const [searching, setSearching] = useState(false);
   const [data, setData] = useState<LookupResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // AI short-answer state (L.3).
+  const [aiAnswer, setAiAnswer] = useState<string | null>(null);
+  const [aiBusy, setAiBusy] = useState(false);
+  const [aiError, setAiError] = useState<string | null>(null);
+  const [aiTotalMs, setAiTotalMs] = useState<number>(0);
+  const [aiTtftMs, setAiTtftMs] = useState<number | null>(null);
+  const [aiWarnings, setAiWarnings] = useState<string[]>([]);
   // In-flight request id so we can drop stale responses.
   const reqIdRef = useRef<number>(0);
+  const aiReqIdRef = useRef<number>(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
   const runSearch = useCallback(
@@ -90,6 +98,45 @@ export const ProductLookup: React.FC = () => {
     [t]
   );
 
+  // Spec L.3: ask the AI for a short summary of the top 3 products.
+  // Numbers come only from the Rule Engine / variant seeds, not from
+  // the model. Cancelled on re-run via aiReqIdRef.
+  const runAI = useCallback(
+    async (q: string, top: ProductRow[]) => {
+      const myReq = ++aiReqIdRef.current;
+      setAiAnswer(null);
+      setAiError(null);
+      setAiWarnings([]);
+      setAiTtftMs(null);
+      setAiTotalMs(0);
+      if (!q || top.length === 0) return;
+      setAiBusy(true);
+      try {
+        const res = await lookupAPI.aiAnswer({
+          query: q,
+          product_ids: top.slice(0, 3).map((p) => p.id),
+        });
+        if (myReq !== aiReqIdRef.current) return;
+        const payload = res.data as {
+          answer?: string;
+          total_ms?: number;
+          ttft_ms?: number | null;
+          warnings?: string[];
+        };
+        setAiAnswer(payload.answer ?? '');
+        setAiTotalMs(payload.total_ms ?? 0);
+        setAiTtftMs(payload.ttft_ms ?? null);
+        setAiWarnings(payload.warnings ?? []);
+      } catch (e) {
+        if (myReq !== aiReqIdRef.current) return;
+        setAiError(getErrorMessage(e, t('products.aiError')));
+      } finally {
+        if (myReq === aiReqIdRef.current) setAiBusy(false);
+      }
+    },
+    [t]
+  );
+
   // Auto-run when the header search redirected with ?q=
   useEffect(() => {
     if (initialQ && !data) {
@@ -99,6 +146,17 @@ export const ProductLookup: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Whenever the lookup result changes, kick off an AI answer for the
+  // top 3 products. Cancels the in-flight AI call on every re-run via
+  // aiReqIdRef.
+  useEffect(() => {
+    if (data && data.items.length > 0) {
+      void runAI(data.query, data.items);
+    } else if (data && data.items.length === 0) {
+      setAiAnswer(null);
+    }
+  }, [data, runAI]);
+
   const onSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = query.trim();
@@ -106,8 +164,6 @@ export const ProductLookup: React.FC = () => {
     setParams({ q: trimmed }, { replace: true });
     void runSearch(trimmed);
   };
-
-  const items = data?.items ?? [];
 
   return (
     <div className="max-w-6xl mx-auto px-4 py-8 space-y-6">
@@ -174,7 +230,7 @@ export const ProductLookup: React.FC = () => {
         </div>
       )}
 
-      {!searching && data && items.length === 0 && (
+      {!searching && data && data.items.length === 0 && (
         <div
           role="status"
           className="rounded-xl bg-slate-900/40 border border-slate-800 px-5 py-8 text-center space-y-2"
@@ -185,14 +241,14 @@ export const ProductLookup: React.FC = () => {
         </div>
       )}
 
-      {data && items.length > 0 && (
+      {data && data.items.length > 0 && (
         <div className="space-y-3">
           <p className="text-xs text-slate-500">
-            {t('products.resultCount', { count: items.length })}
+            {t('products.resultCount', { count: data.items.length })}
             {typeof data.elapsed_ms === 'number' ? ` · ${data.elapsed_ms}ms` : ''}
           </p>
           <ul className="space-y-4">
-            {items.map((p) => (
+            {data.items.map((p) => (
               <li
                 key={p.id}
                 className="bg-slate-900/40 border border-slate-800 rounded-xl p-5 space-y-3"
@@ -262,16 +318,42 @@ export const ProductLookup: React.FC = () => {
         </div>
       )}
 
-      {data && items.length > 0 && (
+      {data && data.items.length > 0 && (
         <section
-          className="bg-slate-900/40 border border-slate-800 rounded-xl p-5 space-y-2"
+          className="bg-slate-900/40 border border-slate-800 rounded-xl p-5 space-y-3"
           aria-label={t('products.aiTitle')}
         >
           <div className="flex items-center gap-2">
             <Sparkles className="w-4 h-4 text-cyan-300" />
             <h2 className="text-sm font-semibold text-slate-200">{t('products.aiTitle')}</h2>
           </div>
-          <p className="text-xs text-slate-400">{t('products.aiEmpty')}</p>
+          {aiBusy && (
+            <div className="flex items-center gap-2 text-xs text-slate-400">
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              {aiError ?? t('products.aiRunning')}
+            </div>
+          )}
+          {aiError && !aiBusy && (
+            <div role="alert" className="text-xs text-rose-300">{aiError}</div>
+          )}
+          {aiAnswer && !aiBusy && (
+            <>
+              <p className="text-sm text-slate-100 leading-relaxed whitespace-pre-line">
+                {aiAnswer}
+              </p>
+              <p className="text-[10px] text-slate-500 italic">
+                {t('products.aiMeta', {
+                  ms: String(aiTotalMs),
+                  ttft: aiTtftMs != null ? String(aiTtftMs) : '—',
+                })}
+              </p>
+              {aiWarnings.length > 0 && (
+                <p className="text-[10px] text-amber-400/80">
+                  {t('products.aiWarnings', { n: String(aiWarnings.length) })}
+                </p>
+              )}
+            </>
+          )}
           <p className="text-[10px] text-slate-500 italic">{t('products.aiDisclaimer')}</p>
         </section>
       )}

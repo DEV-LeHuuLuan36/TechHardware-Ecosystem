@@ -189,9 +189,24 @@ export const contentAPI = {
 export const lookupAPI = {
   products: (q: string, limit = 5) =>
     api.get('/sales-tools/lookup/products', { params: { q, limit } }),
+  aiAnswer: (data: { query: string; product_ids: string[] }) =>
+    api.post('/sales-tools/lookup/answer', data),
 };
 
 export const quoteAPI = {
   compute: (data: { query: string; qty: number; variant_sku?: string | null }) =>
     api.post('/sales-tools/quote/compute', data),
+  aiAnswer: (data: {
+    query: string;
+    qty: number;
+    variant_sku?: string | null;
+    product_id?: string | null;
+    unit_price_before_discount: number;
+    discount_percent: number;
+    unit_price_after_discount: number;
+    total_price: number;
+    selected_tier?: { min_qty: number; max_qty?: number | null; percent: number } | null;
+    discount_policy_title?: string | null;
+    warranty_months?: number | null;
+  }) => api.post('/sales-tools/quote/answer', data),
 };

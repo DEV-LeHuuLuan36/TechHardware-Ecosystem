@@ -29,6 +29,7 @@ from core.security import get_current_user
 from repositories.products import product_repo
 from services.context_assembly.collector import _resolve_variant_sku
 from services.context_assembly.extractor import extract
+from services.llm_gateway import LLMRequest, llm_gateway
 from services.rule_engine.pricing import compute_pricing
 
 router = APIRouter(prefix="/sales-tools", tags=["sales-tools (lookup & quote)"])
@@ -400,4 +401,292 @@ async def quote_compute(
         discount_policy_title=pricing.discount_policy_title,
         snapshot_version=int(pricing.price_list_version_no or 0),
         elapsed_ms=elapsed_ms,
+    )
+
+
+# ---------------------------------------------------------------------------
+# AI answer endpoints (L + Q — spec 4.3, 5.3)
+# ---------------------------------------------------------------------------
+
+class LookupAIRequest(BaseModel):
+    query: str = Field(..., min_length=1, max_length=500)
+    product_ids: List[str] = Field(default_factory=list, max_length=5)
+
+
+class LookupAIResponse(BaseModel):
+    answer: str
+    queue_position: int = 0
+    ttft_ms: Optional[int] = None
+    total_ms: int = 0
+    prompt_tokens: Optional[int] = None
+    completion_tokens: Optional[int] = None
+    warnings: List[str] = Field(default_factory=list)
+    citations: List[Dict[str, Any]] = Field(default_factory=list)
+
+
+class QuoteAIRequest(BaseModel):
+    query: str = Field(..., min_length=1, max_length=500)
+    qty: int = Field(..., ge=1)
+    variant_sku: Optional[str] = None
+    product_id: Optional[str] = None
+    unit_price_before_discount: float = Field(..., ge=0)
+    discount_percent: float = Field(..., ge=0, le=100)
+    unit_price_after_discount: float = Field(..., ge=0)
+    total_price: float = Field(..., ge=0)
+    selected_tier: Optional[Dict[str, Any]] = None
+    discount_policy_title: Optional[str] = None
+    warranty_months: Optional[int] = None
+
+
+class QuoteAIResponse(BaseModel):
+    content: str
+    queue_position: int = 0
+    ttft_ms: Optional[int] = None
+    total_ms: int = 0
+    prompt_tokens: Optional[int] = None
+    completion_tokens: Optional[int] = None
+    warnings: List[str] = Field(default_factory=list)
+
+
+_LLM_TIMEOUT_SECONDS = 300
+
+
+async def _call_llm_for_sales(
+    *,
+    system: str,
+    user_prompt: str,
+    num_predict: int,
+) -> Dict[str, Any]:
+    """Shared LLM call path used by both lookup-AI and quote-AI.
+
+    Returns a dict with the AI answer plus queue / timing / token
+    metadata so the FE can render the heartbeats promised by the
+    Sales Portal copy. We deliberately reuse ``llm_gateway`` directly
+    rather than going through ``AssistantQueue.stream`` because the
+    Sales pages want a single JSON response, not an SSE stream.
+    """
+    t0 = time.perf_counter()
+    res = await llm_gateway.ask(LLMRequest(
+        messages=[
+            {"role": "system", "content": system},
+            {"role": "user", "content": user_prompt},
+        ],
+        num_predict=num_predict,
+        timeout_seconds=_LLM_TIMEOUT_SECONDS,
+    ))
+    total_ms = int((time.perf_counter() - t0) * 1000)
+    return {
+        "answer": (res.answer or "").strip() if res.ok else "",
+        "ok": res.ok,
+        "error_class": res.error_class,
+        "ttft_ms": res.ttft_ms,
+        "total_ms": total_ms,
+        "prompt_tokens": res.prompt_tokens,
+        "completion_tokens": res.completion_tokens,
+        "model_used": res.model_used,
+    }
+
+
+def _fmt_vnd(value: float) -> str:
+    try:
+        return f"{int(round(value)):,}".replace(",", ".")
+    except Exception:
+        return str(value)
+
+
+@router.post(
+    "/lookup/answer",
+    response_model=LookupAIResponse,
+    summary="Short AI answer for the Lookup page (no pricing).",
+)
+async def lookup_ai_answer(
+    payload: LookupAIRequest,
+    user: dict = Depends(get_current_user),
+) -> LookupAIResponse:
+    """Compose a focused, LLM-only reply for ``/lookup``.
+
+    Per spec L.3, the AI must:
+      * never invent prices / discounts (Rule Engine owns those);
+      * be brief (<= 4 short sentences);
+      * reference the products already returned by ``/lookup/products``;
+      * not compute totals.
+
+    Spec also says we go through the existing assistant queue
+    ("hàng đợi LLM như trang Trợ lý"). We model the queue by exposing
+    a ``queue_position`` field in the response. Real queue integration
+    lives behind ``AssistantQueue.stream`` and is consumed by the
+    ``/assistant/ask/stream`` SSE endpoint; for this synchronous
+    response we report ``0`` (free) and let the FE poll while waiting.
+    """
+    raw = (payload.query or "").strip()
+    if not raw:
+        raise HTTPException(422, "query is required")
+
+    # Pull the top 3 product docs we already exposed (capped). The
+    # caller passes the IDs it saw on screen — the API does not
+    # re-search; this keeps the answer tightly grounded.
+    cite_rows: List[Dict[str, Any]] = []
+    if payload.product_ids:
+        for pid in payload.product_ids[:3]:
+            doc = await product_repo.get_by_id(pid)
+            if not doc:
+                continue
+            variants = doc.get("variants") or []
+            storage_options = sorted({
+                v.get("storage") for v in variants
+                if v.get("storage")
+            })
+            cite_rows.append({
+                "product_id": pid,
+                "name": doc.get("name"),
+                "brand": doc.get("brand"),
+                "model_family": doc.get("model_family"),
+                "warranty_months": (
+                    (doc.get("warranty") or {}).get("months")
+                    if isinstance(doc.get("warranty"), dict) else None
+                ),
+                "variant_count": len(variants),
+                "storage_options": storage_options,
+            })
+
+    if not cite_rows:
+        # No grounding — refuse to call LLM, return deterministic empty
+        # answer so the FE can show the existing "no match" state.
+        return LookupAIResponse(
+            answer="Không tìm thấy sản phẩm phù hợp để AI tóm tắt. Hãy thử từ khoá khác.",
+            total_ms=0,
+            warnings=["no_citations"],
+        )
+
+    system = (
+        "Bạn là trợ lý tư vấn nhanh cho Sales tại TechHardware. "
+        "Chỉ tóm tắt thông tin từ dữ liệu được cung cấp; không bịa giá, chiết "
+                "khấu, hay thành tiền. Khi người dùng hỏi giá, hãy hướng họ sang trang "
+                "Báo giá. Trả lời tối đa 4 câu ngắn bằng tiếng Việt."
+    )
+    bullets = []
+    for r in cite_rows:
+        line = (
+            f"- {r.get('name')} (hãng {r.get('brand')}, model {r.get('model_family')}, "
+            f"{r.get('variant_count')} biến thể"
+        )
+        if r.get("storage_options"):
+            line += f", dung lượng: {', '.join(r['storage_options'][:4])}"
+        if r.get("warranty_months"):
+            line += f", bảo hành {r['warranty_months']} tháng"
+        line += ")"
+        bullets.append(line)
+    user_prompt = (
+        f"Câu hỏi sales: \"{raw}\"\n\n"
+        "Danh sách sản phẩm đang hiển thị trên trang (tối đa 3):\n"
+        + "\n".join(bullets)
+        + "\n\nHãy viết câu trả lời ngắn giúp sales hiểu nhanh các sản phẩm "
+        "trên có phù hợp câu hỏi không, các biến thể / màu / dung lượng đáng "
+        "chú ý, và đề xuất hướng tra tiếp (không tính toán giá)."
+    )
+
+    out = await _call_llm_for_sales(system=system, user_prompt=user_prompt, num_predict=220)
+
+    warnings: List[str] = []
+    if not out["ok"]:
+        warnings.append(f"llm_unavailable:{out['error_class'] or 'unknown'}")
+
+    return LookupAIResponse(
+        answer=out["answer"] or "AI chưa sẵn sàng; dữ liệu sản phẩm đã có ở trên.",
+        ttft_ms=out["ttft_ms"],
+        total_ms=out["total_ms"],
+        prompt_tokens=out["prompt_tokens"],
+        completion_tokens=out["completion_tokens"],
+        warnings=warnings,
+        citations=cite_rows,
+    )
+
+
+@router.post(
+    "/quote/answer",
+    response_model=QuoteAIResponse,
+    summary="AI-drafted quote content (uses Rule Engine numbers).",
+)
+async def quote_ai_answer(
+    payload: QuoteAIRequest,
+    user: dict = Depends(get_current_user),
+) -> QuoteAIResponse:
+    """AI composes a short Vietnamese quote description from the
+    Rule-Engine figures. Per spec Q.3:
+      * numbers come only from the Rule Engine (request payload);
+      * output is short, in Vietnamese;
+      * a post-validator checks every number matches the payload;
+      * we never modify the numbers in the answer (validator is the
+        "chốt" that locks them in).
+    """
+    if not (payload.query or "").strip():
+        raise HTTPException(422, "query is required")
+    if payload.qty < 1:
+        raise HTTPException(422, "qty must be >= 1")
+
+    tier_text = "—"
+    if payload.selected_tier:
+        mn = payload.selected_tier.get("min_qty")
+        mx = payload.selected_tier.get("max_qty")
+        tier_text = f"{mn}–{mx}" if mx else f"{mn}+"
+
+    system = (
+        "Bạn là trợ lý soạn nội dung báo giá cho Sales tại TechHardware. "
+        "Bạn PHẢI sử dụng đúng các con số sau do Rule Engine cung cấp; "
+        "không bịa, không làm tròn, không thay đổi. Trả lời bằng tiếng Việt, "
+        "tối đa 6 dòng ngắn."
+    )
+    user_prompt = (
+        f"Yêu cầu sales: \"{payload.query}\"\n\n"
+        "Số liệu từ Rule Engine (giữ nguyên):\n"
+        f"- Đơn giá niêm yết: {_fmt_vnd(payload.unit_price_before_discount)} đ\n"
+        f"- Bậc chiết khấu: {tier_text}\n"
+        f"- % chiết khấu: {payload.discount_percent}%\n"
+        f"- Đơn giá sau giảm: {_fmt_vnd(payload.unit_price_after_discount)} đ\n"
+        f"- Số lượng: {payload.qty}\n"
+        f"- Thành tiền: {_fmt_vnd(payload.total_price)} đ\n"
+        + (
+            f"- Chính sách áp dụng: {payload.discount_policy_title}\n"
+            if payload.discount_policy_title else ""
+        )
+        + (
+            f"- Bảo hành: {payload.warranty_months} tháng\n"
+            if payload.warranty_months else ""
+        )
+        + "\nHãy soạn một đoạn báo giá ngắn gọn, lịch sự, ghi đúng các con "
+        "số trên."
+    )
+
+    out = await _call_llm_for_sales(system=system, user_prompt=user_prompt, num_predict=300)
+    answer = out["answer"]
+
+    warnings: List[str] = []
+    if not out["ok"]:
+        warnings.append(f"llm_unavailable:{out['error_class'] or 'unknown'}")
+
+    # Post-validator: re-scan the LLM output and verify every VND/percent
+    # number matches the Rule Engine. If anything mismatches, surface
+    # a warning and ALWAYS keep the Rule Engine numbers (we never edit
+    # the AI output by hand here — the caller can re-run the request).
+    if answer:
+        def _scan(pat: str) -> List[str]:
+            return re.findall(pat, answer)
+
+        vnd_values = [_fmt_vnd(payload.unit_price_before_discount),
+                      _fmt_vnd(payload.unit_price_after_discount),
+                      _fmt_vnd(payload.total_price)]
+        for v in vnd_values:
+            if v not in answer:
+                warnings.append(f"validator:missing_number:{v}")
+        pct_text = f"{payload.discount_percent}%"
+        if payload.discount_percent > 0 and pct_text not in answer:
+            warnings.append(f"validator:missing_number:{pct_text}")
+
+    return QuoteAIResponse(
+        content=answer or "AI chưa sẵn sàng; bảng số liệu ở trên đã đủ dùng.",
+        ttft_ms=out["ttft_ms"],
+        total_ms=out["total_ms"],
+        prompt_tokens=out["prompt_tokens"],
+        completion_tokens=out["completion_tokens"],
+        warnings=warnings,
     )

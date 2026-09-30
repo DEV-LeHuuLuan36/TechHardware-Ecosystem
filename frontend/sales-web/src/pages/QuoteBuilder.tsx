@@ -86,6 +86,13 @@ export const QuoteBuilder: React.FC = () => {
   const [result, setResult] = useState<QuoteResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  // AI draft of the quote copy (Q.3).
+  const [aiContent, setAiContent] = useState<string | null>(null);
+  const [aiBusy, setAiBusy] = useState(false);
+  const [aiError, setAiError] = useState<string | null>(null);
+  const [aiWarnings, setAiWarnings] = useState<string[]>([]);
+  const [aiTotalMs, setAiTotalMs] = useState<number>(0);
+  const [aiTtftMs, setAiTtftMs] = useState<number | null>(null);
 
   const validateQty = (raw: string): number | null => {
     const trimmed = raw.trim();
@@ -110,6 +117,9 @@ export const QuoteBuilder: React.FC = () => {
     setQtyError(null);
     setError(null);
     setResult(null);
+    setAiContent(null);
+    setAiError(null);
+    setAiWarnings([]);
     setComputing(true);
     try {
       const res = await quoteAPI.compute({ query: q, qty: n });
@@ -175,6 +185,47 @@ export const QuoteBuilder: React.FC = () => {
     const id = setTimeout(() => setToast(null), 2200);
     return () => clearTimeout(id);
   }, [toast]);
+
+  // Spec Q.3: AI drafts the quote copy using only the Rule Engine
+  // numbers the user is already looking at. Click handler is wired to
+  // the (previously-disabled) "Draft AI copy" button below the table.
+  const onDraftAI = useCallback(async () => {
+    if (!result) return;
+    setAiBusy(true);
+    setAiError(null);
+    setAiWarnings([]);
+    setAiTotalMs(0);
+    setAiTtftMs(null);
+    try {
+      const res = await quoteAPI.aiAnswer({
+        query,
+        qty: result.qty,
+        variant_sku: result.variant.sku,
+        product_id: result.product.id,
+        unit_price_before_discount: result.unit_price_before_discount,
+        discount_percent: result.discount_percent,
+        unit_price_after_discount: result.unit_price_after_discount,
+        total_price: result.total_price,
+        selected_tier: result.selected_tier,
+        discount_policy_title: result.discount_policy_title,
+        warranty_months: result.product.warranty_months,
+      });
+      const payload = res.data as {
+        content?: string;
+        total_ms?: number;
+        ttft_ms?: number | null;
+        warnings?: string[];
+      };
+      setAiContent(payload.content ?? '');
+      setAiTotalMs(payload.total_ms ?? 0);
+      setAiTtftMs(payload.ttft_ms ?? null);
+      setAiWarnings(payload.warnings ?? []);
+    } catch (e) {
+      setAiError(getErrorMessage(e, t('orders.aiError')));
+    } finally {
+      setAiBusy(false);
+    }
+  }, [query, result, t]);
 
   return (
     <div className="max-w-6xl mx-auto px-4 py-8 space-y-6">
@@ -379,12 +430,17 @@ export const QuoteBuilder: React.FC = () => {
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                disabled
-                title="Bật khi hệ thống kết nối queue LLM"
-                className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-slate-800 text-slate-500 text-xs font-semibold cursor-not-allowed"
+                onClick={() => void onDraftAI()}
+                disabled={aiBusy || !result}
+                title={aiBusy ? t('orders.aiBusy') : t('orders.aiButton')}
+                className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-100 text-xs font-semibold disabled:opacity-50 disabled:cursor-not-allowed focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-300"
               >
-                <Sparkles className="w-3.5 h-3.5" />
-                {t('orders.aiButton')}
+                {aiBusy ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Sparkles className="w-3.5 h-3.5" />
+                )}
+                {aiBusy ? t('orders.aiBusy') : t('orders.aiButton')}
               </button>
               <button
                 type="button"
@@ -396,6 +452,38 @@ export const QuoteBuilder: React.FC = () => {
               </button>
             </div>
           </div>
+
+          {aiContent && (
+            <div
+              className="bg-slate-950/60 border border-slate-800 rounded-lg p-3 space-y-2"
+              aria-label={t('orders.aiSection')}
+            >
+              <div className="flex items-center gap-2 text-xs text-slate-300">
+                <Sparkles className="w-3.5 h-3.5 text-emerald-300" />
+                <span className="font-semibold">{t('orders.aiSection')}</span>
+                <span className="text-slate-500 ml-auto">
+                  {t('orders.aiMeta', {
+                    ms: String(aiTotalMs),
+                    ttft: aiTtftMs != null ? String(aiTtftMs) : '—',
+                  })}
+                </span>
+              </div>
+              <p className="text-sm text-slate-100 whitespace-pre-line leading-relaxed">
+                {aiContent}
+              </p>
+              {aiWarnings.length > 0 && (
+                <ul className="text-[10px] text-amber-400/80 list-disc pl-4 space-y-0.5">
+                  {aiWarnings.map((w, i) => (
+                    <li key={i}>{w}</li>
+                  ))}
+                </ul>
+              )}
+              {aiError && (
+                <p role="alert" className="text-xs text-rose-300">{aiError}</p>
+              )}
+            </div>
+          )}
+
           <p className="text-[10px] text-slate-500 italic">
             <XCircle className="w-3 h-3 inline-block align-text-bottom mr-1 text-slate-600" />
             {t('orders.aiDisclaimer')}
