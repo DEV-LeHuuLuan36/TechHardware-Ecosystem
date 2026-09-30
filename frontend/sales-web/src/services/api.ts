@@ -181,3 +181,17 @@ export const contentAPI = {
     api.patch(`/content/consult/${id}`, data),
   list: (limit = 20) => api.get('/content/consult', { params: { limit } }),
 };
+
+// Sales-portal lookup & quote. The lookup endpoint is text-only
+// (no LLM); the quote endpoint calls the same Rule Engine
+// (PolicyService.get_active_policy) used by /policies so prices
+// and discount tiers stay consistent.
+export const lookupAPI = {
+  products: (q: string, limit = 5) =>
+    api.get('/sales-tools/lookup/products', { params: { q, limit } }),
+};
+
+export const quoteAPI = {
+  compute: (data: { query: string; qty: number; variant_sku?: string | null }) =>
+    api.post('/sales-tools/quote/compute', data),
+};
