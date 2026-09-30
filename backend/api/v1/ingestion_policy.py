@@ -16,6 +16,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, s
 from pydantic import BaseModel, Field
 
 from core.rbac import Role, require_role
+from repositories.policies import price_list_repo, discount_policy_repo
 from services.ingestion import policy_importer
 from services.policy_service import policy_service
 
@@ -224,6 +225,14 @@ async def commit_policy_import(
     created_ids: list[str] = []
     detail: list[dict[str, Any]] = []
 
+    def _norm_dt(value: Any) -> str:
+        """Render a date/datetime to a canonical yyyy-mm-dd string for hashing."""
+        if value is None:
+            return ""
+        if isinstance(value, datetime):
+            return value.date().isoformat()
+        return str(value)
+
     for row in payload.rows:
         try:
             if payload.kind == "price_list":
@@ -234,12 +243,38 @@ async def commit_policy_import(
                         "reason": "missing required: product_id / list_price",
                     })
                     continue
+                eff_from = _parse_iso(row.effective_from)
+                eff_to = _parse_iso(row.effective_to) if row.effective_to else None
+
+                # Idempotency: a row is considered a duplicate when an
+                # existing price_list already has the same
+                # (title, product_id, list_price, effective_from). The
+                # ingest path is documented to NEVER overwrite an
+                # Approved record; if a matching Approved record exists
+                # the new row must remain a Draft (handled by the
+                # service).
+                pl_filter = {
+                    "title": row.title,
+                    "product_id": row.product_id,
+                    "list_price": float(row.list_price),
+                    "effective_from": eff_from,
+                }
+                existing_pl = await price_list_repo.get_one(pl_filter)
+                if existing_pl:
+                    detail.append({
+                        "row_title": row.title,
+                        "ok": True,
+                        "id": str(existing_pl.get("id")),
+                        "duplicate": True,
+                    })
+                    continue
+
                 created = await policy_service.create_price_list(
                     title=row.title,
                     product_id=row.product_id,
                     list_price=float(row.list_price),
-                    effective_from=_parse_iso(row.effective_from),
-                    effective_to=_parse_iso(row.effective_to) if row.effective_to else None,
+                    effective_from=eff_from,
+                    effective_to=eff_to,
                     notes=row.notes,
                     actor=actor,
                 )
@@ -253,18 +288,65 @@ async def commit_policy_import(
                         "reason": "missing required: tiers",
                     })
                     continue
+                eff_from = _parse_iso(row.effective_from)
+                eff_to = _parse_iso(row.effective_to) if row.effective_to else None
+
+                # Idempotency for discount policies: dedup on the
+                # fingerprint of (title, product_ids, category_ids,
+                # tier-set, effective_from). The tier-set is
+                # canonicalised to a stable string before being
+                # hashed, so two rows with identical tiers (in any
+                # order) collapse to the same fingerprint.
+                tier_canon = "|".join(
+                    sorted(
+                        f"{int(t['min_qty'])}-"
+                        f"{(int(t['max_qty']) if t.get('max_qty') is not None else '')}:"
+                        f"{float(t['percent'])}"
+                        for t in row.tiers
+                    )
+                )
+                fp_src = "|".join([
+                    row.title,
+                    ",".join(sorted(row.product_ids or [])),
+                    ",".join(sorted(row.category_ids or [])),
+                    tier_canon,
+                    _norm_dt(eff_from),
+                ])
+                fp = hashlib.sha256(fp_src.encode("utf-8")).hexdigest()
+                existing_dp = await discount_policy_repo.get_one({
+                    "title": row.title,
+                    "product_ids": sorted(row.product_ids or []),
+                    "category_ids": sorted(row.category_ids or []),
+                    "effective_from": eff_from,
+                    "tiers_fingerprint": fp,
+                })
+                if existing_dp:
+                    detail.append({
+                        "row_title": row.title,
+                        "ok": True,
+                        "id": str(existing_dp.get("id")),
+                        "duplicate": True,
+                    })
+                    continue
+
+                tiers_payload = [{
+                    "min_qty": int(t["min_qty"]),
+                    "max_qty": (int(t["max_qty"]) if t.get("max_qty") is not None else None),
+                    "percent": float(t["percent"]),
+                } for t in row.tiers]
                 created = await policy_service.create_discount_policy(
                     title=row.title,
                     product_ids=row.product_ids or [],
                     category_ids=row.category_ids or [],
-                    tiers=[{
-                        "min_qty": int(t["min_qty"]),
-                        "max_qty": (int(t["max_qty"]) if t.get("max_qty") is not None else None),
-                        "percent": float(t["percent"]),
-                    } for t in row.tiers],
-                    effective_from=_parse_iso(row.effective_from),
-                    effective_to=_parse_iso(row.effective_to) if row.effective_to else None,
+                    tiers=tiers_payload,
+                    effective_from=eff_from,
+                    effective_to=eff_to,
                     actor=actor,
+                )
+                # Stamp the fingerprint so future re-imports match.
+                await discount_policy_repo.update(
+                    str(created.get("_id") or created.get("id")),
+                    {"tiers_fingerprint": fp},
                 )
                 created_ids.append(str(created.get("_id") or created.get("id")))
                 detail.append({"row_title": row.title, "ok": True, "id": created_ids[-1]})
@@ -276,7 +358,7 @@ async def commit_policy_import(
             })
 
     return PolicyImportResponse(
-        created=sum(1 for d in detail if d.get("ok")),
+        created=sum(1 for d in detail if d.get("ok") and not d.get("duplicate")),
         ids=created_ids,
         detail=detail,
     )

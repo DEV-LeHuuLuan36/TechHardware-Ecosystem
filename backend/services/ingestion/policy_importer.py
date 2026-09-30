@@ -30,7 +30,7 @@ import logging
 import os
 import re
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple, Tuple
 
 logger = logging.getLogger(__name__)
 
@@ -73,6 +73,28 @@ ALIASES = {
     "bac": "tiers",
     "discount tiers": "tiers",
     "discount_tiers": "tiers",
+    # Per-tier columns — when these columns appear the file uses the
+    # "one tier per row" layout described in MASTER_CONTEXT_admin_portal_v2
+    # §5 P.6. The parser groups rows by (title, product_id, effective_from)
+    # and stitches the per-row tiers into one DiscountPolicyRow.
+    "tier min qty": "tier_min_qty",
+    "tier_min_qty": "tier_min_qty",
+    "số lượng từ": "tier_min_qty",
+    "so luong tu": "tier_min_qty",
+    "min qty": "tier_min_qty",
+    "min_qty": "tier_min_qty",
+    "tier max qty": "tier_max_qty",
+    "tier_max_qty": "tier_max_qty",
+    "số lượng đến": "tier_max_qty",
+    "so luong den": "tier_max_qty",
+    "max qty": "tier_max_qty",
+    "max_qty": "tier_max_qty",
+    "tier percent": "tier_percent",
+    "tier_percent": "tier_percent",
+    "chiết khấu": "tier_percent",
+    "chiet khau": "tier_percent",
+    "percent": "tier_percent",
+    "%": "tier_percent",
 }
 
 
@@ -310,14 +332,98 @@ def parse_policy_file(
     rename = {col: _normalise_header(col) for col in df.columns}
     df = df.rename(columns=rename)
 
-    missing = required - set(df.columns)
-    if missing:
-        raise PolicyParseError(
-            "Missing required columns: " + ", ".join(sorted(missing))
-        )
+    per_tier_mode = (
+        kind == "discount_policy"
+        and {"tier_min_qty", "tier_percent"}.issubset(set(df.columns))
+    )
+    if not per_tier_mode:
+        missing = required - set(df.columns)
+        if missing:
+            raise PolicyParseError(
+                "Missing required columns: " + ", ".join(sorted(missing))
+            )
 
     rows: List[Any] = []
     errors: List[RowError] = []
+
+    # Per-tier mode for discount_policy: when the file declares
+    # tier_min_qty / tier_max_qty / tier_percent columns we group rows
+    # by (title, product_id, effective_from) and stitch tiers into a
+    # single DiscountPolicyRow. The old "tiers" cell layout keeps
+    # working because the parser falls back to _coerce_tiers when no
+    # per-tier columns are present.
+    if per_tier_mode:
+        from collections import OrderedDict
+
+        def _key(raw: Dict[str, Any]) -> Tuple[str, str, str]:
+            return (
+                (raw.get("title") or "").strip(),
+                (raw.get("product_id") or "").strip(),
+                (raw.get("effective_from") or "").strip(),
+            )
+
+        groups: "OrderedDict[Tuple[str, str, str], List[Dict[str, Any]]]" = OrderedDict()
+        for _, series in df.iterrows():
+            groups.setdefault(_key(series.to_dict()), []).append(series.to_dict())
+
+        for group_key, group_rows in groups.items():
+            title, product_id, _ = group_key
+            if not title:
+                errors.append(RowError(2, "title", "value is required (group missing title)"))
+                continue
+            tiers: List[Dict[str, Any]] = []
+            for raw in group_rows:
+                try:
+                    mn = _coerce_int(raw.get("tier_min_qty"))
+                    mx_raw = raw.get("tier_max_qty")
+                    mx = _coerce_int(mx_raw) if mx_raw not in (None, "") else None
+                    pct = _coerce_percent(raw.get("tier_percent"))
+                except Exception as exc:
+                    errors.append(RowError(0, "tier", str(exc)))
+                    continue
+                if mx is not None and mx < mn:
+                    errors.append(RowError(0, "tier", f"max_qty ({mx}) < min_qty ({mn})"))
+                    continue
+                tiers.append({"min_qty": mn, "max_qty": mx, "percent": pct})
+            if not tiers:
+                errors.append(RowError(0, "tier", f"{title}: no valid tiers"))
+                continue
+            # Validate no overlap using the same rule as the cell layout.
+            sorted_t = sorted(tiers, key=lambda x: x["min_qty"])
+            overlap = False
+            for i in range(len(sorted_t) - 1):
+                a, b = sorted_t[i], sorted_t[i + 1]
+                if a["max_qty"] is not None and a["max_qty"] >= b["min_qty"]:
+                    errors.append(
+                        RowError(
+                            0,
+                            "tier",
+                            f"{title}: overlapping tiers [{a['min_qty']}..{a['max_qty']}] and [{b['min_qty']}..]",
+                        )
+                    )
+                    overlap = True
+                    break
+            if overlap:
+                continue
+            first_raw = group_rows[0]
+            eff_from = _coerce_date(first_raw.get("effective_from"))
+            eff_to_raw = first_raw.get("effective_to")
+            eff_to = _coerce_date(eff_to_raw) if eff_to_raw not in (None, "") else None
+            rows.append(DiscountPolicyRow(
+                title=title,
+                product_ids=_coerce_list(first_raw.get("product_id")),
+                category_ids=_coerce_list(first_raw.get("category_id")),
+                tiers=tiers,
+                effective_from=eff_from,
+                effective_to=eff_to,
+            ))
+        return PolicyParseResult(
+            kind=kind,
+            rows=rows,
+            row_errors=errors,
+            detected_columns=list(df.columns),
+            row_count=len(groups),
+        )
 
     for i, (_, series) in enumerate(df.iterrows(), start=2):
         raw = series.to_dict()
