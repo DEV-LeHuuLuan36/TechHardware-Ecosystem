@@ -441,7 +441,10 @@ class KnowledgeGroupResponse(BaseModel):
     name: str
     description: str | None = None
     document_count: int = 0
-    created_at: datetime
+    # ``created_at`` was added later than the first knowledge-group
+    # row, so legacy rows can have it absent. Optional keeps the API
+    # contract the same while letting older groups still surface.
+    created_at: datetime | None = None
 
 class KnowledgePromptCreate(BaseModel):
     name: str
@@ -464,6 +467,7 @@ class KnowledgeItemResponse(BaseModel):
     prompt_name: str
     question: str
     answer: str
+    status: str = "Draft"
     created_at: datetime
 
 class KnowledgeMatrixResponse(BaseModel):

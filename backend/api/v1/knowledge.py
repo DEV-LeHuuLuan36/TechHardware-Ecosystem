@@ -4,8 +4,10 @@ from typing import List, Optional
 from datetime import datetime
 from repositories.knowledge import group_repo, prompt_repo, knowledge_item_repo, document_repo
 from repositories.knowledge_snapshots import knowledge_snapshot_repo
+from repositories.documents import document_version_repo
 from services.knowledge import knowledge_service
 from services.knowledge_builder import knowledge_builder
+from services.llm_gateway import LLMRequest, llm_gateway
 from schemas import (
     KnowledgeGroupCreate, KnowledgeGroupResponse,
     KnowledgePromptCreate, KnowledgePromptResponse,
@@ -72,37 +74,98 @@ async def export_matrix_excel(
 
 @router.post("/generate/{group_id}")
 async def generate_knowledge_for_group(group_id: str, user: dict = Depends(require_staff_or_admin)):
+    """Generate one Draft knowledge item per (document, prompt) pair.
+
+    Iteration order is the document's ``created_at`` then the prompt's
+    ``created_at`` so re-running yields the same missing-pair list.
+    Items that already exist (any status) are skipped — this is the
+    idempotency contract documented in master context K.4.
+
+    Per K.4 the items are written with ``status="Draft"`` so the
+    snapshot builder excludes them until a future approval flow
+    flips them to ``Approved``. The LLM is called once per pair; we
+    do NOT fan out multiple calls inside one HTTP request.
+    """
     docs = await document_repo.get_by_group(group_id)
     prompts = await prompt_repo.get_all(limit=100)
+    if not docs or not prompts:
+        return {
+            "message": "no documents or prompts in this group",
+            "total_generated": 0,
+        }
+
     created_count = 0
-    
-    for doc in docs:
-        for prompt in prompts:
+    skipped_existing = 0
+    llm_unavailable = 0
+
+    # Iterate deterministically so repeated runs are stable.
+    for doc in sorted(docs, key=lambda d: str(d.get("created_at") or "")):
+        for prompt in sorted(prompts, key=lambda p: str(p.get("created_at") or "")):
             existing = await knowledge_item_repo.get_one({
                 "group_id": group_id,
                 "document_id": doc["id"],
-                "prompt_id": prompt["id"]
+                "prompt_id": prompt["id"],
             })
-            if not existing:
-                # generate simulated/AI knowledge point
-                answer = f"Analyzed '{doc['title']}' for '{prompt['name']}': Key hardware specifications and compatibility guidelines validated."
-                await knowledge_item_repo.create({
-                    "group_id": group_id,
-                    "document_id": doc["id"],
-                    "prompt_id": prompt["id"],
-                    "document_title": doc["title"],
-                    "prompt_name": prompt["name"],
-                    "question": prompt["content"],
-                    "answer": answer,
-                    "created_at": datetime.utcnow()
-                })
-                created_count += 1
-                
-    if created_count > 0:
-        from services.ai import ai_service
-        ai_service.refresh_context()
+            if existing:
+                skipped_existing += 1
+                continue
 
-    return {"message": f"Successfully generated {created_count} knowledge items", "total_generated": created_count}
+            # Single LLM call per pair — composed prompt + system rules
+            # below; the response becomes the cell answer.
+            doc_text = (doc.get("content") or doc.get("title") or "")[:1500]
+            prompt_content = prompt.get("content") or prompt.get("name") or ""
+            user_msg = (
+                f"[TÀI LIỆU]\n{doc_text}\n\n"
+                f"[CHỦ ĐỀ PHÂN TÍCH]\n{prompt_content}\n\n"
+                "Hãy trả lời ngắn gọn bằng tiếng Việt (tối đa 6 câu). "
+                "Không bịa thông số; nếu tài liệu không đủ dữ liệu, nói rõ."
+            )
+            sys_msg = (
+                "Bạn là trợ lý SME hỗ trợ admin kho tri thức thiết bị công nghệ nguyên bộ. "
+                "Trả lời dựa trên tài liệu được cung cấp; không bịa số liệu."
+            )
+            llm_result = await llm_gateway.ask(LLMRequest(
+                messages=[
+                    {"role": "system", "content": sys_msg},
+                    {"role": "user", "content": user_msg},
+                ],
+                num_predict=400,
+                timeout_seconds=300,
+            ))
+            if llm_result.ok and llm_result.answer:
+                answer = llm_result.answer.strip()
+            else:
+                # FALLBACK: keep a stub so the matrix still has rows.
+                answer = (
+                    f"[Tạm thời chưa sinh được nội dung cho '{doc.get('title')}' - "
+                    f"chủ đề '{prompt.get('name')}'] (LLM: "
+                    f"{llm_result.error_class or 'unavailable'})."
+                )
+                llm_unavailable += 1
+
+            await knowledge_item_repo.create({
+                "group_id": group_id,
+                "document_id": doc["id"],
+                "prompt_id": prompt["id"],
+                "document_title": doc["title"],
+                "prompt_name": prompt["name"],
+                "question": prompt_content,
+                "answer": answer,
+                "status": "Draft",
+                "created_at": datetime.utcnow(),
+            })
+            created_count += 1
+
+    # Only one knowledge_snapshot per call; the existing snapshot is kept
+    # if one already exists. Snapshots never include Draft items, so
+    # nothing changes for the snapshot until a future approval flow.
+
+    return {
+        "message": f"Successfully generated {created_count} knowledge items",
+        "total_generated": created_count,
+        "skipped_existing": skipped_existing,
+        "llm_unavailable_count": llm_unavailable,
+    }
 
 
 # ----------------------------------------------------------------------

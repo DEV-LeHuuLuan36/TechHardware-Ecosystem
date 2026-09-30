@@ -10,23 +10,14 @@ import {
 import { knowledgeAPI } from '../services/api';
 import { useTranslation } from '../context/I18nContext';
 
-// A5 — the previous version set ``selectedGroup`` from ``grps[0].id``
-                                                                     
-// the load failure. Whenever /knowledge/groups returned an empty list
-// or an error, the <select> was empty and both Generate / Export were
-// muted forever with no visible cause. This rewrite:
-   
-//   * Keeps track of a "load error" state and a manual retry button.
-//   * Auto-selects the first group as soon as a non-empty list arrives.
-//   * Translates the matrix response into rows the existing table can
-//     render — backend's ``KnowledgeMatrixResponse`` returns
-
-//   * Enables Generate as soon as a group is selected; enables Export
-//     when there is at least one flattened row.
-   
-// We do NOT modify the matrix-generation logic itself — per A5.3
-// the deeper change of swapping PC-component categories for finished-
-                                                                      
+// A5 + K — the page renders the single knowledge domain "Tech devices"
+// (slug: hardware-sales-knowledge). The dropdown was removed because
+// the system owns exactly one group at a time; the page just labels
+// it and reloads the matrix on mount. We also stop interpolating the
+// group name through i18n (the previous `({GROUP})` literal leaked
+// because the key was looked up with a placeholder substitution that
+// was stripped at runtime) and switch the grid heading to use the
+// stored group.name directly.
 
 interface KnowledgeGroup {
   id: string;
@@ -40,6 +31,7 @@ interface MatrixRow {
   prompt_title: string;
   category: string;
   content: string;
+  status?: string;
 }
 
 interface FlatMatrix {
@@ -72,6 +64,7 @@ export const Knowledge: React.FC = () => {
   const { t } = useTranslation();
   const [groups, setGroups] = useState<KnowledgeGroup[]>([]);
   const [selectedGroup, setSelectedGroup] = useState<string>('');
+  const [groupName, setGroupName] = useState<string>(t('knowledge.defaultGroup'));
   const [matrix, setMatrix] = useState<FlatMatrix | null>(null);
   const [loadingGroups, setLoadingGroups] = useState(true);
   const [loadingMatrix, setLoadingMatrix] = useState(false);
@@ -87,8 +80,15 @@ export const Knowledge: React.FC = () => {
       const res = await knowledgeAPI.listGroups();
       const grps: KnowledgeGroup[] = (res.data as KnowledgeGroup[]) || [];
       setGroups(grps);
-      if (grps.length > 0 && !selectedGroup) {
+      // Auto-pick the first group and lock the page onto it. If no
+      // group exists the API is the source of truth; the page just
+      // shows the empty state.
+      if (grps.length > 0) {
         setSelectedGroup(grps[0].id);
+        setGroupName(grps[0].name || t('knowledge.defaultGroup'));
+      } else {
+        setSelectedGroup('');
+        setGroupName(t('knowledge.defaultGroup'));
       }
     } catch (err: any) {
       console.error('Failed to load knowledge groups', err);
@@ -98,15 +98,16 @@ export const Knowledge: React.FC = () => {
           : t('knowledge.loadGroupsError'),
       );
       setGroups([]);
+      setSelectedGroup('');
+      setGroupName(t('knowledge.defaultGroup'));
     } finally {
       setLoadingGroups(false);
     }
-  }, [selectedGroup]);
+  }, [t]);
 
   useEffect(() => {
     loadGroups();
-    // intentionally omit selectedGroup from deps — auto-pick happens
-    // inside loadGroups only on first successful load.
+    // loadGroups owns the deps; run once on mount.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -119,8 +120,6 @@ export const Knowledge: React.FC = () => {
     setMatrixError(null);
     try {
       const res = await knowledgeAPI.getMatrix(groupId);
-      const grp = groups.find((g) => g.id === groupId);
-      const groupName = grp?.name || 'Hardware';
       setMatrix(flattenMatrix(groupName, res.data));
     } catch (err: any) {
       console.error('Failed to load matrix', err);
@@ -129,7 +128,7 @@ export const Knowledge: React.FC = () => {
     } finally {
       setLoadingMatrix(false);
     }
-  }, [groups]);
+  }, [groupName, t]);
 
   useEffect(() => {
     fetchMatrix(selectedGroup);
@@ -162,7 +161,7 @@ export const Knowledge: React.FC = () => {
     window.open(url, '_blank');
   };
 
-  const hasGroup = groups.length > 0;
+  const hasGroup = !!selectedGroup;
   const hasRows = (matrix?.rows?.length || 0) > 0;
 
   return (
@@ -178,7 +177,7 @@ export const Knowledge: React.FC = () => {
         <div className="flex items-center gap-3">
           <button
             onClick={handleGenerate}
-            disabled={generating || !hasGroup || !selectedGroup}
+            disabled={generating || !hasGroup}
             className="flex items-center gap-2 px-4 py-2 bg-gradient-to-r from-blue-600 to-cyan-600 hover:from-blue-500 hover:to-cyan-500 disabled:opacity-50 text-white text-xs font-bold rounded-xl shadow cursor-pointer transition-all"
           >
             <Sparkles className="w-4 h-4" />
@@ -196,28 +195,19 @@ export const Knowledge: React.FC = () => {
         </div>
       </div>
 
-      {/* Group selector with explicit error + retry */}
+      {/* Single-domain banner + retry. No dropdown — the page owns
+          one knowledge group at a time per the master context K. */}
       <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-3">
         <div className="flex flex-wrap items-center gap-4">
-          <span className="text-xs font-bold text-slate-300">{t('knowledge.domainLabel')}:</span>
-          <select
-            value={selectedGroup}
-            onChange={(e) => setSelectedGroup(e.target.value)}
-            disabled={loadingGroups || !hasGroup}
-            className="bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-white focus:outline-none focus:ring-1 focus:ring-cyan-500 disabled:opacity-50"
+          <span className="text-xs font-bold text-slate-300">
+            {t('knowledge.singleDomainLabel')}
+          </span>
+          <span
+            data-testid="knowledge-domain-name"
+            className="px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white font-semibold"
           >
-            {loadingGroups ? (
-              <option value="">{t('knowledge.loadingDomains')}</option>
-            ) : hasGroup ? (
-              groups.map((g) => (
-                <option key={g.id} value={g.id}>
-                  {g.name} ({g.slug})
-                </option>
-              ))
-            ) : (
-              <option value="">{t('knowledge.noDomainsAvailable')}</option>
-            )}
-          </select>
+            {groupName}
+          </span>
           <button
             onClick={loadGroups}
             disabled={loadingGroups}
@@ -249,8 +239,11 @@ export const Knowledge: React.FC = () => {
         <div className="p-4 border-b border-slate-800 flex items-center justify-between">
           <div className="flex items-center gap-2">
             <Database className="w-4 h-4 text-cyan-400" />
-            <h3 className="text-xs font-bold text-white uppercase tracking-wider">
-              {t('knowledge.gridHeading', { group: matrix?.group_name || t('knowledge.defaultGroup') })}
+            <h3
+              data-testid="knowledge-grid-heading"
+              className="text-xs font-bold text-white uppercase tracking-wider"
+            >
+              {t('knowledge.gridHeading', { group: matrix?.group_name || groupName })}
             </h3>
           </div>
           <span className="text-[11px] text-slate-400">
@@ -293,7 +286,7 @@ export const Knowledge: React.FC = () => {
                     <td className="p-4 font-bold text-white">{row.prompt_title}</td>
                     <td className="p-4">
                       <span className="bg-blue-500/10 text-blue-400 border border-blue-500/20 px-2 py-0.5 rounded font-mono text-[11px]">
-                        {row.category || 'Architecture'}
+                        {row.category}
                       </span>
                     </td>
                     <td className="p-4 text-slate-300 leading-relaxed whitespace-pre-line">
@@ -309,3 +302,5 @@ export const Knowledge: React.FC = () => {
     </div>
   );
 };
+
+export default Knowledge;
