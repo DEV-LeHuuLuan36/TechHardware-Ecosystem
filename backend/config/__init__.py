@@ -1,6 +1,5 @@
+"""Backend configuration package.
 
-
-
-from config.llm import B_EFF, OLLAMA_NUM_CTX, R_RESERVE, describe_budget
-
-__all__ = ["OLLAMA_NUM_CTX", "R_RESERVE", "B_EFF", "describe_budget"]
+Re-exports the public lookup abbreviation tables so callers can
+``from backend.config import abbreviation``.
+"""

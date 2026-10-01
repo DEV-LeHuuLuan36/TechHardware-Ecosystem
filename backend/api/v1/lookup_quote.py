@@ -65,6 +65,7 @@ class LookupResponse(BaseModel):
     query: str
     items: List[ProductOut]
     elapsed_ms: int
+    did_you_mean: str | None = None
 
 
 class QuoteRequest(BaseModel):
@@ -167,104 +168,17 @@ def _product_to_out(doc: Dict[str, Any], matched_sku: Optional[str] = None) -> P
 
 
 async def _search_products(query: str, limit: int = 5) -> List[Dict[str, Any]]:
-    """Text-based product search.
+    """Text-based product search used by the quote endpoint.
 
-    Strategy:
-      1. Run the shared entity extractor to detect product keywords,
-         storage tokens, colour tokens.
-      2. Pull a short candidate list by matching the normalised query
-         against name/brand/model_family/short_desc (case + diacritic
-         insensitive).
-      3. Rank candidates: SKU match > product-keyword overlap > name
-         substring > description substring.
-      4. Cap at ``limit`` and return only products with at least one
-         variant.
+    Reuses the abbreviation-aware engine so ``iPhone 18 Pro 256GB``
+    and ``ip18pm 256gb`` resolve to the same product / variant.
     """
-    raw = (query or "").strip()
-    if not raw:
+    from services.product_search import search_products
+
+    if not (query or "").strip():
         return []
-    entities = extract(raw)
-    keywords: List[str] = [k for k in (entities.product_keywords or []) if k]
-
-    norm = _normalize(raw)
-    # Strip storage tokens like "256GB", "1 TB" from the search string
-    # so they don't accidentally narrow the text match.
-    cleaned_for_text = re.sub(r"\b\d{1,4}\s*(gb|tb)\b", " ", norm)
-    cleaned_for_text = re.sub(r"\s+", " ", cleaned_for_text).strip()
-
-    candidate_filter: Dict[str, Any] = {}
-    if cleaned_for_text:
-        # Escape regex meta-characters from the user's query.
-        pattern = re.escape(cleaned_for_text)
-        candidate_filter["$or"] = [
-            {"name": {"$regex": pattern, "$options": "i"}},
-            {"model_family": {"$regex": pattern, "$options": "i"}},
-            {"brand": {"$regex": pattern, "$options": "i"}},
-            {"short_desc": {"$regex": pattern, "$options": "i"}},
-            {"description": {"$regex": pattern, "$options": "i"}},
-        ]
-    else:
-        candidate_filter["status"] = "Active"
-
-    repo = product_repo
-    cursor = (
-        repo.collection.find(candidate_filter)
-        .limit(40)  # cap pre-rank scan
-    )
-    docs: List[Dict[str, Any]] = []
-    async for doc in cursor:
-        docs.append(doc)
-    if not docs and cleaned_for_text:
-        # Fallback: split on whitespace, require ALL terms to appear
-        # somewhere in the document. This catches "iPhone 18 Pro 256GB"
-        # even if a tokenised regex misses because of case fold.
-        terms = [t for t in cleaned_for_text.split(" ") if len(t) >= 2]
-        if terms:
-            and_filter = []
-            for t in terms:
-                pat = re.escape(t)
-                and_filter.append({
-                    "$or": [
-                        {"name": {"$regex": pat, "$options": "i"}},
-                        {"model_family": {"$regex": pat, "$options": "i"}},
-                        {"brand": {"$regex": pat, "$options": "i"}},
-                        {"sku": {"$regex": pat, "$options": "i"}},
-                    ]
-                })
-            cursor = repo.collection.find({"$and": and_filter}).limit(40)
-            docs = [d async for d in cursor]
-
-    # Filter: must have at least one variant.
-    docs = [d for d in docs if d.get("variants")]
-
-    def score(doc: Dict[str, Any]) -> int:
-        s = 0
-        name_n = _normalize(doc.get("name") or "")
-        model_n = _normalize(doc.get("model_family") or "")
-        brand_n = _normalize(doc.get("brand") or "")
-        sku = _normalize(doc.get("sku") or "")
-        if cleaned_for_text and cleaned_for_text in name_n:
-            s += 50
-        if cleaned_for_text and cleaned_for_text in model_n:
-            s += 30
-        if cleaned_for_text and cleaned_for_text in brand_n:
-            s += 10
-        if any(kw.lower() in name_n for kw in keywords):
-            s += 15
-        if any(kw.lower() in model_n for kw in keywords):
-            s += 10
-        for term in cleaned_for_text.split(" "):
-            if len(term) >= 2 and term in name_n:
-                s += 3
-            if len(term) >= 2 and term in model_n:
-                s += 2
-        # Exact SKU match wins outright.
-        if any(t.upper() in sku.upper() for t in (entities.sku_mentions or [])):
-            s += 100
-        return s
-
-    docs.sort(key=score, reverse=True)
-    return docs[:limit]
+    search = await search_products(product_repo, query, limit=limit)
+    return [hit.doc for hit in search.items]
 
 
 # ---------------------------------------------------------------------------
@@ -281,19 +195,32 @@ async def lookup_products(
     limit: int = Query(default=5, ge=1, le=20),
     _user: dict = Depends(get_current_user),
 ) -> LookupResponse:
+    """Abbreviation-aware live product lookup.
+
+    Uses :func:`services.product_search.search_products` (no LLM,
+    < 300 ms) to tokenise the query, expand ``ip18pm128`` shortcuts
+    into ``iphone 18 pro max 128GB``, AND-match every surviving token
+    against name/brand/model/variant fields, and rank by exact model
+    line first.
+    """
+    from services.product_search import search_products
+
     t0 = time.perf_counter()
     entities = extract(q)
-    docs = await _search_products(q, limit=limit)
+    search = await search_products(product_repo, q, limit=limit)
     items: List[ProductOut] = []
-    for d in docs:
-        sku = _resolve_variant_sku(
-            d,
-            storage=entities.storage or [],
-            colors=entities.colors or [],
-        )
-        items.append(_product_to_out(d, matched_sku=sku))
+    for hit in search.items:
+        items.append(_product_to_out(
+            hit.doc,
+            matched_sku=hit.matched_variant_sku,
+        ))
     elapsed_ms = int((time.perf_counter() - t0) * 1000)
-    return LookupResponse(query=q, items=items, elapsed_ms=elapsed_ms)
+    return LookupResponse(
+        query=q,
+        items=items,
+        elapsed_ms=elapsed_ms,
+        did_you_mean=search.did_you_mean,
+    )
 
 
 async def _find_variant_by_sku(doc: Dict[str, Any], sku: str) -> Optional[Dict[str, Any]]:

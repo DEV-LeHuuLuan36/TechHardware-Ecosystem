@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 // Sales product lookup page — text-based, no LLM, no pricing.
 import { useSearchParams } from 'react-router-dom';
 import {
@@ -8,6 +8,9 @@ import {
   Sparkles,
   CheckCircle2,
   XCircle,
+  ChevronDown,
+  ChevronRight,
+  AlertTriangle,
 } from 'lucide-react';
 
 import { lookupAPI, getErrorMessage } from '../services/api';
@@ -38,12 +41,22 @@ interface LookupResponse {
   query: string;
   items: ProductRow[];
   elapsed_ms: number;
+  did_you_mean: string | null;
 }
+
+interface CapacityGroup {
+  capacity: string;
+  variants: VariantRow[];
+  total: number | null;
+  matched: boolean;
+}
+
+const PAGE_SIZE = 20;
+const MIN_CHARS = 2;
+const DEBOUNCE_MS = 300;
 
 function fmtPrice(v: number | null | undefined): string {
   if (v === null || v === undefined) return '—';
-  // Việt nam đồng — VND doesn't carry decimals, but the data does.
-  // Match the format used by the rest of the sales portal.
   const n = Number(v);
   if (!Number.isFinite(n)) return '—';
   return n.toLocaleString('vi-VN');
@@ -56,14 +69,71 @@ function fmtStock(v: number | null | undefined): string {
   return n.toLocaleString('vi-VN');
 }
 
+function groupByCapacity(
+  variants: VariantRow[],
+  matchedSku: string | null,
+): CapacityGroup[] {
+  const groups = new Map<string, VariantRow[]>();
+  for (const v of variants) {
+    const key = v.storage || '—';
+    const arr = groups.get(key) ?? [];
+    arr.push(v);
+    groups.set(key, arr);
+  }
+  const out: CapacityGroup[] = [];
+  for (const [capacity, rows] of groups) {
+    const totalKnown = rows.every((r) => r.stock_qty !== null && r.stock_qty !== undefined);
+    const sum = totalKnown
+      ? rows.reduce((acc, r) => acc + (r.stock_qty ?? 0), 0)
+      : null;
+    out.push({
+      capacity,
+      variants: rows,
+      total: sum,
+      matched: rows.some((r) => r.sku === matchedSku),
+    });
+  }
+  out.sort((a, b) => {
+    const na = parseCapacity(a.capacity);
+    const nb = parseCapacity(b.capacity);
+    return na - nb;
+  });
+  return out;
+}
+
+function parseCapacity(token: string): number {
+  if (!token) return 0;
+  const m = /(\d+)\s*(TB|GB)/i.exec(token);
+  if (!m) return 0;
+  const n = parseInt(m[1], 10);
+  return m[2].toUpperCase() === 'TB' ? n * 1024 : n;
+}
+
+function stockBadge(qty: number | null | undefined): { label: string; tone: string } {
+  if (qty === null || qty === undefined) {
+    return { label: 'Chưa có số liệu', tone: 'bg-slate-700/40 text-slate-300 border-slate-600/40' };
+  }
+  if (qty <= 0) {
+    return { label: 'Hết hàng', tone: 'bg-rose-500/15 text-rose-300 border-rose-500/30' };
+  }
+  return {
+    label: `Còn ${qty.toLocaleString('vi-VN')}`,
+    tone: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30',
+  };
+}
+
 export const ProductLookup: React.FC = () => {
   const { t } = useTranslation();
   const [params, setParams] = useSearchParams();
   const initialQ = params.get('q') ?? '';
   const [query, setQuery] = useState<string>(initialQ);
+  const [submittedQuery, setSubmittedQuery] = useState<string>(initialQ);
   const [searching, setSearching] = useState(false);
   const [data, setData] = useState<LookupResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [didYouMean, setDidYouMean] = useState<string | null>(null);
+  // Pagination — show top N, expand by PAGE_SIZE on click.
+  const [showCount, setShowCount] = useState<number>(PAGE_SIZE);
   // AI short-answer state (L.3).
   const [aiAnswer, setAiAnswer] = useState<string | null>(null);
   const [aiBusy, setAiBusy] = useState(false);
@@ -74,19 +144,33 @@ export const ProductLookup: React.FC = () => {
   // In-flight request id so we can drop stale responses.
   const reqIdRef = useRef<number>(0);
   const aiReqIdRef = useRef<number>(0);
+  const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
   const runSearch = useCallback(
-    async (text: string) => {
+    async (text: string, opts: { showAi: boolean }) => {
       const trimmed = text.trim();
-      if (!trimmed) return;
+      if (trimmed.length < MIN_CHARS) {
+        setData(null);
+        setError(null);
+        setDidYouMean(null);
+        setAiAnswer(null);
+        setAiBusy(false);
+        return;
+      }
       const myReq = ++reqIdRef.current;
       setSearching(true);
       setError(null);
       try {
-        const res = await lookupAPI.products(trimmed, 5);
+        const res = await lookupAPI.products(trimmed, PAGE_SIZE);
         if (myReq !== reqIdRef.current) return; // stale
-        setData(res.data as LookupResponse);
+        const payload = res.data as LookupResponse;
+        setData(payload);
+        setDidYouMean(payload.did_you_mean ?? null);
+        setShowCount(PAGE_SIZE);
+        if (opts.showAi) {
+          void runAI(trimmed, payload.items);
+        }
       } catch (e) {
         if (myReq !== reqIdRef.current) return;
         setData(null);
@@ -95,7 +179,8 @@ export const ProductLookup: React.FC = () => {
         if (myReq === reqIdRef.current) setSearching(false);
       }
     },
-    [t]
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [t],
   );
 
   // Spec L.3: ask the AI for a short summary of the top 3 products.
@@ -134,36 +219,66 @@ export const ProductLookup: React.FC = () => {
         if (myReq === aiReqIdRef.current) setAiBusy(false);
       }
     },
-    [t]
+    [t],
   );
 
-  // Auto-run when the header search redirected with ?q=
+  // Auto-run once on mount if header redirected with ?q=.
   useEffect(() => {
-    if (initialQ && !data) {
-      void runSearch(initialQ);
+    if (initialQ && initialQ.length >= MIN_CHARS) {
+      void runSearch(initialQ, { showAi: true });
     }
-    // We deliberately want to fire once on first mount with a query.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Whenever the lookup result changes, kick off an AI answer for the
-  // top 3 products. Cancels the in-flight AI call on every re-run via
-  // aiReqIdRef.
+  // Debounced live search while typing — but NEVER trigger the AI
+  // route during typing. The user must press Enter / hit the button
+  // to call the AI summary endpoint.
   useEffect(() => {
-    if (data && data.items.length > 0) {
-      void runAI(data.query, data.items);
-    } else if (data && data.items.length === 0) {
-      setAiAnswer(null);
+    if (debounceRef.current) clearTimeout(debounceRef.current);
+    const trimmed = query.trim();
+    if (trimmed === submittedQuery.trim()) {
+      return;
     }
-  }, [data, runAI]);
+    if (trimmed.length < MIN_CHARS) {
+      setData(null);
+      setError(null);
+      setDidYouMean(null);
+      setAiAnswer(null);
+      setAiBusy(false);
+      return;
+    }
+    debounceRef.current = setTimeout(() => {
+      void runSearch(trimmed, { showAi: false });
+    }, DEBOUNCE_MS);
+    return () => {
+      if (debounceRef.current) clearTimeout(debounceRef.current);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [query]);
 
   const onSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = query.trim();
     if (!trimmed) return;
+    setSubmittedQuery(trimmed);
     setParams({ q: trimmed }, { replace: true });
-    void runSearch(trimmed);
+    if (debounceRef.current) clearTimeout(debounceRef.current);
+    void runSearch(trimmed, { showAi: true });
   };
+
+  const onPickSuggestion = (suggestion: string) => {
+    setQuery(suggestion);
+    setSubmittedQuery(suggestion);
+    setParams({ q: suggestion }, { replace: true });
+    void runSearch(suggestion, { showAi: true });
+  };
+
+  const visibleItems = useMemo(() => {
+    if (!data) return [];
+    return data.items.slice(0, showCount);
+  }, [data, showCount]);
+
+  const hasMore = data ? data.items.length > showCount : false;
 
   return (
     <div className="max-w-6xl mx-auto px-4 py-8 space-y-6">
@@ -222,7 +337,7 @@ export const ProductLookup: React.FC = () => {
           <span>{error}</span>
           <button
             type="button"
-            onClick={() => runSearch(query)}
+            onClick={() => runSearch(query, { showAi: true })}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-red-500/20 hover:bg-red-500/30 text-red-200 text-xs font-semibold"
           >
             <RefreshCw className="w-3.5 h-3.5" /> {t('products.errorRetry')}
@@ -238,6 +353,16 @@ export const ProductLookup: React.FC = () => {
           <XCircle className="w-8 h-8 text-slate-500 mx-auto" />
           <p className="text-slate-200 font-semibold">{t('products.empty')}</p>
           <p className="text-xs text-slate-400">{t('products.emptyHint')}</p>
+          {didYouMean && (
+            <button
+              type="button"
+              onClick={() => onPickSuggestion(didYouMean)}
+              className="mt-3 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-amber-500/10 border border-amber-500/30 text-amber-200 text-xs font-semibold hover:bg-amber-500/20"
+            >
+              <AlertTriangle className="w-3.5 h-3.5" />
+              {t('products.didYouMean', { suggestion: didYouMean })}
+            </button>
+          )}
         </div>
       )}
 
@@ -248,73 +373,59 @@ export const ProductLookup: React.FC = () => {
             {typeof data.elapsed_ms === 'number' ? ` · ${data.elapsed_ms}ms` : ''}
           </p>
           <ul className="space-y-4">
-            {data.items.map((p) => (
-              <li
-                key={p.id}
-                className="bg-slate-900/40 border border-slate-800 rounded-xl p-5 space-y-3"
-              >
-                <div className="flex flex-wrap items-baseline justify-between gap-2">
-                  <div>
-                    <h2 className="text-base font-semibold text-white">{p.name}</h2>
-                    <p className="text-xs text-slate-400">
-                      {[p.brand, p.category_id].filter(Boolean).join(' · ')}
-                    </p>
+            {visibleItems.map((p) => {
+              const groups = groupByCapacity(p.variants, p.matched_variant_sku);
+              const totalAll = (() => {
+                const known = p.variants.filter((v) => v.stock_qty !== null && v.stock_qty !== undefined);
+                if (known.length !== p.variants.length) return null;
+                return known.reduce((acc, v) => acc + (v.stock_qty ?? 0), 0);
+              })();
+              return (
+                <li
+                  key={p.id}
+                  className="bg-slate-900/40 border border-slate-800 rounded-xl p-5 space-y-3"
+                >
+                  <div className="flex flex-wrap items-baseline justify-between gap-2">
+                    <div>
+                      <h2 className="text-base font-semibold text-white">{p.name}</h2>
+                      <p className="text-xs text-slate-400">
+                        {[p.brand, p.category_id].filter(Boolean).join(' · ')}
+                        {totalAll !== null
+                          ? ` · ${t('products.totalStock', { qty: totalAll.toLocaleString('vi-VN') })}`
+                          : ''}
+                      </p>
+                    </div>
+                    {p.warranty_months ? (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-blue-500/10 border border-blue-500/30 text-blue-300 text-[10px] font-semibold">
+                        {t('products.warrantyMonths', { months: p.warranty_months })}
+                      </span>
+                    ) : null}
                   </div>
-                  {p.matched_variant_sku && (
-                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-[10px] font-semibold">
-                      <CheckCircle2 className="w-3 h-3" />
-                      {t('products.variantMatch')}: {p.matched_variant_sku}
-                    </span>
-                  )}
-                </div>
-                <div className="overflow-x-auto">
-                  <table className="w-full text-xs text-left">
-                    <thead className="text-[10px] uppercase tracking-wide text-slate-400">
-                      <tr>
-                        <th className="px-2 py-1.5">{t('products.colStorage')}</th>
-                        <th className="px-2 py-1.5">{t('products.colColor')}</th>
-                        <th className="px-2 py-1.5">{t('products.colRegion')}</th>
-                        <th className="px-2 py-1.5 text-right">{t('products.colListPrice')}</th>
-                        <th className="px-2 py-1.5 text-right">{t('products.colStock')}</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-800">
-                      {p.variants.map((v) => {
-                        const isMatch = v.sku === p.matched_variant_sku;
-                        return (
-                          <tr
-                            key={v.sku}
-                            className={isMatch ? 'bg-emerald-500/5' : undefined}
-                          >
-                            <td className="px-2 py-1.5 text-slate-100">
-                              {v.storage ?? '—'}
-                            </td>
-                            <td className="px-2 py-1.5 text-slate-100">
-                              {v.color ?? '—'}
-                            </td>
-                            <td className="px-2 py-1.5 text-slate-100">
-                              {v.region ?? '—'}
-                            </td>
-                            <td className="px-2 py-1.5 text-right text-slate-100">
-                              {fmtPrice(v.list_price)}
-                            </td>
-                            <td className="px-2 py-1.5 text-right text-slate-100">
-                              {fmtStock(v.stock_qty)}
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-                <p className="text-xs text-slate-400">
-                  {p.warranty_months
-                    ? t('products.warrantyMonths', { months: p.warranty_months })
-                    : t('products.warrantyNA')}
-                </p>
-              </li>
-            ))}
+
+                  <div className="space-y-2">
+                    {groups.map((g) => (
+                      <CapacityGroupRow
+                        key={g.capacity + g.variants[0]?.sku}
+                        group={g}
+                      />
+                    ))}
+                  </div>
+                </li>
+              );
+            })}
           </ul>
+          {hasMore && (
+            <div className="flex justify-center">
+              <button
+                type="button"
+                onClick={() => setShowCount((n) => n + PAGE_SIZE)}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-sm font-semibold border border-slate-700"
+              >
+                <ChevronDown className="w-4 h-4" />
+                {t('products.showMore')}
+              </button>
+            </div>
+          )}
         </div>
       )}
 
@@ -330,7 +441,7 @@ export const ProductLookup: React.FC = () => {
           {aiBusy && (
             <div className="flex items-center gap-2 text-xs text-slate-400">
               <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              {aiError ?? t('products.aiRunning')}
+              {t('products.aiRunning')}
             </div>
           )}
           {aiError && !aiBusy && (
@@ -356,6 +467,77 @@ export const ProductLookup: React.FC = () => {
           )}
           <p className="text-[10px] text-slate-500 italic">{t('products.aiDisclaimer')}</p>
         </section>
+      )}
+    </div>
+  );
+};
+
+interface CapacityGroupRowProps {
+  group: CapacityGroup;
+}
+
+const CapacityGroupRow: React.FC<CapacityGroupRowProps> = ({ group }) => {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState<boolean>(group.matched);
+  const badge = stockBadge(group.total);
+  return (
+    <div
+      className={`rounded-lg border ${
+        group.matched
+          ? 'border-cyan-500/40 bg-cyan-500/5'
+          : 'border-slate-800 bg-slate-950/40'
+      }`}
+    >
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        className="w-full flex items-center justify-between gap-2 px-3 py-2 text-left"
+      >
+        <div className="flex items-center gap-2">
+          {open ? (
+            <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+          ) : (
+            <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+          )}
+          <span className="text-sm font-semibold text-slate-100">{group.capacity}</span>
+          {group.matched && (
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-[10px] font-semibold">
+              <CheckCircle2 className="w-3 h-3" />
+              {t('products.variantMatch')}
+            </span>
+          )}
+        </div>
+        <span
+          className={`text-[10px] px-2 py-0.5 rounded-full border font-semibold ${badge.tone}`}
+        >
+          {badge.label}
+        </span>
+      </button>
+      {open && (
+        <div className="overflow-x-auto border-t border-slate-800">
+          <table className="w-full text-xs text-left">
+            <thead className="text-[10px] uppercase tracking-wide text-slate-400">
+              <tr>
+                <th className="px-3 py-1.5">{t('products.colColor')}</th>
+                <th className="px-3 py-1.5">{t('products.colRegion')}</th>
+                <th className="px-3 py-1.5 text-right">{t('products.colListPrice')}</th>
+                <th className="px-3 py-1.5 text-right">{t('products.colStock')}</th>
+                <th className="px-3 py-1.5">{t('products.colSku')}</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-800">
+              {group.variants.map((v) => (
+                  <tr key={v.sku}>
+                    <td className="px-3 py-1.5 text-slate-100">{v.color ?? '—'}</td>
+                    <td className="px-3 py-1.5 text-slate-100">{v.region ?? '—'}</td>
+                    <td className="px-3 py-1.5 text-right text-slate-100">{fmtPrice(v.list_price)}</td>
+                    <td className="px-3 py-1.5 text-right text-slate-100">{fmtStock(v.stock_qty)}</td>
+                    <td className="px-3 py-1.5 text-slate-300 font-mono text-[10px]">{v.sku}</td>
+                  </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       )}
     </div>
   );
