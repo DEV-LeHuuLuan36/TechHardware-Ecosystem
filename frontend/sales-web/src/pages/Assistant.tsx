@@ -138,7 +138,7 @@ export const Assistant: React.FC = () => {
   };
 
   return (
-    <div className="max-w-4xl mx-auto px-4 py-8 space-y-4">
+    <div className="max-w-4xl mx-auto px-4 py-6 w-full flex flex-col flex-1 min-h-0">
       <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-5 flex items-start gap-4">
         <div className="w-12 h-12 rounded-xl bg-gradient-to-br from-blue-600 via-indigo-600 to-cyan-500 flex items-center justify-center text-white shadow-lg shadow-blue-500/20 shrink-0">
           <Bot className="w-6 h-6" />
@@ -185,7 +185,7 @@ export const Assistant: React.FC = () => {
         </div>
       )}
 
-      <div className="space-y-3">
+      <div className="flex-1 min-h-0 overflow-y-auto pr-1 space-y-3 mt-4">
         {turns.map((turn, idx) => (
           <div
             key={idx}
@@ -291,7 +291,7 @@ export const Assistant: React.FC = () => {
       </div>
 
       {error && (
-        <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-xs text-rose-300">
+        <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-xs text-rose-300 mt-3">
           {error}
         </div>
       )}
@@ -301,7 +301,7 @@ export const Assistant: React.FC = () => {
           e.preventDefault();
           send(input);
         }}
-        className="sticky bottom-2 flex items-center gap-2 bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 shadow-lg"
+        className="mt-3 flex items-center gap-2 bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 shadow-lg"
       >
         <input
           type="text"

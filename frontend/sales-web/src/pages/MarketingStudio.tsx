@@ -271,7 +271,7 @@ export const MarketingStudio: React.FC = () => {
       : t('marketingStudio.placeholderDescription');
 
   return (
-    <div className="max-w-6xl mx-auto px-4 py-8 space-y-6">
+    <div className="max-w-6xl mx-auto px-4 py-8 space-y-6 flex-1 flex flex-col min-h-0">
       <header className="space-y-1">
         <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-violet-500/10 border border-violet-500/30 text-violet-400 text-xs font-semibold">
           <Sparkles className="w-3.5 h-3.5" />

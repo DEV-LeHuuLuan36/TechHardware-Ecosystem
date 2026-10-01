@@ -4,6 +4,13 @@
 @tailwind components;
 @tailwind utilities;
 
+html,
+body,
+#root {
+  min-height: 100vh;
+  min-height: 100dvh;
+}
+
 body {
   margin: 0;
   padding: 0;
@@ -13,6 +20,17 @@ body {
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
+
+#root {
+  display: flex;
+  flex-direction: column;
+}
+
+/* Footer pinned below the first screen on every page. The Shell
+   applies ``flex-1`` on the main column so its min-height equals
+   the viewport minus the header. Pages that need a chat-sized
+   scroll region (Assistant) use ``flex-1 overflow-hidden`` on the
+   message list container. */
 
 /* Custom scrollbar — dark surface to match the theme. */
 ::-webkit-scrollbar {
