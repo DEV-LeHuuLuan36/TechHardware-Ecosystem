@@ -317,3 +317,176 @@ async def test_sales_tools_not_in_tunnel_allowlist():
         assert "/sales-tools/" not in prefix, (
             f"prefix {prefix!r} should not allow /sales-tools"
         )
+
+
+# ---------------------------------------------------------------------------
+# Quote AI body assembly (rule-engine numbers)
+# ---------------------------------------------------------------------------
+
+_STANDARD_PAYLOAD = {
+    "query": "iPhone 18 Pro 256GB",
+    "qty": 30,
+    "product_id": "ignored-for-test",
+    "unit_price_before_discount": 30_000_000,
+    "discount_percent": 9.0,
+    "unit_price_after_discount": 27_300_000,
+    "total_price": 819_000_000,
+    "selected_tier": {"min_qty": 20, "max_qty": 49, "percent": 9.0},
+    "discount_policy_title": "Tier Discount Policy (9%)",
+    "warranty_months": 12,
+}
+
+
+async def _post_quote_ai(client, token, body=None):
+    payload = body if body is not None else dict(_STANDARD_PAYLOAD)
+    return await client.post(
+        "/api/v1/sales-tools/quote/answer",
+        json=payload,
+        headers=_bearer(token),
+    )
+
+
+@pytest.mark.asyncio
+async def test_quote_ai_body_carries_all_required_numbers(monkeypatch):
+    """Spec 1: AI cannot refuse; the body always carries the four numbers."""
+
+    from services import llm_gateway as _gw
+    from services.llm_gateway import LLMResult
+
+    async def _fake_ok(req):
+        return LLMResult(
+            ok=True,
+            answer=(
+                "Em xin chào anh/chị.\n"
+                "<<<OUTRO>>>\n"
+                "Cảm ơn anh/chị đã quan tâm."
+            ),
+            prompt_tokens=120,
+            completion_tokens=24,
+            total_tokens=144,
+            ttft_ms=20,
+            total_latency_ms=200,
+            truncated=False,
+            model_used="fake-llm",
+        )
+
+    monkeypatch.setattr(_gw.llm_gateway, "ask", _fake_ok)
+
+    token = await _token("sales", "Sales@2026")
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        res = await _post_quote_ai(client, token)
+
+    assert res.status_code == 200, res.text
+    body = res.json()
+    text = body["content"]
+    # All four required figures in Vietnamese formatting.
+    assert "30.000.000đ" in text
+    assert "27.300.000đ" in text
+    assert "819.000.000đ" in text
+    assert "9%" in text
+    assert "12 tháng" in text
+    # Validator must not warn about any missing number.
+    for w in body["warnings"]:
+        assert not w.startswith("validator:missing"), w
+    # AI wrote normal output → ai_fallback must be False.
+    assert body["ai_fallback"] is False
+    # body and intro/outro are exposed separately.
+    assert body["body"] and body["intro"] and body["outro"]
+    assert "30.000.000đ" in body["body"]
+
+
+@pytest.mark.asyncio
+async def test_quote_ai_falls_back_when_model_refuses(monkeypatch):
+    """Spec 1: AI refusal -> deterministic intro/outro, ai_fallback=True."""
+
+    from services import llm_gateway as _gw
+    from services.llm_gateway import LLMResult
+
+    async def _fake_refuse(req):
+        # Model refuses to draft sales copy (guardrail).
+        return LLMResult(
+            ok=True,
+            answer=(
+                "Tôi xin lỗi, tôi không thể giúp bạn soạn một đoạn báo giá "
+                "có thể được sử dụng cho mục đích thương mại."
+            ),
+            prompt_tokens=120,
+            completion_tokens=24,
+            total_tokens=144,
+            ttft_ms=20,
+            total_latency_ms=120,
+            truncated=False,
+            model_used="fake-llm",
+        )
+
+    monkeypatch.setattr(_gw.llm_gateway, "ask", _fake_refuse)
+
+    token = await _token("sales", "Sales@2026")
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        res = await _post_quote_ai(client, token)
+
+    assert res.status_code == 200, res.text
+    body = res.json()
+    # ai_fallback flag set, warning surfaced.
+    assert body["ai_fallback"] is True
+    assert any("ai_fallback" in w for w in body["warnings"]), body["warnings"]
+    # The four Rule Engine numbers are still in the final text.
+    text = body["content"]
+    assert "30.000.000đ" in text
+    assert "27.300.000đ" in text
+    assert "819.000.000đ" in text
+    assert "9%" in text
+    assert "12 tháng" in text
+    # No validator:missing warnings.
+    for w in body["warnings"]:
+        assert not w.startswith("validator:missing"), w
+
+
+@pytest.mark.asyncio
+async def test_quote_ai_falls_back_when_model_inserts_numbers(monkeypatch):
+    """Spec 1: AI parts that contain any figure → fallback to defaults."""
+
+    from services import llm_gateway as _gw
+    from services.llm_gateway import LLMResult
+
+    async def _fake_leaky(req):
+        # The AI sneaks a discount figure into the intro.
+        return LLMResult(
+            ok=True,
+            answer=(
+                "Bên em xin báo giá với chiết khấu 9% cho anh/chị.\n"
+                "<<<OUTRO>>>\n"
+                "Cảm ơn anh/chị."
+            ),
+            prompt_tokens=120,
+            completion_tokens=24,
+            total_tokens=144,
+            ttft_ms=20,
+            total_latency_ms=140,
+            truncated=False,
+            model_used="fake-llm",
+        )
+
+    monkeypatch.setattr(_gw.llm_gateway, "ask", _fake_leaky)
+
+    token = await _token("sales", "Sales@2026")
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        res = await _post_quote_ai(client, token)
+
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["ai_fallback"] is True
+    text = body["content"]
+    # The body should contain exactly the figures from the Rule Engine.
+    assert "30.000.000đ" in text
+    assert "27.300.000đ" in text
+    assert "819.000.000đ" in text
+    # "9%" appears in the body once (deterministic); AI intro/outro
+    # are defaults so they contribute no extra occurrence.
+    assert text.count("9%") >= 1
+    # The AI's leaky 9% must NOT appear in the intro anymore.
+    assert body["intro"] is not None
+    assert "9%" not in body["intro"]

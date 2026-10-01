@@ -289,6 +289,7 @@
     "aiSection": "AI draft",
     "aiMeta": "Total {ms}ms · TTFT {ttft}ms",
     "aiDisclaimer": "Numbers come from the Rule Engine. If the AI drifts, the validator will warn.",
+    "aiFallbackNote": "AI did not respond; the system used the default opening and closing lines.",
     "copyButton": "Copy copy",
     "copiedToast": "Quote copy copied.",
     "qtyInvalid": "Quantity must be a positive integer.",

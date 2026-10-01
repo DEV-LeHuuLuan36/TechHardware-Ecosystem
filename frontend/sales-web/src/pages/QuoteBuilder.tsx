@@ -88,6 +88,10 @@ export const QuoteBuilder: React.FC = () => {
   const [toast, setToast] = useState<string | null>(null);
   // AI draft of the quote copy (Q.3).
   const [aiContent, setAiContent] = useState<string | null>(null);
+  const [aiIntro, setAiIntro] = useState<string | null>(null);
+  const [aiOutro, setAiOutro] = useState<string | null>(null);
+  const [aiBody, setAiBody] = useState<string | null>(null);
+  const [aiFallback, setAiFallback] = useState<boolean>(false);
   const [aiBusy, setAiBusy] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
   const [aiWarnings, setAiWarnings] = useState<string[]>([]);
@@ -118,6 +122,10 @@ export const QuoteBuilder: React.FC = () => {
     setError(null);
     setResult(null);
     setAiContent(null);
+    setAiIntro(null);
+    setAiOutro(null);
+    setAiBody(null);
+    setAiFallback(false);
     setAiError(null);
     setAiWarnings([]);
     setComputing(true);
@@ -189,6 +197,17 @@ export const QuoteBuilder: React.FC = () => {
   // Spec Q.3: AI drafts the quote copy using only the Rule Engine
   // numbers the user is already looking at. Click handler is wired to
   // the (previously-disabled) "Draft AI copy" button below the table.
+  interface AiPayload {
+  content?: string;
+  intro?: string;
+  outro?: string;
+  body?: string;
+  ai_fallback?: boolean;
+  total_ms?: number;
+  ttft_ms?: number | null;
+  warnings?: string[];
+}
+
   const onDraftAI = useCallback(async () => {
     if (!result) return;
     setAiBusy(true);
@@ -210,13 +229,12 @@ export const QuoteBuilder: React.FC = () => {
         discount_policy_title: result.discount_policy_title,
         warranty_months: result.product.warranty_months,
       });
-      const payload = res.data as {
-        content?: string;
-        total_ms?: number;
-        ttft_ms?: number | null;
-        warnings?: string[];
-      };
+      const payload = res.data as AiPayload;
       setAiContent(payload.content ?? '');
+      setAiBody(payload.body ?? null);
+      setAiIntro(payload.intro ?? null);
+      setAiOutro(payload.outro ?? null);
+      setAiFallback(Boolean(payload.ai_fallback));
       setAiTotalMs(payload.total_ms ?? 0);
       setAiTtftMs(payload.ttft_ms ?? null);
       setAiWarnings(payload.warnings ?? []);
@@ -471,6 +489,11 @@ export const QuoteBuilder: React.FC = () => {
               <p className="text-sm text-slate-100 whitespace-pre-line leading-relaxed">
                 {aiContent}
               </p>
+              {aiFallback && (
+                <p className="text-[10px] text-slate-500">
+                  {t('orders.aiFallbackNote')}
+                </p>
+              )}
               {aiWarnings.length > 0 && (
                 <ul className="text-[10px] text-amber-400/80 list-disc pl-4 space-y-0.5">
                   {aiWarnings.map((w, i) => (

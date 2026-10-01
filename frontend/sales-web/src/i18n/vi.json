@@ -289,6 +289,7 @@
     "aiSection": "Bản nháp AI",
     "aiMeta": "Tổng {ms}ms · TTFT {ttft}ms",
     "aiDisclaimer": "Số liệu do Rule Engine cung cấp. Nếu AI lệch, hệ thống sẽ cảnh báo.",
+    "aiFallbackNote": "AI không trả lời; hệ thống dùng câu mở/kết mặc định.",
     "copyButton": "Sao chép nội dung",
     "copiedToast": "Đã sao chép nội dung báo giá.",
     "qtyInvalid": "Số lượng phải là số nguyên ≥ 1.",

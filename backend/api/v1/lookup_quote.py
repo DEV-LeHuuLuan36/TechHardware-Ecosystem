@@ -440,12 +440,140 @@ class QuoteAIRequest(BaseModel):
 
 class QuoteAIResponse(BaseModel):
     content: str
+    intro: str | None = None
+    outro: str | None = None
+    body: str | None = None
+    ai_fallback: bool = False
     queue_position: int = 0
     ttft_ms: Optional[int] = None
     total_ms: int = 0
     prompt_tokens: Optional[int] = None
     completion_tokens: Optional[int] = None
     warnings: List[str] = Field(default_factory=list)
+
+
+# ---------------------------------------------------------------------------
+# Quote body assembly (rule-engine numbers)
+# ---------------------------------------------------------------------------
+
+_DEFAULT_INTRO_VI = (
+    "Chào anh/chị, cảm ơn anh/chị đã quan tâm đến sản phẩm của TechHardware. "
+    "Em xin gửi báo giá chi tiết cho đơn hàng của anh/chị như sau."
+)
+_DEFAULT_OUTRO_VI = (
+    "Trên đây là báo giá áp dụng theo chính sách hiện hành của TechHardware. "
+    "Anh/chị vui lòng phản hồi nếu cần điều chỉnh số lượng hoặc cần thêm "
+    "thông tin; em sẵn sàng hỗ trợ."
+)
+_DEFAULT_INTRO_EN = (
+    "Thank you for your interest in TechHardware. "
+    "Please find the detailed quotation for your order below."
+)
+_DEFAULT_OUTRO_EN = (
+    "The above quotation reflects our current policy. "
+    "Please let us know if you need to adjust the quantity or require "
+    "additional information; we are happy to help."
+)
+
+
+def _fmt_vnd_signed(value: float) -> str:
+    """Vietnamese-style currency: 30.000.000đ."""
+    try:
+        v = int(round(float(value)))
+    except Exception:
+        return str(value)
+    return f"{v:,}".replace(",", ".") + "đ"
+
+
+def _fmt_qty(value: int) -> str:
+    try:
+        return f"{int(value):,}".replace(",", ".")
+    except Exception:
+        return str(value)
+
+
+def _fmt_tier_text(tier: Optional[Dict[str, Any]]) -> str:
+    if not tier:
+        return "—"
+    mn = tier.get("min_qty")
+    mx = tier.get("max_qty")
+    if mn is None:
+        return "—"
+    return f"{mn}–{mx}" if mx else f"{mn}+"
+
+
+def _build_quote_body(
+    *,
+    unit_price_before_discount: float,
+    discount_percent: float,
+    unit_price_after_discount: float,
+    qty: int,
+    total_price: float,
+    selected_tier: Optional[Dict[str, Any]],
+    discount_policy_title: Optional[str],
+    warranty_months: Optional[int],
+    policy_version: int = 0,
+) -> str:
+    """Compose the body of the quote from Rule Engine numbers.
+
+    The body is deterministic, contains every required figure, and is
+    formatted in the Vietnamese convention. AI never writes the body
+    or any numbers in it.
+    """
+    lines: List[str] = []
+    lines.append(
+        f"• Đơn giá niêm yết: {_fmt_vnd_signed(unit_price_before_discount)}"
+    )
+    tier_text = _fmt_tier_text(selected_tier)
+    lines.append(
+        f"• Bậc chiết khấu: {tier_text} (-{discount_percent:g}%)"
+    )
+    lines.append(
+        f"• Đơn giá sau chiết khấu: {_fmt_vnd_signed(unit_price_after_discount)}"
+    )
+    lines.append(f"• Số lượng: {_fmt_qty(qty)}")
+    lines.append(f"• Thành tiền: {_fmt_vnd_signed(total_price)}")
+    if warranty_months:
+        lines.append(f"• Bảo hành: {warranty_months} tháng")
+    if discount_policy_title:
+        version_suffix = f" (phiên bản {policy_version})" if policy_version else ""
+        lines.append(
+            f"• Chính sách áp dụng: {discount_policy_title}{version_suffix}"
+        )
+    return "\n".join(lines)
+
+
+def _detect_numbers_in_text(text: str) -> List[str]:
+    """Find any sequence of digits / percent in the AI intro/outro."""
+    if not text:
+        return []
+    found: List[str] = []
+    found.extend(re.findall(r"\d[\d.]{3,}", text))
+    found.extend(re.findall(r"\d+\s*%", text))
+    return found
+
+
+def _validate_full_text(text: str, *, payload) -> List[str]:
+    """Scan the final quote text for all required figures."""
+    warnings: List[str] = []
+    if not text:
+        warnings.append("validator:empty_text")
+        return warnings
+    vnd_before = _fmt_vnd_signed(payload.unit_price_before_discount)
+    vnd_after = _fmt_vnd_signed(payload.unit_price_after_discount)
+    vnd_total = _fmt_vnd_signed(payload.total_price)
+    for _label, value in (
+        ("list_price", vnd_before),
+        ("after_discount", vnd_after),
+        ("total_price", vnd_total),
+    ):
+        if value not in text:
+            warnings.append(f"validator:missing_number:{value}")
+    if payload.discount_percent and payload.discount_percent > 0:
+        pct_text = f"{payload.discount_percent:g}%"
+        if pct_text not in text and f"{payload.discount_percent}%" not in text:
+            warnings.append(f"validator:missing_percent:{pct_text}")
+    return warnings
 
 
 _LLM_TIMEOUT_SECONDS = 300
@@ -624,66 +752,99 @@ async def quote_ai_answer(
     if payload.qty < 1:
         raise HTTPException(422, "qty must be >= 1")
 
-    tier_text = "—"
-    if payload.selected_tier:
-        mn = payload.selected_tier.get("min_qty")
-        mx = payload.selected_tier.get("max_qty")
-        tier_text = f"{mn}–{mx}" if mx else f"{mn}+"
+    # Body is built deterministically from Rule Engine numbers; AI is
+    # only allowed to write the greeting (intro) and the closing
+    # line (outro) and is told not to insert any figures in either.
+    policy_version = int((payload.selected_tier or {}).get("version_no") or 0)
+    body_text = _build_quote_body(
+        unit_price_before_discount=payload.unit_price_before_discount,
+        discount_percent=payload.discount_percent,
+        unit_price_after_discount=payload.unit_price_after_discount,
+        qty=payload.qty,
+        total_price=payload.total_price,
+        selected_tier=payload.selected_tier,
+        discount_policy_title=payload.discount_policy_title,
+        warranty_months=payload.warranty_months,
+        policy_version=policy_version,
+    )
 
     system = (
-        "Bạn là trợ lý soạn nội dung báo giá cho Sales tại TechHardware. "
-        "Bạn PHẢI sử dụng đúng các con số sau do Rule Engine cung cấp; "
-        "không bịa, không làm tròn, không thay đổi. Trả lời bằng tiếng Việt, "
-        "tối đa 6 dòng ngắn."
+        "Bạn là trợ lý nội bộ của cửa hàng TechHardware, hỗ trợ nhân viên Sales "
+        "soạn đoạn tin nhắn gửi cho khách hàng doanh nghiệp.\n"
+        "Bạn sẽ nhận được phần số liệu đã được hệ thống tính sẵn từ Rule Engine "
+        "và CHỈ viết phần mở đầu (tối đa 2 câu) và phần kết thúc (tối đa 2 câu) "
+        "bằng tiếng Việt. Tuyệt đối KHÔNG chèn bất kỳ con số nào (giá, phần "
+        "trăm, số lượng, ngày tháng, phiên bản, mã sản phẩm) trong phần bạn viết; "
+        "các con số sẽ do hệ thống tự chèn vào giữa. Trả lời đúng 2 phần, "
+        "phân cách bằng dòng '<<<OUTRO>>>'."
     )
     user_prompt = (
         f"Yêu cầu sales: \"{payload.query}\"\n\n"
-        "Số liệu từ Rule Engine (giữ nguyên):\n"
-        f"- Đơn giá niêm yết: {_fmt_vnd(payload.unit_price_before_discount)} đ\n"
-        f"- Bậc chiết khấu: {tier_text}\n"
-        f"- % chiết khấu: {payload.discount_percent}%\n"
-        f"- Đơn giá sau giảm: {_fmt_vnd(payload.unit_price_after_discount)} đ\n"
+        "Số liệu đã có (do hệ thống chèn tự động; bạn không cần lặp lại):\n"
         f"- Số lượng: {payload.qty}\n"
-        f"- Thành tiền: {_fmt_vnd(payload.total_price)} đ\n"
-        + (
-            f"- Chính sách áp dụng: {payload.discount_policy_title}\n"
-            if payload.discount_policy_title else ""
-        )
-        + (
-            f"- Bảo hành: {payload.warranty_months} tháng\n"
-            if payload.warranty_months else ""
-        )
-        + "\nHãy soạn một đoạn báo giá ngắn gọn, lịch sự, ghi đúng các con "
-        "số trên."
+        f"- % chiết khấu: {payload.discount_percent:g}%\n"
+        f"- Bảo hành: {payload.warranty_months or '—'} tháng\n"
+        f"- Chính sách: {payload.discount_policy_title or '—'}\n\n"
+        "Hãy trả lời gồm:\n"
+        "1) Phần mở đầu (tối đa 2 câu tiếng Việt, lịch sự).\n"
+        "2) Một dòng duy nhất chứa '<<<OUTRO>>>'.\n"
+        "3) Phần kết thúc (tối đa 2 câu tiếng Việt).\n"
+        "Không viết thêm bất kỳ con số nào."
     )
 
-    out = await _call_llm_for_sales(system=system, user_prompt=user_prompt, num_predict=300)
-    answer = out["answer"]
+    out = await _call_llm_for_sales(
+        system=system, user_prompt=user_prompt, num_predict=180
+    )
+    raw_answer = (out["answer"] or "").strip()
 
     warnings: List[str] = []
     if not out["ok"]:
         warnings.append(f"llm_unavailable:{out['error_class'] or 'unknown'}")
 
-    # Post-validator: re-scan the LLM output and verify every VND/percent
-    # number matches the Rule Engine. If anything mismatches, surface
-    # a warning and ALWAYS keep the Rule Engine numbers (we never edit
-    # the AI output by hand here — the caller can re-run the request).
-    if answer:
-        def _scan(pat: str) -> List[str]:
-            return re.findall(pat, answer)
+    # Split AI output into intro / outro on the sentinel line; if the
+    # model refused / produced nothing / split differently, fall back
+    # to the deterministic defaults.
+    intro: str
+    outro: str
+    ai_fallback = False
+    if raw_answer and "<<<OUTRO>>>" in raw_answer:
+        parts = raw_answer.split("<<<OUTRO>>>", 1)
+        candidate_intro = parts[0].strip()
+        candidate_outro = parts[1].strip()
+        # If the AI wrote any numbers in either part, treat as bad:
+        # fall back so the body remains the only source of figures.
+        bad_intro = bool(_detect_numbers_in_text(candidate_intro))
+        bad_outro = bool(_detect_numbers_in_text(candidate_outro))
+        if bad_intro or bad_outro or not candidate_intro or not candidate_outro:
+            intro = _DEFAULT_INTRO_VI
+            outro = _DEFAULT_OUTRO_VI
+            ai_fallback = True
+            warnings.append("ai_fallback:numbered_or_malformed")
+        else:
+            intro = candidate_intro
+            outro = candidate_outro
+    else:
+        intro = _DEFAULT_INTRO_VI
+        outro = _DEFAULT_OUTRO_VI
+        ai_fallback = True
+        if not raw_answer:
+            warnings.append("ai_fallback:empty_answer")
+        else:
+            warnings.append("ai_fallback:missing_sentinel")
 
-        vnd_values = [_fmt_vnd(payload.unit_price_before_discount),
-                      _fmt_vnd(payload.unit_price_after_discount),
-                      _fmt_vnd(payload.total_price)]
-        for v in vnd_values:
-            if v not in answer:
-                warnings.append(f"validator:missing_number:{v}")
-        pct_text = f"{payload.discount_percent}%"
-        if payload.discount_percent > 0 and pct_text not in answer:
-            warnings.append(f"validator:missing_number:{pct_text}")
+    final_text = f"{intro}\n\n{body_text}\n\n{outro}"
+
+    # Post-validator: every Rule Engine figure must appear in the
+    # final assembled text. The body always carries them; this check
+    # mainly catches accidental body rewrites.
+    warnings.extend(_validate_full_text(final_text, payload=payload))
 
     return QuoteAIResponse(
-        content=answer or "AI chưa sẵn sàng; bảng số liệu ở trên đã đủ dùng.",
+        content=final_text,
+        intro=intro,
+        outro=outro,
+        body=body_text,
+        ai_fallback=ai_fallback,
         ttft_ms=out["ttft_ms"],
         total_ms=out["total_ms"],
         prompt_tokens=out["prompt_tokens"],
