@@ -81,11 +81,16 @@ async def _generate_one_pair(
 ) -> Dict[str, Any]:
     """Generate exactly one Draft knowledge item for one (doc, prompt) pair.
 
-    One HTTP call = one LLM call. Idempotent by default: if the pair
-    already has any knowledge_item row, return it without calling the
-    LLM. When ``force=True`` (per-row regenerate) we always call the
-    LLM and overwrite the existing Draft answer in-place so the
-    reviewer sees the latest content under the same item id.
+    One HTTP call = one LLM call. Per spec P.6, approved items are
+    immutable: regenerating a cell whose current row is ``Approved``
+    creates a new ``Draft`` (next version) without touching the
+    approved row. Regenerating a cell that only has a ``Draft``
+    overwrites it in place so the reviewer sees the latest content.
+
+    ``force=true`` is the per-row regen trigger:
+      * existing row is ``Approved`` -> create a new Draft, keep Approved
+      * existing row is ``Draft``/``PendingApproval``/``Rejected`` -> update existing
+      * no existing row -> create new Draft
     """
     doc = await document_repo.get_by_id(document_id)
     if not doc or doc.get("group_id") != group_id:
@@ -137,6 +142,31 @@ async def _generate_one_pair(
             f"{llm_result.error_class or 'unavailable'})."
         )
         llm_unavailable = True
+
+    # Immutable approved branch: keep the existing Approved row,
+    # create a new Draft so the reviewer can swap it in once reviewed.
+    if existing and force and existing.get("status") == "Approved":
+        created = await knowledge_item_repo.create({
+            "group_id": group_id,
+            "document_id": document_id,
+            "prompt_id": prompt_id,
+            "document_title": doc.get("title"),
+            "prompt_name": prompt.get("name"),
+            "question": prompt_content,
+            "answer": answer,
+            "status": "Draft",
+            "supersedes": str(existing.get("id")),
+            "created_at": datetime.utcnow(),
+        })
+        return {
+            "ok": True,
+            "skipped": False,
+            "llm_unavailable": llm_unavailable,
+            "item_id": str(created.get("id")),
+            "status": "Draft",
+            "superseded_approved": str(existing.get("id")),
+            "approved_kept": True,
+        }
 
     if existing and force:
         await knowledge_item_repo.update(str(existing.get("id")), {

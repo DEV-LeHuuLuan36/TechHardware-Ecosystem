@@ -474,6 +474,11 @@ class KnowledgeMatrixResponse(BaseModel):
     records: list[str]
     prompts: list[str]
     matrix: dict[str, dict[str, str]]  # doc_title -> prompt_name -> answer
+    # For each (document_title, prompt_name) cell, surface whether a
+    # newer draft exists in Draft / PendingApproval state. The FE
+    # flags these cells with "có bản nháp mới" while the displayed
+    # answer stays the approved one.
+    draft_flags: dict[str, dict[str, bool]] = Field(default_factory=dict)
 
 
                                                       
