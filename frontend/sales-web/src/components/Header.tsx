@@ -47,47 +47,51 @@ export const Header: React.FC<HeaderProps> = () => {
 
       {/* Main Navbar */}
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-        <div className="flex items-center justify-between h-16 gap-4">
-          <Link to="/assistant" className="flex items-center gap-2.5 group">
+        <div className="flex items-center h-16 gap-4">
+          <Link to="/assistant" className="flex items-center gap-2.5 group shrink-0">
             <div className="w-10 h-10 rounded-lg bg-gradient-to-br from-blue-600 to-cyan-500 flex items-center justify-center shadow-lg shadow-blue-500/20 group-hover:scale-105 transition-transform">
               <Smartphone className="w-6 h-6 text-white" />
             </div>
-            <div>
-              <span className="text-xl font-bold tracking-tight text-white flex items-center gap-1">
+            <div className="hidden sm:block">
+              <span className="text-xl font-bold tracking-tight text-white flex items-center gap-1 whitespace-nowrap">
                 {t('common.brand').slice(0, 4)}<span className="text-cyan-400">{t('common.brand').slice(4)}</span>
               </span>
-              <span className="block text-[10px] uppercase tracking-wider text-slate-400 font-semibold -mt-1">
+              <span className="block text-[10px] uppercase tracking-wider text-slate-400 font-semibold -mt-1 whitespace-nowrap">
                 {t('footer.catPhone')} · {t('footer.catLaptop')} · {t('footer.catAccessory')}
               </span>
             </div>
           </Link>
 
-          <nav className="hidden lg:flex items-center gap-1 text-sm">
+          <nav className="hidden lg:flex flex-1 items-stretch justify-between gap-2 text-sm min-w-0">
             <Link
               to="/content"
-              className={`${navItemBase} ${isActive('/content') ? navItemActive : navItemIdle}`}
+              className={`${navItemBase} flex-1 flex items-center justify-center min-w-0 ${isActive('/content') ? navItemActive : navItemIdle}`}
             >
-              <Sparkles className="w-4 h-4" /> {t('header.navContent')}
+              <Sparkles className="w-4 h-4 shrink-0" />
+              <span className="truncate">{t('header.navContent')}</span>
             </Link>
             <Link
               to="/marketing"
-              className={`${navItemBase} ${isActive('/marketing') ? 'text-violet-300 bg-slate-800/70' : 'text-slate-300 hover:text-violet-300 hover:bg-slate-800/70'}`}
+              className={`${navItemBase} flex-1 flex items-center justify-center min-w-0 ${isActive('/marketing') ? 'text-violet-300 bg-slate-800/70' : 'text-slate-300 hover:text-violet-300 hover:bg-slate-800/70'}`}
             >
-              <Megaphone className="w-4 h-4" /> {t('header.navMarketing')}
+              <Megaphone className="w-4 h-4 shrink-0" />
+              <span className="truncate">{t('header.navMarketing')}</span>
             </Link>
             <Link
               to="/history"
-              className={`${navItemBase} ${isActive('/history') ? 'text-emerald-300 bg-slate-800/70' : 'text-slate-300 hover:text-emerald-300 hover:bg-slate-800/70'}`}
+              className={`${navItemBase} flex-1 flex items-center justify-center min-w-0 ${isActive('/history') ? 'text-emerald-300 bg-slate-800/70' : 'text-slate-300 hover:text-emerald-300 hover:bg-slate-800/70'}`}
             >
-              <HistoryIcon className="w-4 h-4" /> {t('header.navHistory')}
+              <HistoryIcon className="w-4 h-4 shrink-0" />
+              <span className="truncate">{t('header.navHistory')}</span>
             </Link>
             <Link
               to="/assistant"
-              className={`${navItemBase} bg-gradient-to-r from-blue-600 to-cyan-600 text-white shadow-md shadow-blue-500/20 hover:from-blue-500 hover:to-cyan-500 ${
+              className={`${navItemBase} flex-1 min-w-0 flex items-center justify-center bg-gradient-to-r from-blue-600 to-cyan-600 text-white shadow-md shadow-blue-500/20 hover:from-blue-500 hover:to-cyan-500 ${
                 isActive('/assistant') ? 'ring-2 ring-cyan-400' : ''
               }`}
             >
-              <Bot className="w-4 h-4" /> {t('header.navAssistant')}
+              <Bot className="w-4 h-4 shrink-0" />
+              <span className="truncate">{t('header.navAssistant')}</span>
             </Link>
           </nav>
 
