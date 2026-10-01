@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Any, Dict, List, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, model_validator
 
 
 # ================= AUTH & USER =================
@@ -709,27 +709,67 @@ _LiteralChannel = Literal["facebook", "website", "zalo"]
 
 
 class ContentConsultRequest(BaseModel):
-    """Body of POST /api/v1/content/consult."""
+    """Body of POST /api/v1/content/consult.
+
+    Three legacy shapes are supported for backward compatibility with
+    older Sales Portal clients:
+
+    1. ``customer_reply`` / ``quote_email`` / ``cskh_script`` —
+       ``source_query`` is the question. ``selected_product_ids`` and
+       ``target_product_id`` stay optional.
+    2. ``marketing_post`` — used to require ``selected_product_ids``.
+       New clients SHOULD send the simpler
+       ``{"product_id": "...", "topic": "..."}`` shape; the old
+       ``selected_product_ids`` array is still read so legacy clients
+       keep working.
+    3. ``marketing_description`` — same as marketing_post.
+
+    ``channel`` is accepted but never required for marketing_post.
+    The AI prompt no longer references the channel name; it stays in
+    the request only so old clients do not 422.
+    """
 
     content_type: _LiteralContentType = Field(
         ...,
         description="`customer_reply` = thư trả lời khách hàng; "
         "`quote_email` = báo giá số lượng lớn gửi khách doanh nghiệp; "
         "`cskh_script` = kịch bản CSKH / Zalo; "
-        "`marketing_post` = bài Facebook (T4.3); "
+        "`marketing_post` = bài đăng sản phẩm (T4.3); "
         "`marketing_description` = mô tả sản phẩm (T4.3).",
     )
-    source_query: str = Field(
-        ...,
-        min_length=5,
+    source_query: str | None = Field(
+        default=None,
         max_length=2000,
-        description="Câu hỏi hoặc mô tả yêu cầu của khách.",
+        description="Legacy field — câu hỏi hoặc mô tả yêu cầu. "
+        "For marketing types the new ``topic`` field is preferred; "
+        "``source_query`` is still accepted for backward compatibility "
+        "and falls back to ``topic`` / product name when missing.",
+    )
+    #: T4.3-S1 — simpler marketing form. One target product, optional
+    #: topic (gợi ý chủ đề). The AI prompt always pulls product info
+    #: from ``product_id`` and ignores any product name that may appear
+    #: inside ``topic``. ``product_id`` accepts a Mongo _id OR a sku —
+    #: the HTTP layer normalises to ``str(_id)`` via
+    #: ``product_repo.resolve_id``.
+    product_id: str | None = Field(
+        default=None,
+        max_length=128,
+        description="Sản phẩm đích — một sản phẩm duy nhất. Bắt buộc "
+        "cho marketing_post / marketing_description. Chấp nhận cả "
+        "Mongo _id lẫn sku; backend sẽ chuẩn hoá về _id.",
+    )
+    topic: str | None = Field(
+        default=None,
+        max_length=2000,
+        description="Chủ đề gợi ý cho marketing_post / marketing_description. "
+        "Không bắt buộc; có thể chứa tên sản phẩm khác mà AI vẫn viết "
+        "cho sản phẩm đích. Để trống → viết bài chung cho sản phẩm đích.",
     )
     selected_product_ids: list[str] | None = Field(
         default=None,
         max_length=20,
-        description="Danh sách product_id để focus khi xây ngữ cảnh. "
-        "BẮT BUỘC cho marketing_post/marketing_description (T4.3).",
+        description="Danh sách product_id legacy cho marketing_post. "
+        "New clients gửi ``product_id``; legacy clients gửi mảng này.",
     )
                                                                      
                                                                     
@@ -746,8 +786,9 @@ class ContentConsultRequest(BaseModel):
     )
     channel: _LiteralChannel | None = Field(
         default=None,
-        description="T4.3 — kênh đăng cho marketing_post. Bỏ qua với "
-        "các content_type khác.",
+        description="Legacy field — kênh đăng cho marketing_post. "
+        "Backend KHÔNG còn đưa channel vào prompt; trường vẫn được "
+        "chấp nhận để client cũ không bị 422.",
     )
     context_build_id: str | None = Field(
         default=None,
@@ -768,6 +809,26 @@ class ContentConsultRequest(BaseModel):
     quote_selected_tier: dict[str, Any] | None = Field(default=None)
     quote_discount_policy_title: str | None = Field(default=None, max_length=200)
     quote_warranty_months: int | None = Field(default=None, ge=0, le=120)
+
+    @model_validator(mode="after")
+    def _legacy_source_query_required(self):
+        """Non-marketing types still require ``source_query``.
+
+        Marketing types (``marketing_post``, ``marketing_description``)
+        compose the prompt from ``product_id`` + ``topic`` server-side,
+        so the user-supplied ``source_query`` is optional for them.
+        Other content types depend on ``source_query`` as the question
+        that drives the AI, so a missing value must raise at the
+        schema layer (the same place legacy clients already validate).
+        """
+        if self.content_type in ("marketing_post", "marketing_description"):
+            return self
+        if not self.source_query or len(self.source_query.strip()) < 5:
+            raise ValueError(
+                "source_query must be at least 5 characters for "
+                f"{self.content_type!r}",
+            )
+        return self
 
 
 class ContentConsultResponse(BaseModel):

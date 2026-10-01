@@ -124,7 +124,7 @@ CHỉ dùng thông tin từ [NGỮ CẢNH ĐÃ DUYỆT]. Không bịa thêm thô
 # ---------------------------------------------------------------------------
 
 MARKETING_POST_INSTRUCTION = """\
-Viết một BÀI ĐĂNG MARKETING bằng tiếng Việt cho kênh: {channel}.
+Viết một BÀI ĐĂNG SẢN PHẨM bằng tiếng Việt dùng cho Fanpage, Website hoặc Zalo OA.
 
 Sản phẩm đích: "{query}"
 
@@ -274,14 +274,15 @@ async def generate_content(
 
     # instruction template can take channel/tone placeholders
     # for marketing types. The other three content types are kept
-                                                
+    # without modifications.
     if content_type in _MARKETING_TYPES:
+        # T4.3-S1 — channel is no longer referenced in the prompt.
+        # Older clients still send ``channel`` in the request; we just
+        # ignore it here so the AI focuses on product + topic + approved
+        # R-block specs.
         instruction = _INSTRUCTIONS[content_type].format(
             query=source_query,
             tone=_TONE_LABEL.get(tone, "thuyết phục"),
-            channel=_CHANNEL_LABEL.get(
-                channel or "", "Facebook / Fanpage / Website",
-            ),
         )
     else:
         instruction = _INSTRUCTIONS.get(content_type, "").format(query=source_query)

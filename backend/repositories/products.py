@@ -125,5 +125,86 @@ class ProductRepository(BaseRepository):
             return str(doc.get("_id"))
         return None
 
+    # ------------------------------------------------------------------
+    # Marketing target picker — only show products that are Active,
+    # have at least one variant in stock AND have an approved knowledge
+    # source somewhere in the catalog. The exclusion reasons are counted
+    # so the FE can report them in the "Báo cáo số sản phẩm bị loại
+    # theo từng lý do" line.
+    # ------------------------------------------------------------------
+    async def list_for_marketing_target(self) -> Tuple[List[Dict[str, Any]], Dict[str, int]]:
+        """Return ``(eligible_products, exclusion_counts)``.
+
+        Eligible products meet ALL three rules:
+
+        1. ``status == "Active"`` — not Discontinued.
+        2. ``sum(variants.stock_qty) > 0`` — at least one variant has
+           inventory.
+        3. The catalog contains at least one Approved
+           ``document_version`` — "có dữ liệu đã duyệt" is interpreted
+           as the system-wide presence of approved docs (see comment
+           below for the per-category variant).
+
+        Exclusion counts: ``not_active``, ``out_of_stock``, ``no_approved_docs``.
+        Each product can contribute to AT MOST one reason (checked in the
+        order of the rules). The system-wide approved-doc count is computed
+        once and re-applied per-product, so the total is O(N) without
+        re-querying the document collection per product.
+        """
+        # System-wide approved docs — proxy for "the catalog has
+        # approved knowledge". If no approved doc exists yet, every
+        # product falls into the ``no_approved_docs`` bucket and the
+        # picker stays empty. This matches the FE contract: the picker
+        # shows only products the AI can write about with grounded data.
+        from repositories.documents import document_version_repo
+
+        has_approved_docs = await document_version_repo.collection.count_documents(
+            {"status": "Approved"}
+        ) > 0
+
+        cursor = self.collection.find({})
+        eligible: List[Dict[str, Any]] = []
+        counts: Dict[str, int] = {
+            "not_active": 0,
+            "out_of_stock": 0,
+            "no_approved_docs": 0,
+        }
+        async for raw in cursor:
+            doc = self._convert_id(raw)
+            if doc is None:
+                continue
+            if str(doc.get("status") or "") != "Active":
+                counts["not_active"] += 1
+                continue
+            total_stock = 0
+            for v in doc.get("variants") or []:
+                if isinstance(v, dict):
+                    try:
+                        total_stock += int(v.get("stock_qty") or 0)
+                    except (TypeError, ValueError):
+                        continue
+            if total_stock <= 0:
+                counts["out_of_stock"] += 1
+                continue
+            if not has_approved_docs:
+                counts["no_approved_docs"] += 1
+                continue
+            eligible.append({
+                "id": doc.get("id") or "",
+                "name": str(doc.get("name") or ""),
+                "brand": str(doc.get("brand") or ""),
+                "model_family": str(doc.get("model_family") or ""),
+            })
+
+        # Stable order: brand asc, then name asc — predictable for the
+        # FE search box. Empty strings sort last.
+        eligible.sort(
+            key=lambda p: (
+                str(p.get("brand") or "").lower(),
+                str(p.get("name") or "").lower(),
+            )
+        )
+        return eligible, counts
+
 
 product_repo = ProductRepository()

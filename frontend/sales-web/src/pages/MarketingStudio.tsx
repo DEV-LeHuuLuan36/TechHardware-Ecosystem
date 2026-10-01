@@ -1,4 +1,3 @@
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
@@ -8,8 +7,7 @@ import {
   Sparkles,
   Trash2,
 } from 'lucide-react';
-import { contentAPI, productsAPI, getErrorMessage } from '../services/api';
-import { SpecPreviewCard } from '../components/SpecPreviewCard';
+import { contentAPI, getErrorMessage, marketingAPI } from '../services/api';
 import { useTranslation } from '../context/I18nContext';
 
 type MarketingType = 'marketing_post' | 'marketing_description';
@@ -20,7 +18,6 @@ type Tone =
   | 'persuasive'
   | 'informative'
   | 'playful';
-type Channel = 'facebook' | 'website' | 'zalo';
 
 interface DraftItem {
   id: string;
@@ -42,6 +39,12 @@ interface ProductOption {
   model_family: string;
 }
 
+interface ExcludedCounts {
+  not_active: number;
+  out_of_stock: number;
+  no_approved_docs: number;
+}
+
 const TYPE_LABEL_KEY: Record<MarketingType, string> = {
   marketing_post: 'marketingStudio.typePost',
   marketing_description: 'marketingStudio.typeDescription',
@@ -56,22 +59,16 @@ const TONE_LABEL_KEY: Record<Tone, string> = {
   playful: 'marketingStudio.tonePlayful',
 };
 
-const CHANNEL_LABEL_KEY: Record<Channel, string> = {
-  facebook: 'marketingStudio.channelFacebook',
-  website: 'marketingStudio.channelWebsite',
-  zalo: 'marketingStudio.channelZalo',
-};
-
 export const MarketingStudio: React.FC = () => {
   const { t } = useTranslation();
   const [contentType, setContentType] = useState<MarketingType>('marketing_post');
   const [tone, setTone] = useState<Tone>('persuasive');
-  const [channel, setChannel] = useState<Channel>('facebook');
-  const [sourceQuery, setSourceQuery] = useState('');
-  const [targetProductId, setTargetProductId] = useState<string>('');
-  const [selectedProductIds, setSelectedProductIds] = useState<string[]>([]);
+  const [productId, setProductId] = useState<string>('');
   const [products, setProducts] = useState<ProductOption[]>([]);
+  const [productSearch, setProductSearch] = useState('');
   const [productsLoading, setProductsLoading] = useState(false);
+  const [excluded, setExcluded] = useState<ExcludedCounts | null>(null);
+  const [topic, setTopic] = useState('');
   const [editableContent, setEditableContent] = useState('');
   const [currentId, setCurrentId] = useState<string | null>(null);
   const [generatedSnapshot, setGeneratedSnapshot] = useState('');
@@ -86,14 +83,9 @@ export const MarketingStudio: React.FC = () => {
     void (async () => {
       setProductsLoading(true);
       try {
-        const res = await productsAPI.list({ limit: 50 });
-        const items = (res.data.items || []) as any[];
-        setProducts(items.map((p) => ({
-          id: p.id,
-          name: p.name,
-          brand: p.brand,
-          model_family: p.model_family,
-        })));
+        const res = await marketingAPI.listTargetProducts();
+        setProducts((res.data.items || []) as ProductOption[]);
+        setExcluded((res.data.excluded || null) as ExcludedCounts | null);
       } catch {
         // Non-blocking — picker will just be empty.
       } finally {
@@ -126,32 +118,29 @@ export const MarketingStudio: React.FC = () => {
     }
   }
 
-  const activeProductId =
-    contentType === 'marketing_description'
-      ? targetProductId
-      : selectedProductIds[0] || '';
+  // Filter the picker client-side so typing immediately hides rows.
+  // Backend still owns the authoritative eligibility — Active + in-stock
+  // + at least one Approved doc version in the catalog.
+  const filteredProducts = useMemo(() => {
+    const q = productSearch.trim().toLowerCase();
+    if (!q) return products;
+    return products.filter(
+      (p) =>
+        (p.name || '').toLowerCase().includes(q) ||
+        (p.brand || '').toLowerCase().includes(q) ||
+        (p.model_family || '').toLowerCase().includes(q),
+    );
+  }, [products, productSearch]);
 
   const activeProduct = useMemo(
-    () => products.find((p) => p.id === activeProductId),
-    [products, activeProductId],
+    () => products.find((p) => p.id === productId),
+    [products, productId],
   );
 
   function handleGenerate() {
-    const query = sourceQuery.trim();
-    if (!query || query.length < 5) {
-      setError(t('marketingStudio.minQuery'));
+    if (!productId) {
+      setError(t('marketingStudio.errorNoProduct'));
       return;
-    }
-    if (contentType === 'marketing_post') {
-      if (selectedProductIds.length === 0) {
-        setError(t('marketingStudio.errorNoProductPost'));
-        return;
-      }
-    } else {
-      if (!targetProductId) {
-        setError(t('marketingStudio.errorNoProductDescription'));
-        return;
-      }
     }
     setLoading(true);
     setError(null);
@@ -160,19 +149,10 @@ export const MarketingStudio: React.FC = () => {
       try {
         const res = await contentAPI.consult({
           content_type: contentType,
-          source_query: query,
+          source_query: undefined,
+          product_id: productId,
+          topic: topic.trim() || undefined,
           tone,
-          channel: contentType === 'marketing_post' ? channel : undefined,
-          selected_product_ids:
-            contentType === 'marketing_post'
-              ? selectedProductIds
-              : targetProductId
-                ? [targetProductId]
-                : undefined,
-          target_product_id:
-            contentType === 'marketing_description'
-              ? targetProductId
-              : undefined,
         });
         const data = res.data;
         setGeneratedSnapshot(data.content_generated || '');
@@ -191,7 +171,12 @@ export const MarketingStudio: React.FC = () => {
               : t('marketingStudio.toastCorrectedSilent'),
           );
         } else if ((data.spec_warnings || []).length > 0) {
-          setToast(t('marketingStudio.toastWarn', '{n}').replace('{n}', String(data.spec_warnings.length)));
+          setToast(
+            t('marketingStudio.toastWarn', '{n}').replace(
+              '{n}',
+              String(data.spec_warnings.length),
+            ),
+          );
         } else {
           setToast(t('marketingStudio.toastCreated'));
         }
@@ -240,8 +225,23 @@ export const MarketingStudio: React.FC = () => {
     setContentType(d.content_type);
     setGeneratedSnapshot(d.content_generated);
     setEditableContent(d.content_final || d.content_generated);
-    setSourceQuery(d.source_query);
     setSpecWarnings(d.spec_warnings || []);
+    // source_query is the AI prompt that was actually sent — we
+    // split it back into product-name + topic for the user. The
+    // picker re-loads by product name match; if the product is no
+    // longer eligible it stays as text-only on the right pane.
+    const sq = d.source_query || '';
+    const dash = sq.indexOf(' — ');
+    if (dash > 0) {
+      setTopic(sq.slice(dash + 3).trim());
+    } else {
+      setTopic('');
+    }
+    const targetName = dash > 0 ? sq.slice(0, dash).trim() : sq.trim();
+    const match = products.find(
+      (p) => (p.name || '').toLowerCase() === targetName.toLowerCase(),
+    );
+    setProductId(match ? match.id : '');
     setToast(t('marketingStudio.toastLoaded'));
   }
 
@@ -249,26 +249,16 @@ export const MarketingStudio: React.FC = () => {
     setCurrentId(null);
     setEditableContent('');
     setGeneratedSnapshot('');
-    setSourceQuery('');
+    setTopic('');
+    setProductSearch('');
     setSpecWarnings([]);
     setError(null);
-  }
-
-  function toggleProduct(id: string) {
-    setSelectedProductIds((prev) =>
-      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
-    );
   }
 
   const wasEdited =
     !!currentId &&
     !!generatedSnapshot &&
     editableContent !== generatedSnapshot;
-
-  const placeholder =
-    contentType === 'marketing_post'
-      ? t('marketingStudio.placeholderPost')
-      : t('marketingStudio.placeholderDescription');
 
   return (
     <div className="max-w-6xl mx-auto px-4 py-8 space-y-6 flex-1 flex flex-col min-h-0">
@@ -332,30 +322,6 @@ export const MarketingStudio: React.FC = () => {
             </div>
           </div>
 
-          {contentType === 'marketing_post' && (
-            <div>
-              <label className="block text-xs uppercase tracking-wide text-slate-400 mb-2">
-                {t('marketingStudio.labelChannel')}
-              </label>
-              <div className="flex gap-2">
-                {(Object.keys(CHANNEL_LABEL_KEY) as Channel[]).map((c) => (
-                  <button
-                    key={c}
-                    type="button"
-                    onClick={() => setChannel(c)}
-                    className={`text-xs font-medium px-3 py-1.5 rounded-full border transition-colors ${
-                      channel === c
-                        ? 'bg-cyan-500/15 border-cyan-500/40 text-cyan-300'
-                        : 'bg-slate-800/40 border-slate-700 text-slate-300 hover:border-slate-500'
-                    }`}
-                  >
-                    {t(CHANNEL_LABEL_KEY[c])}
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-
           <div>
             <label className="block text-xs uppercase tracking-wide text-slate-400 mb-2">
               {t('marketingStudio.labelTone')}
@@ -387,60 +353,45 @@ export const MarketingStudio: React.FC = () => {
                 {t('marketingStudio.productsLoading')}
               </div>
             ) : (
-              <>
-                {contentType === 'marketing_description' ? (
-                  <select
-                    value={targetProductId}
-                    onChange={(e) => setTargetProductId(e.target.value)}
-                    className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-violet-500"
-                  >
-                    <option value="">{t('marketingStudio.selectProduct')}</option>
-                    {products.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.name}
-                      </option>
-                    ))}
-                  </select>
-                ) : (
-                  <div className="max-h-40 overflow-y-auto bg-slate-950 border border-slate-700 rounded-lg p-2 space-y-1">
-                    {products.length === 0 ? (
-                      <div className="text-xs text-slate-500 italic px-1">
-                        {t('marketingStudio.productsEmpty')}
-                      </div>
-                    ) : (
-                      products.map((p) => (
-                        <label
-                          key={p.id}
-                          className="flex items-center gap-2 text-xs text-slate-200 hover:bg-slate-800/40 px-2 py-1 rounded cursor-pointer"
-                        >
-                          <input
-                            type="checkbox"
-                            checked={selectedProductIds.includes(p.id)}
-                            onChange={() => toggleProduct(p.id)}
-                            className="accent-violet-500"
-                          />
-                          <span className="truncate">{p.name}</span>
-                          <span className="text-slate-500 ml-auto">
-                            {p.brand}
-                          </span>
-                        </label>
-                      ))
-                    )}
+              <div className="space-y-2">
+                <input
+                  type="text"
+                  value={productSearch}
+                  onChange={(e) => setProductSearch(e.target.value)}
+                  placeholder={t('marketingStudio.productSearchPlaceholder')}
+                  className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-violet-500"
+                />
+                <select
+                  value={productId}
+                  onChange={(e) => setProductId(e.target.value)}
+                  size={Math.min(8, Math.max(4, filteredProducts.length))}
+                  className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-violet-500"
+                >
+                  <option value="">{t('marketingStudio.selectProduct')}</option>
+                  {filteredProducts.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name} — {p.brand}
+                    </option>
+                  ))}
+                </select>
+                {filteredProducts.length === 0 && (
+                  <div className="text-xs text-slate-500 italic px-1">
+                    {t('marketingStudio.productsEmpty')}
                   </div>
                 )}
-              </>
+              </div>
             )}
           </div>
 
           <div>
             <label className="block text-xs uppercase tracking-wide text-slate-400 mb-2">
-              {t('marketingStudio.labelSourceQuery')}
+              {t('marketingStudio.labelTopic')}
             </label>
             <textarea
-              value={sourceQuery}
-              onChange={(e) => setSourceQuery(e.target.value)}
-              rows={4}
-              placeholder={placeholder}
+              value={topic}
+              onChange={(e) => setTopic(e.target.value)}
+              rows={3}
+              placeholder={t('marketingStudio.topicPlaceholder')}
               className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-violet-500"
             />
           </div>
@@ -475,13 +426,8 @@ export const MarketingStudio: React.FC = () => {
           </div>
         </div>
 
-        {/* ===== RIGHT: editable result + SpecPreviewCard ===== */}
+        {/* ===== RIGHT: editable result ===== */}
         <div className="space-y-4">
-          <SpecPreviewCard
-            productId={activeProductId}
-            productName={activeProduct?.name || null}
-            brand={activeProduct?.brand || null}
-          />
           <div className="space-y-3 bg-slate-900/40 border border-slate-800 rounded-xl p-5">
             <div className="flex items-center justify-between">
               <label className="block text-xs uppercase tracking-wide text-slate-400">
@@ -557,7 +503,7 @@ export const MarketingStudio: React.FC = () => {
                       </span>
                       {d.spec_warnings && d.spec_warnings.length > 0 && (
                         <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-500/10 border border-amber-500/30 text-amber-300 whitespace-nowrap">
-                          ⚠ {d.spec_warnings.length} BR-09
+                          ⚠ {d.spec_warnings.length} {t('marketingStudio.specWarnBadge')}
                         </span>
                       )}
                     </div>

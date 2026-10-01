@@ -153,9 +153,10 @@ export const contextAPI = {
 
                                                     
                                                                    
-// ``marketing_description``; both go through the same HTTP shape but
-// with stricter input gating at the backend (422 if required fields
-// are missing) and an extra ``spec_warnings`` field in the response.
+// T4.3-S1 — simpler marketing form. One target product, optional topic.
+// Backend keeps backward compatibility for the old shape (legacy clients
+// that still send ``selected_product_ids`` + ``channel`` + ``source_query``
+// continue to work; they are forwarded as-is).
 export const contentAPI = {
   consult: (data: {
     content_type:
@@ -164,7 +165,11 @@ export const contentAPI = {
       | 'cskh_script'
       | 'marketing_post'
       | 'marketing_description';
-    source_query: string;
+    // new simplified marketing shape:
+    product_id?: string;
+    topic?: string;
+    // legacy shape kept for backward compatibility:
+    source_query?: string;
     tone?:
       | 'friendly'
       | 'formal'
@@ -189,6 +194,13 @@ export const contentAPI = {
   patch: (id: string, data: { content: string; title?: string }) =>
     api.patch(`/content/consult/${id}`, data),
   list: (limit = 20) => api.get('/content/consult', { params: { limit } }),
+};
+
+// Marketing-only target-product picker. Returns Active + in-stock
+// products that have at least one Approved document version somewhere
+// in the catalog, plus the per-reason exclusion counts.
+export const marketingAPI = {
+  listTargetProducts: () => api.get('/content/products'),
 };
 
 // Sales-portal quote. Used by Content Studio's quote_email flow to

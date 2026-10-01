@@ -16,6 +16,11 @@ from schemas import (
 from services.content_consult import generate_content
 from core.security import get_current_user
 
+#: mirror of ``services.content_consult._MARKETING_TYPES`` so the
+#: HTTP layer can branch on the new ``product_id`` resolution path
+#: without importing a private name from the service module.
+_MARKETING_TYPES = {"marketing_post", "marketing_description"}
+
 router = APIRouter(prefix="/content", tags=["content"])
 
 
@@ -41,35 +46,71 @@ async def create_consult(
 ) -> ContentConsultResponse:
     """Generate one AI draft for the requested content type."""
 
-    # input gating for marketing types. Done at the HTTP edge
-    # so unit tests around the service layer stay focused on prompts
-    # and validators.
-    if payload.content_type == "marketing_post":
-        if not payload.selected_product_ids:
+    # Resolve ``product_id`` / ``selected_product_ids`` into a single
+    # ``str(_id)`` so the service layer and validator see a unified key
+    # space. New clients send ``product_id``; legacy clients still
+    # send ``selected_product_ids`` (an array). For marketing types
+    # exactly one of the two must resolve to a valid product — missing
+    # or dangling target is a 422, never a silent write.
+    resolved_target: str | None = None
+    legacy_selected: list[str] | None = None
+
+    if payload.product_id:
+        resolved_target = await _resolve_product_id(payload.product_id)
+        if not resolved_target:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail="marketing_post_requires_selected_product_ids",
+                detail="product_not_found",
             )
-    if payload.content_type == "marketing_description":
-        if not payload.target_product_id:
+        legacy_selected = [resolved_target]
+    elif payload.selected_product_ids:
+        legacy_selected = [
+            (await _resolve_product_id(pid)) for pid in payload.selected_product_ids
+        ]
+        legacy_selected = [pid for pid in legacy_selected if pid]
+        if legacy_selected:
+            resolved_target = legacy_selected[0]
+
+    # Legacy ``target_product_id`` field still wins when the new
+    # ``product_id`` is not supplied, so old clients that pinned the
+    # target explicitly keep working.
+    if payload.target_product_id and resolved_target is None:
+        resolved_target = await _resolve_product_id(payload.target_product_id)
+
+    # Build the ``source_query`` that gets sent to the AI. For marketing
+    # types the product name comes from the resolved target — the user's
+    # ``topic`` may contain ANY text (including other product names) and
+    # the AI is still bound to the target product via the snapshot + R-block.
+    source_query = (payload.source_query or "").strip()
+    if payload.content_type in _MARKETING_TYPES and resolved_target:
+        product_row = await product_repo.get_by_id(resolved_target)
+        product_name = str((product_row or {}).get("name") or "")
+        topic = (payload.topic or "").strip()
+        if topic:
+            source_query = f"{product_name} — {topic}" if product_name else topic
+        else:
+            source_query = product_name or topic
+        if not source_query:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail="marketing_description_requires_target_product_id",
+                detail="marketing_topic_required",
             )
 
-    # SKU→_id normalisation at the HTTP edge. Accept either
-    # shape (Mongo _id OR sku) from the FE, normalise to ``str(_id)``
-    # so the service layer and validator see a single key space. A
-    # missing product is a 422 — never falls through to the validator
-    # with a dangling target.
-    resolved_target: str | None = None
-    if payload.target_product_id:
-        resolved_target = await _resolve_product_id(payload.target_product_id)
-    resolved_selected: list[str] | None = None
-    if payload.selected_product_ids:
-        resolved_selected = [
-            await _resolve_product_id(pid) for pid in payload.selected_product_ids
-        ]
+    # input gating for marketing types. Done at the HTTP edge so
+    # unit tests around the service layer stay focused on prompts and
+    # validators.
+    if payload.content_type == "marketing_post":
+        if not resolved_target:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="marketing_post_requires_product_id",
+            )
+    if payload.content_type == "marketing_description":
+        if not resolved_target:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="marketing_description_requires_product_id",
+            )
 
     quote_figures: dict[str, Any] | None = None
     if payload.content_type == "quote_email":
@@ -109,15 +150,33 @@ async def create_consult(
     result = await generate_content(
         user=user,
         content_type=payload.content_type,
-        source_query=payload.source_query,
+        source_query=source_query or (payload.source_query or ""),
         tone=payload.tone or "friendly",
-        selected_product_ids=resolved_selected,
+        selected_product_ids=legacy_selected,
         target_product_id=resolved_target,
         channel=payload.channel,
         context_build_id=payload.context_build_id,
         quote_figures=quote_figures,
     )
     return ContentConsultResponse(**result)
+
+
+@router.get(
+    "/products",
+    response_model=dict,
+)
+async def list_marketing_target_products(
+    _user: dict = Depends(get_current_user),
+) -> dict:
+    """Return products the marketing form can target.
+
+    Eligible products are Active, have stock > 0, and the catalog has
+    at least one Approved document version. The ``excluded`` map
+    counts how many products were dropped per reason — the FE reports
+    these numbers in the "Báo cáo số sản phẩm bị loại" line.
+    """
+    items, excluded = await product_repo.list_for_marketing_target()
+    return {"items": items, "excluded": excluded}
 
 
 @router.patch(
