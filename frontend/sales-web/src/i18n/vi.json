@@ -34,10 +34,6 @@
   },
   "header": {
     "bannerTop": "100% Chính hãng · Bảo hành từ 1–24 tháng",
-    "searchPlaceholder": "Tìm iPhone, Galaxy, MacBook...",
-    "searchMobilePlaceholder": "Tìm sản phẩm...",
-    "navLookup": "Tra cứu",
-    "navQuote": "Báo giá",
     "navContent": "Soạn nội dung",
     "navMarketing": "Marketing",
     "navHistory": "Lịch sử",
@@ -70,7 +66,6 @@
     "adminHeading": "Quản trị",
     "adminDesc": "Quản lý kho, thông số, kho tri thức và cấu hình AI trên cổng Admin.",
     "openAdminCta": "Admin Dashboard →",
-    "docsCta": "Tài liệu Backend",
     "copyright": "© {year} TechStore. All rights reserved."
   },
   "login": {
@@ -339,7 +334,21 @@
     "toneConcise": "Ngắn gọn",
     "placeholderQuote": "VD: Khách doanh nghiệp cần 30 iPhone 18 Pro 256GB, giao trong tháng 10.",
     "placeholderCskh": "VD: Khách mua 14 ngày hỏi thủ tục đổi trả khi màn hình sọc.",
-    "placeholderReply": "VD: Khách hỏi iPhone 18 Pro 256GB giá bao nhiêu, bảo hành ra sao."
+    "placeholderReply": "VD: Khách hỏi iPhone 18 Pro 256GB giá bao nhiêu, bảo hành ra sao.",
+    "quotePanelTitle": "Số liệu báo giá (Rule Engine)",
+    "quotePanelHelp": "Nhập sản phẩm + số lượng rồi bấm \"Tính số\". Hệ thống lấy đơn giá / chiết khấu / thành tiền từ Rule Engine — AI chỉ viết phần lời.",
+    "quoteProductLabel": "Sản phẩm",
+    "quoteProductPlaceholder": "VD: iPhone 18 Pro 256GB",
+    "quoteQtyLabel": "Số lượng",
+    "quoteCompute": "Tính số",
+    "quoteToastComputed": "Đã lấy số liệu từ Rule Engine.",
+    "quoteNeedQuery": "Nhập tên sản phẩm trước khi tính.",
+    "quoteNeedCompute": "Bấm \"Tính số\" để lấy số liệu từ Rule Engine trước khi soạn.",
+    "quoteQtyInvalid": "Số lượng phải là số nguyên ≥ 1.",
+    "quoteFigListPrice": "Đơn giá niêm yết",
+    "quoteFigDiscount": "Chiết khấu",
+    "quoteFigUnitAfter": "Đơn giá sau giảm",
+    "quoteFigTotal": "Thành tiền"
   },
   "marketingStudio": {
     "badge": "Soạn nội dung marketing",

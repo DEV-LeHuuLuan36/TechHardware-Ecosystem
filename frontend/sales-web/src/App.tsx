@@ -10,8 +10,6 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 
 // Pages
 import { Assistant } from './pages/Assistant';
-import { ProductLookup } from './pages/ProductLookup';
-import { QuoteBuilder } from './pages/QuoteBuilder';
 import { Login } from './pages/Login';
 import { ContentStudio } from './pages/ContentStudio';
 import { MarketingStudio } from './pages/MarketingStudio';
@@ -21,19 +19,27 @@ import { TraceView } from './pages/TraceView';
                                                                                                                                                                                                                                                                                                                                                  
 const Shell: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const location = useLocation();
+  // Footer-below-the-fold contract:
+  //   - the whole Shell stretches to at least one viewport height
+  //     (``min-h-[100dvh]``), so the footer is never visible on
+  //     first paint even when a page has very little content.
+  //   - the main column (``flex-1``) absorbs the leftover space,
+  //     pushing the footer off-screen until the user scrolls.
   return (
-    <>
+    <div className="min-h-[100dvh] flex flex-col">
       <Header />
-      <main className="flex-1">
+      <main className="flex-1 flex flex-col">
         {/* Reset the boundary on every navigation; remount the route
             content so each page reloads its own state. */}
         <ErrorBoundary resetKey={location.pathname}>
-          <div key={location.pathname}>{children}</div>
+          <div key={location.pathname} className="flex-1 flex flex-col">
+            {children}
+          </div>
         </ErrorBoundary>
       </main>
       <Footer />
       <AIAssistantModal isOpen={false} onClose={() => undefined} />
-    </>
+    </div>
   );
 };
 
@@ -68,26 +74,6 @@ export const App: React.FC = () => {
               <ProtectedRoute allowedRoles={[...ALLOWED]}>
                 <Shell>
                   <Assistant />
-                </Shell>
-              </ProtectedRoute>
-            }
-          />
-          <Route
-            path="/lookup"
-            element={
-              <ProtectedRoute allowedRoles={[...ALLOWED]}>
-                <Shell>
-                  <ProductLookup />
-                </Shell>
-              </ProtectedRoute>
-            }
-          />
-          <Route
-            path="/quote"
-            element={
-              <ProtectedRoute allowedRoles={[...ALLOWED]}>
-                <Shell>
-                  <QuoteBuilder />
                 </Shell>
               </ProtectedRoute>
             }

@@ -76,12 +76,12 @@ export const Footer: React.FC = () => {
         <div>
           <h5 className="font-semibold text-slate-200 mb-3 text-xs uppercase tracking-wider">{t('footer.catHeading')}</h5>
           <ul className="space-y-2 text-xs">
-            <li><Link to="/lookup?category=phone" className="hover:text-cyan-400 transition-colors">{t('footer.catPhone')}</Link></li>
-            <li><Link to="/lookup?category=tablet" className="hover:text-cyan-400 transition-colors">{t('footer.catTablet')}</Link></li>
-            <li><Link to="/lookup?category=laptop" className="hover:text-cyan-400 transition-colors">{t('footer.catLaptop')}</Link></li>
-            <li><Link to="/lookup?category=watch" className="hover:text-cyan-400 transition-colors">{t('footer.catWatch')}</Link></li>
-            <li><Link to="/lookup?category=earphone" className="hover:text-cyan-400 transition-colors">{t('footer.catEarphone')}</Link></li>
-            <li><Link to="/lookup?category=accessory" className="hover:text-cyan-400 transition-colors">{t('footer.catAccessory')}</Link></li>
+            <li><Link to="/assistant?topic=phone" className="hover:text-cyan-400 transition-colors">{t('footer.catPhone')}</Link></li>
+            <li><Link to="/assistant?topic=tablet" className="hover:text-cyan-400 transition-colors">{t('footer.catTablet')}</Link></li>
+            <li><Link to="/assistant?topic=laptop" className="hover:text-cyan-400 transition-colors">{t('footer.catLaptop')}</Link></li>
+            <li><Link to="/assistant?topic=watch" className="hover:text-cyan-400 transition-colors">{t('footer.catWatch')}</Link></li>
+            <li><Link to="/assistant?topic=earphone" className="hover:text-cyan-400 transition-colors">{t('footer.catEarphone')}</Link></li>
+            <li><Link to="/assistant?topic=accessory" className="hover:text-cyan-400 transition-colors">{t('footer.catAccessory')}</Link></li>
           </ul>
         </div>
 
@@ -89,10 +89,9 @@ export const Footer: React.FC = () => {
           <h5 className="font-semibold text-slate-200 mb-3 text-xs uppercase tracking-wider">{t('footer.salesToolsHeading')}</h5>
           <ul className="space-y-2 text-xs">
             <li><Link to="/assistant" className="text-blue-400 hover:text-blue-300 font-semibold transition-colors">{t('header.navAssistant')}</Link></li>
-            <li><Link to="/lookup" className="hover:text-cyan-400 transition-colors">{t('header.navLookup')} {t('footer.catPhone').toLowerCase()}</Link></li>
-            <li><Link to="/quote" className="hover:text-cyan-400 transition-colors">{t('header.navQuote')}</Link></li>
             <li><Link to="/content" className="hover:text-cyan-400 transition-colors">{t('header.navContent')}</Link></li>
-            <li><a href="http://127.0.0.1:8000/docs" target="_blank" rel="noreferrer" className="hover:text-cyan-400 transition-colors">{t('footer.docsCta')}</a></li>
+            <li><Link to="/marketing" className="hover:text-cyan-400 transition-colors">{t('header.navMarketing')}</Link></li>
+            <li><Link to="/history" className="hover:text-cyan-400 transition-colors">{t('header.navHistory')}</Link></li>
           </ul>
         </div>
 

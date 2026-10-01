@@ -32,7 +32,7 @@ from api.v1.assistant import router as assistant_router
 from api.v1.content import router as content_router
 from api.v1.conversations import router as conversations_router
 from api.v1.dashboard import router as dashboard_router
-from api.v1.lookup_quote import router as lookup_quote_router
+from api.v1.quote import router as quote_router
 
 
 @asynccontextmanager
@@ -270,7 +270,7 @@ app.include_router(assistant_router, prefix=api_v1_prefix)
 app.include_router(content_router, prefix=api_v1_prefix)
 app.include_router(conversations_router, prefix=api_v1_prefix)
 app.include_router(dashboard_router, prefix=api_v1_prefix)
-app.include_router(lookup_quote_router, prefix=api_v1_prefix)
+app.include_router(quote_router, prefix=api_v1_prefix)
 app.include_router(health_router, prefix=api_v1_prefix)
 
 # Direct health endpoint for root monitoring

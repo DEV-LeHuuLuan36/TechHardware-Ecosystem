@@ -2,13 +2,10 @@ import React, { useState } from 'react';
 import { Link, useNavigate, useLocation } from 'react-router-dom';
 import {
   Smartphone,
-  Search,
   Menu,
   X,
   CheckCircle2,
   Bot,
-  FileText,
-  Package,
   Sparkles,
   Megaphone,
   History as HistoryIcon,
@@ -24,22 +21,14 @@ export const Header: React.FC<HeaderProps> = () => {
   const { isAuthenticated, logout } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
-  const [searchTerm, setSearchTerm] = useState('');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-
-  const handleSearch = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (searchTerm.trim()) {
-      navigate(`/lookup?q=${encodeURIComponent(searchTerm.trim())}`);
-      setMobileMenuOpen(false);
-    }
-  };
 
   const isActive = (path: string) => location.pathname === path;
 
-  // Single source of truth for the navigation items.
-  // Hover/focus uses the same surface tone as the page (slate-700/40)
-  // and the active item gets a consistent cyan accent.
+  // Only four tabs on the Sales Portal nav bar (T43-S0 §1):
+  //   Content Studio, Marketing, History, AI Assistant.
+  // Lookup and Quote pages were removed; the AI Assistant button
+  // keeps its gradient accent so it stands out.
   const navItemBase =
     'flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-sm font-medium whitespace-nowrap transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500/60';
   const navItemIdle = 'text-slate-300 hover:text-cyan-300 hover:bg-slate-800/70';
@@ -73,32 +62,7 @@ export const Header: React.FC<HeaderProps> = () => {
             </div>
           </Link>
 
-          <form onSubmit={handleSearch} className="hidden md:flex flex-1 max-w-md mx-4">
-            <div className="relative w-full">
-              <input
-                type="text"
-                placeholder={t('header.searchPlaceholder')}
-                value={searchTerm}
-                onChange={(e) => setSearchTerm(e.target.value)}
-                className="w-full pl-10 pr-4 py-2 bg-slate-800/90 border border-slate-700 rounded-lg text-sm text-slate-100 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-all"
-              />
-              <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
-            </div>
-          </form>
-
           <nav className="hidden lg:flex items-center gap-1 text-sm">
-            <Link
-              to="/lookup"
-              className={`${navItemBase} ${isActive('/lookup') ? navItemActive : navItemIdle}`}
-            >
-              <Package className="w-4 h-4" /> {t('header.navLookup')}
-            </Link>
-            <Link
-              to="/quote"
-              className={`${navItemBase} ${isActive('/quote') ? navItemActive : navItemIdle}`}
-            >
-              <FileText className="w-4 h-4" /> {t('header.navQuote')}
-            </Link>
             <Link
               to="/content"
               className={`${navItemBase} ${isActive('/content') ? navItemActive : navItemIdle}`}
@@ -146,37 +110,15 @@ export const Header: React.FC<HeaderProps> = () => {
             >
               {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
             </button>
-            {                                                                                                                                                                                                                                                                                    }
             <div className="hidden lg:block">
               <UserMenu />
             </div>
           </div>
         </div>
-
-        <div className="md:hidden pb-3 pt-1">
-          <form onSubmit={handleSearch} className="w-full">
-            <div className="relative w-full">
-              <input
-                type="text"
-                placeholder={t('header.searchMobilePlaceholder')}
-                value={searchTerm}
-                onChange={(e) => setSearchTerm(e.target.value)}
-                className="w-full pl-9 pr-4 py-1.5 bg-slate-800 border border-slate-700 rounded-lg text-xs text-slate-100 placeholder-slate-400 focus:outline-none"
-              />
-              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" />
-            </div>
-          </form>
-        </div>
       </div>
 
       {mobileMenuOpen && (
         <div className="lg:hidden bg-slate-900 border-b border-slate-800 px-4 py-3 space-y-1">
-          <Link to="/lookup" onClick={() => setMobileMenuOpen(false)} className="block py-2 text-slate-200 hover:text-cyan-300 font-medium text-sm whitespace-nowrap">
-            {t('header.navLookup')}
-          </Link>
-          <Link to="/quote" onClick={() => setMobileMenuOpen(false)} className="block py-2 text-slate-200 hover:text-cyan-300 font-medium text-sm whitespace-nowrap">
-            {t('header.navQuote')}
-          </Link>
           <Link to="/content" onClick={() => setMobileMenuOpen(false)} className="block py-2 text-slate-200 hover:text-cyan-300 font-medium text-sm whitespace-nowrap">
             {t('header.navContent')}
           </Link>

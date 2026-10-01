@@ -176,23 +176,24 @@ export const contentAPI = {
     selected_product_ids?: string[];
     target_product_id?: string;
     context_build_id?: string;
+    // T43-S0 §3 — Rule Engine figures for quote_email drafts.
+    quote_unit_price_before_discount?: number;
+    quote_discount_percent?: number;
+    quote_unit_price_after_discount?: number;
+    quote_total_price?: number;
+    quote_qty?: number;
+    quote_selected_tier?: { min_qty: number; max_qty?: number | null; percent: number } | null;
+    quote_discount_policy_title?: string | null;
+    quote_warranty_months?: number | null;
   }) => api.post('/content/consult', data),
   patch: (id: string, data: { content: string; title?: string }) =>
     api.patch(`/content/consult/${id}`, data),
   list: (limit = 20) => api.get('/content/consult', { params: { limit } }),
 };
 
-// Sales-portal lookup & quote. The lookup endpoint is text-only
-// (no LLM); the quote endpoint calls the same Rule Engine
-// (PolicyService.get_active_policy) used by /policies so prices
-// and discount tiers stay consistent.
-export const lookupAPI = {
-  products: (q: string, limit = 5) =>
-    api.get('/sales-tools/lookup/products', { params: { q, limit } }),
-  aiAnswer: (data: { query: string; product_ids: string[] }) =>
-    api.post('/sales-tools/lookup/answer', data),
-};
-
+// Sales-portal quote. Used by Content Studio's quote_email flow to
+// compute Rule Engine figures and draft the AI intro/outro that
+// flanks the deterministic body.
 export const quoteAPI = {
   compute: (data: { query: string; qty: number; variant_sku?: string | null }) =>
     api.post('/sales-tools/quote/compute', data),

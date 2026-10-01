@@ -34,10 +34,6 @@
   },
   "header": {
     "bannerTop": "100% Genuine · Warranty 1–24 months",
-    "searchPlaceholder": "Search iPhone, Galaxy, MacBook...",
-    "searchMobilePlaceholder": "Search products...",
-    "navLookup": "Lookup",
-    "navQuote": "Quotes",
     "navContent": "Content Studio",
     "navMarketing": "Marketing",
     "navHistory": "History",
@@ -70,7 +66,6 @@
     "adminHeading": "Admin",
     "adminDesc": "Manage inventory, specs, knowledge base and AI configuration on the Admin portal.",
     "openAdminCta": "Admin Dashboard →",
-    "docsCta": "Backend docs",
     "copyright": "© {year} TechStore. All rights reserved."
   },
   "login": {
@@ -339,7 +334,21 @@
     "toneConcise": "Concise",
     "placeholderQuote": "E.g. enterprise customer needs 30 iPhone 18 Pro 256GB, delivery in October.",
     "placeholderCskh": "E.g. buyer of 14 days asks about screen-line return procedure.",
-    "placeholderReply": "E.g. customer asks iPhone 18 Pro 256GB price and warranty."
+    "placeholderReply": "E.g. customer asks iPhone 18 Pro 256GB price and warranty.",
+    "quotePanelTitle": "Quote figures (Rule Engine)",
+    "quotePanelHelp": "Type the product + qty, then click \"Compute\". The system fetches list price / discount / total from the Rule Engine — the AI only writes the prose around them.",
+    "quoteProductLabel": "Product",
+    "quoteProductPlaceholder": "E.g. iPhone 18 Pro 256GB",
+    "quoteQtyLabel": "Quantity",
+    "quoteCompute": "Compute",
+    "quoteToastComputed": "Figures fetched from the Rule Engine.",
+    "quoteNeedQuery": "Type the product name before computing.",
+    "quoteNeedCompute": "Click \"Compute\" to fetch figures from the Rule Engine before drafting.",
+    "quoteQtyInvalid": "Quantity must be a positive integer.",
+    "quoteFigListPrice": "List price",
+    "quoteFigDiscount": "Discount",
+    "quoteFigUnitAfter": "Unit after discount",
+    "quoteFigTotal": "Total"
   },
   "marketingStudio": {
     "badge": "Marketing studio",
