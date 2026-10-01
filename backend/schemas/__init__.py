@@ -754,6 +754,20 @@ class ContentConsultRequest(BaseModel):
         description="ID của ContextBuild từ lần gọi /assistant/ask trước. "
         "Nếu bỏ trống, hệ thống tự xây ngữ cảnh mới.",
     )
+    # T43-S0 §3 — Rule Engine figures for quote_email. When the caller
+    # supplies all four numbers (plus qty and optional tier/policy/warranty),
+    # the service layer composes the deterministic body and only asks
+    # the LLM to write the intro/outro prose. Numbers come from the
+    # caller — typically the result of POST /sales-tools/quote/compute —
+    # never from the LLM.
+    quote_unit_price_before_discount: float | None = Field(default=None, ge=0)
+    quote_discount_percent: float | None = Field(default=None, ge=0, le=100)
+    quote_unit_price_after_discount: float | None = Field(default=None, ge=0)
+    quote_total_price: float | None = Field(default=None, ge=0)
+    quote_qty: int | None = Field(default=None, ge=1)
+    quote_selected_tier: dict[str, Any] | None = Field(default=None)
+    quote_discount_policy_title: str | None = Field(default=None, max_length=200)
+    quote_warranty_months: int | None = Field(default=None, ge=0, le=120)
 
 
 class ContentConsultResponse(BaseModel):
@@ -789,6 +803,11 @@ class ContentConsultResponse(BaseModel):
         default="OK",
         description="`OK` | `NO_DATA` | `FALLBACK` | `CORRECTED`",
     )
+    quote_figures: dict[str, Any] | None = Field(
+        default=None,
+        description="T43-S0 §3 — Rule Engine figures echoed back for "
+        "quote_email drafts so the FE can show and re-use them.",
+    )
     model_config = ConfigDict(populate_by_name=True)
 
 
@@ -816,6 +835,7 @@ class ContentListItem(BaseModel):
     snapshot_version: int
                                                                     
     spec_warnings: list[str] = Field(default_factory=list)
+    quote_figures: dict[str, Any] | None = Field(default=None)
 
 
 class ContentListResponse(BaseModel):

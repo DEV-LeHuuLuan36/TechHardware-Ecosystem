@@ -9,6 +9,15 @@ from typing import Any
 
 from services.llm_gateway import LLMRequest, llm_gateway
 from services.answer_validator import validate_answer
+from services.quote_content import (
+    DEFAULT_INTRO_VI,
+    DEFAULT_OUTRO_VI,
+    QuoteFigures,
+    assemble_full_text,
+    compose_quote_body,
+    detect_numbers_in_text,
+    validate_full_text,
+)
 from repositories.generated_contents import generated_contents_repo
 
 logger = logging.getLogger("uvicorn.error")
@@ -201,8 +210,27 @@ async def generate_content(
     target_product_id: str | None = None,
     channel: str | None = None,
     context_build_id: str | None = None,
+    quote_figures: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Generate one content draft."""
+    """Generate one content draft.
+
+    T43-S0 §3: when ``content_type == "quote_email"`` and the caller
+    passes ``quote_figures`` (the Rule Engine output from
+    /sales-tools/quote/compute), the body is composed deterministically
+    from those figures and the LLM is only asked to write the
+    intro/outro prose. Numbers are NEVER written by the LLM.
+    """
+    # ---- quote_email with figures: deterministic body + AI prose -----
+    if content_type == "quote_email" and _quote_figures_complete(quote_figures):
+        return await _generate_quote_email(
+            user=user,
+            source_query=source_query,
+            tone=tone,
+            selected_product_ids=selected_product_ids,
+            target_product_id=target_product_id,
+            context_build_id=context_build_id,
+            figures=quote_figures or {},
+        )
 
     t_start = time.perf_counter()
 
@@ -465,6 +493,9 @@ def _to_response(doc: dict[str, Any], content_type: str) -> dict[str, Any]:
         "spec_warnings": doc.get("spec_warnings") or [],
         "snapshot_version": doc.get("snapshot_version") or 0,
         "outcome": doc.get("outcome") or "OK",
+        # T43-S0 §3 — echo the Rule Engine figures so the FE can show
+        # them alongside the prose and re-use them on PATCH.
+        "quote_figures": doc.get("quote_figures") or None,
     }
 
 # ---------------------------------------------------------------------------
@@ -509,3 +540,196 @@ def _run_br09_spec_check(
             snippet = f" (trong: «{f.snippet[:80]}…»)" if len(f.snippet) > 80 else f" (trong: «{f.snippet}»)"
         out.append(f"[BR-09] {f.reason}{snippet}")
     return out
+
+
+# ---------------------------------------------------------------------------
+# quote_email — Rule Engine numbers + AI prose only (T43-S0 §3)
+# ---------------------------------------------------------------------------
+
+_QUOTE_FIGURES_REQUIRED = (
+    "unit_price_before_discount",
+    "discount_percent",
+    "unit_price_after_discount",
+    "qty",
+    "total_price",
+)
+
+
+def _quote_figures_complete(figures: dict[str, Any] | None) -> bool:
+    """True only when every required Rule Engine number is present."""
+    if not figures:
+        return False
+    for key in _QUOTE_FIGURES_REQUIRED:
+        if figures.get(key) is None:
+            return False
+        try:
+            float(figures[key])
+        except (TypeError, ValueError):
+            return False
+    try:
+        if int(figures["qty"]) < 1:
+            return False
+    except (TypeError, ValueError):
+        return False
+    return True
+
+
+async def _generate_quote_email(
+    *,
+    user: dict[str, Any],
+    source_query: str,
+    tone: str,
+    selected_product_ids: list[str] | None,
+    target_product_id: str | None,
+    context_build_id: str | None,
+    figures: dict[str, Any],
+) -> dict[str, Any]:
+    """Compose a quote_email draft where numbers come from the Rule
+    Engine and AI only writes the intro/outro prose.
+
+    The body is deterministic (``compose_quote_body``); the LLM is
+    given the body as a hard fact it MUST NOT reproduce and asked for
+    at most two opening + two closing sentences that contain no
+    figures. A post-validator scans the assembled text to confirm
+    every Rule Engine figure is still present.
+    """
+    t_start = time.perf_counter()
+
+    unit_price_before_discount = float(figures["unit_price_before_discount"])
+    discount_percent = float(figures["discount_percent"])
+    unit_price_after_discount = float(figures["unit_price_after_discount"])
+    qty = int(figures["qty"])
+    total_price = float(figures["total_price"])
+    selected_tier = figures.get("selected_tier") or None
+    discount_policy_title = figures.get("discount_policy_title")
+    warranty_months = figures.get("warranty_months")
+    policy_version = int((selected_tier or {}).get("version_no") or 0)
+
+    body_text = compose_quote_body(
+        unit_price_before_discount=unit_price_before_discount,
+        discount_percent=discount_percent,
+        unit_price_after_discount=unit_price_after_discount,
+        qty=qty,
+        total_price=total_price,
+        selected_tier=selected_tier,
+        discount_policy_title=discount_policy_title,
+        warranty_months=int(warranty_months) if warranty_months is not None else None,
+        policy_version=policy_version,
+    )
+
+    system_prompt = (
+        "Bạn là trợ lý nội bộ của cửa hàng TechHardware, hỗ trợ nhân viên Sales "
+        "soạn đoạn tin nhắn gửi cho khách hàng doanh nghiệp.\n"
+        "Bạn sẽ nhận được phần số liệu đã được hệ thống tính sẵn từ Rule Engine "
+        "và CHỈ viết phần mở đầu (tối đa 2 câu) và phần kết thúc (tối đa 2 câu) "
+        "bằng tiếng Việt. Tuyệt đối KHÔNG chèn bất kỳ con số nào (giá, phần "
+        "trăm, số lượng, ngày tháng, phiên bản, mã sản phẩm) trong phần bạn viết; "
+        "các con số sẽ do hệ thống tự chèn vào giữa. Trả lời đúng 2 phần, "
+        "phân cách bằng dòng '<<<OUTRO>>>'."
+    )
+    user_prompt = (
+        f"Yêu cầu sales: \"{source_query}\"\n\n"
+        "Số liệu đã có (do hệ thống chèn tự động; bạn không cần lặp lại):\n"
+        f"- Số lượng: {qty}\n"
+        f"- % chiết khấu: {discount_percent:g}%\n"
+        f"- Bảo hành: {warranty_months or '—'} tháng\n"
+        f"- Chính sách: {discount_policy_title or '—'}\n\n"
+        "Hãy trả lời gồm:\n"
+        "1) Phần mở đầu (tối đa 2 câu tiếng Việt, lịch sự).\n"
+        "2) Một dòng duy nhất chứa '<<<OUTRO>>>'.\n"
+        "3) Phần kết thúc (tối đa 2 câu tiếng Việt).\n"
+        "Không viết thêm bất kỳ con số nào."
+    )
+
+    full_prompt = f"{system_prompt}\n\n{user_prompt}"
+
+    llm_result = await llm_gateway.ask(LLMRequest(
+        prompt=full_prompt,
+        model=None,
+        num_predict=180,
+        stream=False,
+    ))
+
+    raw_answer = (llm_result.answer or "").strip() if llm_result.ok else ""
+    warnings: list[str] = []
+    if not llm_result.ok:
+        warnings.append(f"llm_unavailable:{llm_result.error_class or 'unknown'}")
+
+    intro: str
+    outro: str
+    ai_fallback = False
+    if raw_answer and "<<<OUTRO>>>" in raw_answer:
+        parts = raw_answer.split("<<<OUTRO>>>", 1)
+        candidate_intro = parts[0].strip()
+        candidate_outro = parts[1].strip()
+        bad_intro = bool(detect_numbers_in_text(candidate_intro))
+        bad_outro = bool(detect_numbers_in_text(candidate_outro))
+        if bad_intro or bad_outro or not candidate_intro or not candidate_outro:
+            intro = DEFAULT_INTRO_VI
+            outro = DEFAULT_OUTRO_VI
+            ai_fallback = True
+            warnings.append("ai_fallback:numbered_or_malformed")
+        else:
+            intro = candidate_intro
+            outro = candidate_outro
+    else:
+        intro = DEFAULT_INTRO_VI
+        outro = DEFAULT_OUTRO_VI
+        ai_fallback = True
+        if not raw_answer:
+            warnings.append("ai_fallback:empty_answer")
+        else:
+            warnings.append("ai_fallback:missing_sentinel")
+
+    final_text = assemble_full_text(intro, body_text, outro)
+
+    validator_figs = QuoteFigures(
+        unit_price_before_discount=unit_price_before_discount,
+        discount_percent=discount_percent,
+        unit_price_after_discount=unit_price_after_discount,
+        total_price=total_price,
+    )
+    warnings.extend(validate_full_text(final_text, figures=validator_figs))
+
+    if not warnings:
+        outcome = "OK"
+    elif any(w.startswith("ai_fallback") for w in warnings):
+        outcome = "FALLBACK"
+    else:
+        outcome = "CORRECTED"
+
+    latency_ms = int((time.perf_counter() - t_start) * 1000)
+
+    doc = {
+        "user_id": str(user.get("id") or user.get("_id") or ""),
+        "user_role": user.get("role", ""),
+        "content_type": "quote_email",
+        "title": None,
+        "source_query": source_query,
+        "source_product_ids": selected_product_ids or [],
+        "target_product_id": target_product_id,
+        "channel": None,
+        "content_generated": final_text,
+        "content_final": None,
+        "context_build_id": context_build_id or "",
+        "model_used": llm_result.model_used,
+        "prompt_tokens": llm_result.prompt_tokens,
+        "completion_tokens": llm_result.completion_tokens,
+        "snapshot_version": policy_version or 1,
+        "latency_ms": latency_ms,
+        "warnings": warnings,
+        "spec_warnings": [],
+        "outcome": outcome,
+        "quote_figures": {
+            "unit_price_before_discount": unit_price_before_discount,
+            "discount_percent": discount_percent,
+            "unit_price_after_discount": unit_price_after_discount,
+            "total_price": total_price,
+            "qty": qty,
+            "selected_tier": selected_tier,
+            "discount_policy_title": discount_policy_title,
+            "warranty_months": warranty_months,
+        },
+    }
+    created = await generated_contents_repo.create(doc)
+    return _to_response(created, "quote_email")

@@ -71,6 +71,41 @@ async def create_consult(
             await _resolve_product_id(pid) for pid in payload.selected_product_ids
         ]
 
+    quote_figures: dict[str, Any] | None = None
+    if payload.content_type == "quote_email":
+        # Caller MUST supply every required figure for quote_email so the
+        # body comes from the Rule Engine. Returning 422 (not a silent
+        # LLM write) keeps the Sales Portal contract honest.
+        raw = {
+            "unit_price_before_discount": payload.quote_unit_price_before_discount,
+            "discount_percent": payload.quote_discount_percent,
+            "unit_price_after_discount": payload.quote_unit_price_after_discount,
+            "qty": payload.quote_qty,
+            "total_price": payload.quote_total_price,
+            "selected_tier": payload.quote_selected_tier,
+            "discount_policy_title": payload.quote_discount_policy_title,
+            "warranty_months": payload.quote_warranty_months,
+        }
+        missing = [
+            k for k in (
+                "unit_price_before_discount",
+                "discount_percent",
+                "unit_price_after_discount",
+                "qty",
+                "total_price",
+            )
+            if raw.get(k) is None
+        ]
+        if missing:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail={
+                    "reason": "quote_email_requires_rule_engine_figures",
+                    "missing": missing,
+                },
+            )
+        quote_figures = raw
+
     result = await generate_content(
         user=user,
         content_type=payload.content_type,
@@ -80,6 +115,7 @@ async def create_consult(
         target_product_id=resolved_target,
         channel=payload.channel,
         context_build_id=payload.context_build_id,
+        quote_figures=quote_figures,
     )
     return ContentConsultResponse(**result)
 
@@ -147,5 +183,6 @@ async def list_my_consults(
             "edited_at": row.get("edited_at"),
             "snapshot_version": row.get("snapshot_version") or 0,
             "spec_warnings": row.get("spec_warnings") or [],
+            "quote_figures": row.get("quote_figures") or None,
         })
     return ContentListResponse(items=mapped, total=total)
