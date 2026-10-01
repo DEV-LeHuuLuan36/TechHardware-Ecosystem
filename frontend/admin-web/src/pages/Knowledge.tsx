@@ -98,16 +98,17 @@ export const Knowledge: React.FC = () => {
       const res = await knowledgeAPI.listGroups();
       const grps: KnowledgeGroup[] = (res.data as KnowledgeGroup[]) || [];
       setGroups(grps);
-      // Auto-pick the first group and lock the page onto it. If no
-      // group exists the API is the source of truth; the page just
-      // shows the empty state.
+      // Auto-pick the first group and lock the page onto it. The page
+      // label is always the localized default name — the DB's stored
+      // group name is ignored by design (spec P.6: VI "Thiết bị công
+      // nghệ nguyên bộ", EN "Tech devices"). We still keep the DB
+      // group id so the matrix endpoint knows which group to query.
       if (grps.length > 0) {
         setSelectedGroup(grps[0].id);
-        setGroupName(grps[0].name || t('knowledge.defaultGroup'));
       } else {
         setSelectedGroup('');
-        setGroupName(t('knowledge.defaultGroup'));
       }
+      setGroupName(t('knowledge.singleDomainName'));
     } catch (err: any) {
       console.error('Failed to load knowledge groups', err);
       setGroupsError(
@@ -117,7 +118,7 @@ export const Knowledge: React.FC = () => {
       );
       setGroups([]);
       setSelectedGroup('');
-      setGroupName(t('knowledge.defaultGroup'));
+      setGroupName(t('knowledge.singleDomainName'));
     } finally {
       setLoadingGroups(false);
     }
@@ -175,10 +176,13 @@ export const Knowledge: React.FC = () => {
       }
 
       // Per-iteration policy:
-      //   * one HTTP call per pair = one LLM call;
+      //   * one HTTP call per pair = one LLM call (goes through
+      //     the backend's serial LLM queue — no parallel Ollama hits);
       //   * if the pair already exists we still call generate-one
       //     (idempotent, returns skipped=true) so the matrix refreshes;
       //   * if user clicks "Stop" we exit cleanly after the current call;
+      //   * any 5xx or network-level error HALTS the loop so the user
+      //     gets a precise message instead of 100 silent failures;
       //   * each successful pair triggers a light-weight matrix refresh
       //     every 5 cells (cheap; backend reads from DB anyway).
       let refreshCounter = 0;
@@ -196,9 +200,22 @@ export const Knowledge: React.FC = () => {
           } else {
             created += 1;
           }
-        } catch (err) {
+        } catch (err: any) {
+          const status = err?.response?.status;
+          const doc = pair.document_title || pair.document_id;
+          const prompt = pair.prompt_name || pair.prompt_id;
+          if (status && status >= 500) {
+            fillStopRef.current = true;
+            setFillError(t('knowledge.haltedOnBackendError', { status: String(status), doc, prompt }));
+            break;
+          }
+          if (!status && err?.request && !err?.response) {
+            fillStopRef.current = true;
+            setFillError(t('knowledge.haltedOnNetworkError', { doc, prompt }));
+            break;
+          }
+          // 4xx: per-pair validation problem — log and keep going.
           console.error('generate-one failed for pair', pair, err);
-          // keep going; remaining pairs still useful.
         }
         setFillProgress({ done: i + 1, total });
         refreshCounter += 1;
@@ -208,13 +225,15 @@ export const Knowledge: React.FC = () => {
         }
       }
       await fetchMatrix(selectedGroup);
-      setGenerateNotice(
-        t('knowledge.fillReport', {
-          created: String(created),
-          skipped: String(skipped),
-          done: String(fillProgressRef.current()),
-        }),
-      );
+      if (!fillStopRef.current) {
+        setGenerateNotice(
+          t('knowledge.fillReport', {
+            created: String(created),
+            skipped: String(skipped),
+            done: String(fillProgressRef.current()),
+          }),
+        );
+      }
     } catch (err) {
       console.error('Background fill error', err);
       setFillError(t('knowledge.generateFailed'));
@@ -300,6 +319,12 @@ export const Knowledge: React.FC = () => {
               >
                 {fillProgress.done}/{fillProgress.total}
               </div>
+              <span
+                className="text-[11px] text-amber-300 font-semibold"
+                data-testid="knowledge-fill-keep-open"
+              >
+                {t('knowledge.keepPageOpen')}
+              </span>
             </>
           ) : (
             <button
@@ -372,7 +397,7 @@ export const Knowledge: React.FC = () => {
               data-testid="knowledge-grid-heading"
               className="text-xs font-bold text-white uppercase tracking-wider"
             >
-              {t('knowledge.gridHeading', { group: matrix?.group_name || groupName })}
+              {t('knowledge.gridHeading', { group: t('knowledge.singleDomainName') })}
             </h3>
           </div>
           <span className="text-[11px] text-slate-400">

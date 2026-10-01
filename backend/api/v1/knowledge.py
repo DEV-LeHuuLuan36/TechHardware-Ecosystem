@@ -1,5 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.responses import FileResponse
+import asyncio
 from typing import Any, Dict, List, Optional
 from datetime import datetime
 from repositories.knowledge import group_repo, prompt_repo, knowledge_item_repo, document_repo
@@ -18,6 +19,18 @@ from core.security import require_staff_or_admin, get_current_user
 from core.rbac import Role, require_role
 
 router = APIRouter(prefix="/knowledge", tags=["knowledge"])
+
+# Process-wide LLM queue: serialize every knowledge-generation
+# request so a background-fill loop firing many
+# ``/items/generate-one`` calls in parallel does not hammer Ollama
+# and does not blow past its one-request-at-a-time budget. One
+# in-flight LLM call per worker, extra callers queue in order.
+_LLM_SERIALIZE_LOCK = asyncio.Lock()
+_LLM_QUEUE_DEPTH = 0
+
+
+def _llm_queue_snapshot() -> Dict[str, Any]:
+    return {"in_flight": 1 if _LLM_SERIALIZE_LOCK.locked() else 0, "queued": _LLM_QUEUE_DEPTH}
 
 @router.get("/groups", response_model=List[KnowledgeGroupResponse])
 async def list_groups(
@@ -81,17 +94,50 @@ async def _generate_one_pair(
 ) -> Dict[str, Any]:
     """Generate exactly one Draft knowledge item for one (doc, prompt) pair.
 
-    One HTTP call = one LLM call. Per spec P.6, approved items are
-    immutable: regenerating a cell whose current row is ``Approved``
-    creates a new ``Draft`` (next version) without touching the
-    approved row. Regenerating a cell that only has a ``Draft``
-    overwrites it in place so the reviewer sees the latest content.
+    One HTTP call = one LLM call. The actual LLM round-trip runs
+    under a process-wide ``_LLM_SERIALIZE_LOCK`` so the FE's
+    background-fill loop (which calls this endpoint one cell at a
+    time) goes through a serial queue instead of hitting Ollama in
+    parallel. Per spec P.6, approved items are immutable:
+    regenerating a cell whose current row is ``Approved`` creates a
+    new ``Draft`` (next version) without touching the approved row.
+    Regenerating a cell that only has a ``Draft`` overwrites it in
+    place so the reviewer sees the latest content.
 
     ``force=true`` is the per-row regen trigger:
       * existing row is ``Approved`` -> create a new Draft, keep Approved
       * existing row is ``Draft``/``PendingApproval``/``Rejected`` -> update existing
       * no existing row -> create new Draft
     """
+    global _LLM_QUEUE_DEPTH
+    _LLM_QUEUE_DEPTH += 1
+    try:
+        await _LLM_SERIALIZE_LOCK.acquire()
+    except Exception:
+        _LLM_QUEUE_DEPTH = max(0, _LLM_QUEUE_DEPTH - 1)
+        raise
+    try:
+        return await _generate_one_pair_inner(
+            group_id=group_id,
+            document_id=document_id,
+            prompt_id=prompt_id,
+            force=force,
+        )
+    finally:
+        _LLM_QUEUE_DEPTH = max(0, _LLM_QUEUE_DEPTH - 1)
+        try:
+            _LLM_SERIALIZE_LOCK.release()
+        except RuntimeError:
+            pass
+
+
+async def _generate_one_pair_inner(
+    *,
+    group_id: str,
+    document_id: str,
+    prompt_id: str,
+    force: bool = False,
+) -> Dict[str, Any]:
     doc = await document_repo.get_by_id(document_id)
     if not doc or doc.get("group_id") != group_id:
         return {"ok": False, "skipped": True, "reason": "document_not_in_group"}
