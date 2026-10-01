@@ -45,6 +45,12 @@ API = "http://127.0.0.1:8000/api/v1"
 CREATOR = ("product_admin", "ProdAdm@2026")
 APPROVER = ("sales_manager", "SalesMgr@2026")
 
+# Canonical knowledge group. The previous lượt migrated every
+# document under this single group (slug
+# ``hardware-sales-knowledge``); scripts must resolve the group by
+# slug instead of using the legacy string "knowledge".
+CANONICAL_GROUP_SLUG = "hardware-sales-knowledge"
+
 FILES = [
     "products_specifications.md",
     "compatibility_matrix.md",
@@ -73,8 +79,23 @@ def _h(token: str) -> Dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
 
 
+def _canonical_group_id(token: str) -> str:
+    """Return the canonical group's ``id`` so new docs land under it."""
+    res = requests.get(
+        f"{API}/knowledge/groups", headers=_h(token), timeout=30
+    )
+    res.raise_for_status()
+    for g in res.json():
+        if g.get("slug") == CANONICAL_GROUP_SLUG:
+            return str(g["id"])
+    raise RuntimeError(
+        f"Canonical knowledge group (slug={CANONICAL_GROUP_SLUG!r}) "
+        "not found. Run scripts/seed_data.py first."
+    )
+
+
 def _ingest_one(
-    *, name: str, content: str, creator_token: str, approver_token: str
+    *, name: str, content: str, creator_token: str, approver_token: str, group_id: str
 ) -> Dict[str, Any]:
     """Upload + submit + approve một file qua HTTP. Trả về dict với
     document_id, version_id, version_no, token_count, status."""
@@ -82,7 +103,7 @@ def _ingest_one(
     files = {
         "file": (name, io.BytesIO(content.encode("utf-8")), "text/markdown"),
     }
-    data = {"title": name, "group_id": "knowledge"}
+    data = {"title": name, "group_id": group_id}
     res = requests.post(
         f"{API}/documents/",
         files=files,
@@ -168,7 +189,8 @@ def main() -> int:
     print("[1/4] login product_admin (creator) + sales_manager (approver)")
     creator_token = _login(*CREATOR)
     approver_token = _login(*APPROVER)
-    print(f"      creator token OK, approver token OK")
+    group_id = _canonical_group_id(approver_token)
+    print(f"      creator token OK, approver token OK; canonical group_id={group_id}")
 
     print("[2/4] read 7 files from knowledge/*.md")
     items: List[Dict[str, Any]] = []
@@ -189,6 +211,7 @@ def main() -> int:
             content=it["content"],
             creator_token=creator_token,
             approver_token=approver_token,
+            group_id=group_id,
         )
         results.append(r)
         print(

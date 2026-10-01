@@ -25,6 +25,27 @@ APPROVER = ("sales_manager", "SalesMgr@2026")
 NUM_EXTRA_DOCS = 12
 TARGET_TOKENS_PER_DOC = 1100  # buffer >1000 de chac chan > B_eff
 
+# Canonical knowledge group. The previous lượt migrated every document
+# into this single group (slug ``hardware-sales-knowledge``). Scripts
+# must resolve the group by slug, not by the legacy string "knowledge"
+# (which was a slug used before the migration).
+CANONICAL_GROUP_SLUG = "hardware-sales-knowledge"
+
+
+def _canonical_group_id(token: str) -> str:
+    """Return the canonical group's ``id`` so new docs land under it."""
+    res = requests.get(
+        f"{API}/knowledge/groups", headers=_h(token), timeout=30
+    )
+    res.raise_for_status()
+    for g in res.json():
+        if g.get("slug") == CANONICAL_GROUP_SLUG:
+            return str(g["id"])
+    raise RuntimeError(
+        f"Canonical knowledge group (slug={CANONICAL_GROUP_SLUG!r}) "
+        "not found. Run scripts/seed_data.py first."
+    )
+
 
 def _login(username: str, password: str) -> str:
     res = requests.post(
@@ -76,9 +97,9 @@ def _make_fake_doc(idx: int) -> str:
     return body
 
 
-def _ingest_one(name: str, content: str, creator_token: str, approver_token: str) -> Dict[str, Any]:
+def _ingest_one(name: str, content: str, creator_token: str, approver_token: str, group_id: str) -> Dict[str, Any]:
     files = {"file": (name, io.BytesIO(content.encode("utf-8")), "text/markdown")}
-    data = {"title": name, "group_id": "knowledge"}
+    data = {"title": name, "group_id": group_id}
     res = requests.post(
         f"{API}/documents/", files=files, data=data, headers=_h(creator_token), timeout=180
     )
@@ -118,13 +139,15 @@ def main() -> int:
     print("[1/3] login creator + approver")
     creator = _login(*CREATOR)
     approver = _login(*APPROVER)
+    group_id = _canonical_group_id(approver)
+    print(f"      canonical group_id: {group_id}")
 
     print(f"[2/3] ingest {NUM_EXTRA_DOCS} synthetic docs (target ~{TARGET_TOKENS_PER_DOC} tokens each)")
     results: List[Dict[str, Any]] = []
     for i in range(NUM_EXTRA_DOCS):
         name = f"synthetic_dos_rag_{i+1:02d}.md"
         content = _make_fake_doc(i + 1)
-        r = _ingest_one(name, content, creator, approver)
+        r = _ingest_one(name, content, creator, approver, group_id)
         results.append(r)
         print(f"      {r['name']} tokens={r['token_count']}")
 
