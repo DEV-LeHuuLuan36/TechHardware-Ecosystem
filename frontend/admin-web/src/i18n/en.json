@@ -531,6 +531,8 @@
     "importDiscountTitle": "Import discount policy",
     "chooseFile": "Choose file…",
     "downloadSample": "Download sample",
+    "downloadTemplateXlsx": "Template (.xlsx)",
+    "downloadTemplateDocx": "Template (.docx)",
     "previewing": "Parsing file…",
     "previewSummary": "Detected {n} row(s) · columns: {cols}",
     "rowError": "row {row} ({column}): {message}",

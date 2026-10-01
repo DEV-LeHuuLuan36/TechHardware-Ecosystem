@@ -525,7 +525,10 @@
     "colStatus": "Trạng thái",
     "colCreatedBy": "Người tạo",
     "colScope": "Phạm vi",
-    "colTiers": "Số bậc"
+    "colTiers": "Số bậc",
+    "downloadSample": "Tải file mẫu (.csv)",
+    "downloadTemplateXlsx": "Mẫu (.xlsx)",
+    "downloadTemplateDocx": "Mẫu (.docx)"
   },
   "policyApproval": {
     "title": "Phê duyệt chính sách",

@@ -12,7 +12,8 @@ import tempfile
 from datetime import datetime
 from typing import Any, Dict, List
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
+from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
 from core.rbac import Role, require_role
@@ -117,6 +118,59 @@ def _sha256(path: str) -> str:
 # ---------------------------------------------------------------------------
 # Routes
 # ---------------------------------------------------------------------------
+
+@router.get("/template")
+async def download_policy_template(
+    kind: str = Query(..., description='"price_list" or "discount_policy"'),
+    format: str = Query("xlsx", description='"xlsx" or "docx"'),
+    actor: dict = Depends(require_role(Role.PRODUCT_ADMIN, Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
+) -> Response:
+    """Serve a downloadable template (Excel or Word) for the chosen kind.
+
+    The template ships with 2 example rows so the FE test (and any
+    human operator) can round-trip: download → fill in → upload → 0
+    errors. Same auth model as the rest of the admin routes: SALES
+    cannot reach this — they only have GET on /price-lists and
+    /discount-policies for read-only browsing.
+    """
+    if kind not in {"price_list", "discount_policy"}:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "error_code": "INVALID_KIND",
+                "message": "kind must be 'price_list' or 'discount_policy'",
+            },
+        )
+    fmt = (format or "xlsx").lower()
+    if fmt == "xlsx":
+        if kind == "price_list":
+            data = policy_importer.build_price_list_template_excel()
+        else:
+            data = policy_importer.build_discount_template_excel()
+        media = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        ext = "xlsx"
+    elif fmt == "docx":
+        if kind == "price_list":
+            data = policy_importer.build_price_list_template_docx()
+        else:
+            data = policy_importer.build_discount_template_docx()
+        media = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        ext = "docx"
+    else:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "error_code": "INVALID_FORMAT",
+                "message": "format must be 'xlsx' or 'docx'",
+            },
+        )
+    filename = f"{kind}_template.{ext}"
+    return Response(
+        content=data,
+        media_type=media,
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
 
 @router.post("/preview", response_model=PolicyPreviewResponse)
 async def preview_policy_file(

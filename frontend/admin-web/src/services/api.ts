@@ -402,6 +402,8 @@ export const policyImportAPI = {
     }
     return new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8' });
   },
+  templateUrl: (kind: 'price_list' | 'discount_policy', format: 'xlsx' | 'docx') =>
+    `${API_BASE_URL}/api/v1/ingestion/policy/template?kind=${kind}&format=${format}`,
 };
 
 export const ordersAPI = {

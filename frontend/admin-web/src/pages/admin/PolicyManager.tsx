@@ -654,6 +654,14 @@ function ImportPolicyModal({
     URL.revokeObjectURL(url);
   };
 
+  const onDownloadTemplate = (format: 'xlsx' | 'docx') => {
+    // Open the template URL directly — FastAPI serves the right
+    // Content-Disposition so the browser saves the file with the
+    // expected filename (price_list_template.xlsx etc.).
+    const url = policyImportAPI.templateUrl(kind, format);
+    window.open(url, '_blank');
+  };
+
   const previewRows = preview?.preview_rows ?? [];
   const rowErrors = preview?.row_errors ?? [];
   const hasErrors = rowErrors.length > 0;
@@ -689,6 +697,22 @@ function ImportPolicyModal({
             className="flex items-center gap-2 px-3 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold rounded-lg border border-slate-700"
           >
             <FileDown className="w-4 h-4" /> {t('policyManager.downloadSample')}
+          </button>
+          <button
+            type="button"
+            onClick={() => onDownloadTemplate('xlsx')}
+            data-testid="policy-template-xlsx"
+            className="flex items-center gap-2 px-3 py-2 bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-bold rounded-lg border border-emerald-800"
+          >
+            <FileDown className="w-4 h-4" /> {t('policyManager.downloadTemplateXlsx')}
+          </button>
+          <button
+            type="button"
+            onClick={() => onDownloadTemplate('docx')}
+            data-testid="policy-template-docx"
+            className="flex items-center gap-2 px-3 py-2 bg-sky-700 hover:bg-sky-600 text-white text-xs font-bold rounded-lg border border-sky-800"
+          >
+            <FileDown className="w-4 h-4" /> {t('policyManager.downloadTemplateDocx')}
           </button>
           {filename && <span className="text-xs text-slate-400">{filename}</span>}
         </div>

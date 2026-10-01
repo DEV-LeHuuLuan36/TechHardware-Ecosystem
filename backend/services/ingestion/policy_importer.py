@@ -163,7 +163,10 @@ def _coerce_price(raw: Any) -> float:
     text = text.replace(" ", "")
     # Reject "30tr" / "30k" / "30m" abbreviations (spec P.4).
     if re.search(r"\d+[km]$", text):
-        raise ValueError(f"price uses a forbidden abbreviation: {raw!r}")
+        raise ValueError(
+            f"price uses a forbidden abbreviation ({raw!r}); "
+            "write the full number, e.g. 30000000"
+        )
     # Strip thousands separators (".", ",") but keep decimals.
     has_dot = "." in text
     has_comma = "," in text
@@ -183,7 +186,13 @@ def _coerce_price(raw: Any) -> float:
         if len(parts) > 1 and all(len(p) == 3 for p in parts[1:]):
             text = text.replace(",", "")
 
-    val = float(text)
+    try:
+        val = float(text)
+    except ValueError as exc:
+        raise ValueError(
+            f"list_price is not a valid number ({raw!r}); "
+            "use digits, e.g. 30000000 or 30.000.000"
+        ) from exc
     if val <= 0:
         raise ValueError(f"price must be > 0 (got {val})")
     return val
@@ -502,6 +511,12 @@ def parse_policy_word_rows(file_path: str, *, kind: str) -> PolicyParseResult:
     Word files don't have stable "headers" the way Excel does — we
     read the first table and treat the first row as headers, applying
     the same alias normalisation + per-row validation.
+
+    Per-tier mode is honoured: when the table declares
+    ``tier_min_qty`` + ``tier_percent`` columns we group rows by
+    (title, product_id, effective_from) and stitch tiers into one
+    DiscountPolicyRow, mirroring the Excel parser. The "tiers" cell
+    layout still works as a fallback for backward compatibility.
     """
     try:
         from docx import Document
@@ -520,18 +535,96 @@ def parse_policy_word_rows(file_path: str, *, kind: str) -> PolicyParseResult:
     renamed = [_normalise_header(h) for h in headers]
 
     required = PRICE_LIST_REQUIRED if kind == "price_list" else DISCOUNT_REQUIRED
-    missing = required - set(renamed)
-    if missing:
-        raise PolicyParseError(
-            "Missing required columns: " + ", ".join(sorted(missing))
-        )
 
-    class _Row(dict):
-        pass
+    per_tier_mode = (
+        kind == "discount_policy"
+        and {"tier_min_qty", "tier_percent"}.issubset(set(renamed))
+    )
+    if not per_tier_mode:
+        missing = required - set(renamed)
+        if missing:
+            raise PolicyParseError(
+                "Missing required columns: " + ", ".join(sorted(missing))
+            )
 
     rows: List[Any] = []
     errors: List[RowError] = []
-    for ridx, row in enumerate(list(table.rows)[1:], start=2):
+    data_rows = list(table.rows)[1:]
+
+    if per_tier_mode:
+        from collections import OrderedDict
+
+        def _key(raw: Dict[str, Any]) -> Tuple[str, str, str]:
+            return (
+                (raw.get("title") or "").strip(),
+                (raw.get("product_id") or "").strip(),
+                (raw.get("effective_from") or "").strip(),
+            )
+
+        groups: "OrderedDict[Tuple[str, str, str], List[Dict[str, Any]]]" = OrderedDict()
+        for row in data_rows:
+            raw = {renamed[c]: cell.text.strip() for c, cell in enumerate(row.cells)}
+            groups.setdefault(_key(raw), []).append(raw)
+
+        for group_key, group_rows in groups.items():
+            title, _, _ = group_key
+            if not title:
+                errors.append(RowError(2, "title", "value is required (group missing title)"))
+                continue
+            tiers: List[Dict[str, Any]] = []
+            for raw in group_rows:
+                try:
+                    mn = _coerce_int(raw.get("tier_min_qty"))
+                    mx_raw = raw.get("tier_max_qty")
+                    mx = _coerce_int(mx_raw) if mx_raw not in (None, "") else None
+                    pct = _coerce_percent(raw.get("tier_percent"))
+                except Exception as exc:
+                    errors.append(RowError(0, "tier", str(exc)))
+                    continue
+                if mx is not None and mx < mn:
+                    errors.append(RowError(0, "tier", f"max_qty ({mx}) < min_qty ({mn})"))
+                    continue
+                tiers.append({"min_qty": mn, "max_qty": mx, "percent": pct})
+            if not tiers:
+                errors.append(RowError(0, "tier", f"{title}: no valid tiers"))
+                continue
+            sorted_t = sorted(tiers, key=lambda x: x["min_qty"])
+            overlap = False
+            for i in range(len(sorted_t) - 1):
+                a, b = sorted_t[i], sorted_t[i + 1]
+                if a["max_qty"] is not None and a["max_qty"] >= b["min_qty"]:
+                    errors.append(
+                        RowError(
+                            0,
+                            "tier",
+                            f"{title}: overlapping tiers [{a['min_qty']}..{a['max_qty']}] and [{b['min_qty']}..]",
+                        )
+                    )
+                    overlap = True
+                    break
+            if overlap:
+                continue
+            first_raw = group_rows[0]
+            eff_from = _coerce_date(first_raw.get("effective_from"))
+            eff_to_raw = first_raw.get("effective_to")
+            eff_to = _coerce_date(eff_to_raw) if eff_to_raw not in (None, "") else None
+            rows.append(DiscountPolicyRow(
+                title=title,
+                product_ids=_coerce_list(first_raw.get("product_id")),
+                category_ids=_coerce_list(first_raw.get("category_id")),
+                tiers=tiers,
+                effective_from=eff_from,
+                effective_to=eff_to,
+            ))
+        return PolicyParseResult(
+            kind=kind,
+            rows=rows,
+            row_errors=errors,
+            detected_columns=renamed,
+            row_count=len(groups),
+        )
+
+    for ridx, row in enumerate(data_rows, start=2):
         raw = {renamed[c]: cell.text.strip() for c, cell in enumerate(row.cells)}
         try:
             if kind == "price_list":
@@ -566,7 +659,7 @@ def parse_policy_word_rows(file_path: str, *, kind: str) -> PolicyParseResult:
         rows=rows,
         row_errors=errors,
         detected_columns=renamed,
-        row_count=len(list(table.rows)) - 1,
+        row_count=len(data_rows),
     )
 
 
@@ -575,6 +668,9 @@ def parse_policy_pdf_rows(file_path: str, *, kind: str) -> PolicyParseResult:
 
     Falls back to plain text if table extraction yields nothing, in
     which case each non-empty line is treated as a price-list row.
+    Per-tier columns (``tier_min_qty`` / ``tier_percent``) are
+    honoured and rows are grouped per policy key, mirroring the
+    Excel and Word parsers.
     """
     try:
         import pdfplumber
@@ -590,9 +686,11 @@ def parse_policy_pdf_rows(file_path: str, *, kind: str) -> PolicyParseResult:
     )
 
     tables_found = 0
-    rows: List[Any] = []
     errors: List[RowError] = []
     detected_columns: List[str] = []
+    per_tier_grouped: "Dict[Tuple[str, str, str], List[Dict[str, Any]]]" = {}
+    per_tier_detected = False
+    flat_rows: List[Any] = []
 
     if pdfplumber is not None:
         with pdfplumber.open(file_path) as pdf:
@@ -609,14 +707,31 @@ def parse_policy_pdf_rows(file_path: str, *, kind: str) -> PolicyParseResult:
                     headers = [(_normalise_header(c or "")) for c in tbl[0]]
                     if not detected_columns:
                         detected_columns = headers
+                    is_per_tier = (
+                        kind == "discount_policy"
+                        and {"tier_min_qty", "tier_percent"}.issubset(set(headers))
+                    )
+                    if is_per_tier:
+                        per_tier_detected = True
                     for ridx, raw_row in enumerate(tbl[1:], start=2):
-                        raw = {headers[c]: (raw_row[c] or "") for c in range(min(len(headers), len(raw_row)))}
+                        raw = {
+                            headers[c]: (raw_row[c] or "")
+                            for c in range(min(len(headers), len(raw_row)))
+                        }
+                        if is_per_tier:
+                            key = (
+                                (raw.get("title") or "").strip(),
+                                (raw.get("product_id") or "").strip(),
+                                (raw.get("effective_from") or "").strip(),
+                            )
+                            per_tier_grouped.setdefault(key, []).append(raw)
+                            continue
                         try:
                             _row, err = _build_row_from_raw(raw, kind)
                             if err:
                                 errors.append(RowError(ridx, "(row)", err))
                                 continue
-                            rows.append(_row)
+                            flat_rows.append(_row)
                         except Exception as exc:
                             errors.append(RowError(ridx, "(row)", str(exc)))
 
@@ -633,12 +748,72 @@ def parse_policy_pdf_rows(file_path: str, *, kind: str) -> PolicyParseResult:
             "Missing required columns: " + ", ".join(sorted(missing))
         )
 
+    if per_tier_detected:
+        rows: List[Any] = []
+        for group_key, group_rows in per_tier_grouped.items():
+            title, _, _ = group_key
+            if not title:
+                errors.append(RowError(2, "title", "value is required (group missing title)"))
+                continue
+            tiers: List[Dict[str, Any]] = []
+            for raw in group_rows:
+                try:
+                    mn = _coerce_int(raw.get("tier_min_qty"))
+                    mx_raw = raw.get("tier_max_qty")
+                    mx = _coerce_int(mx_raw) if mx_raw not in (None, "") else None
+                    pct = _coerce_percent(raw.get("tier_percent"))
+                except Exception as exc:
+                    errors.append(RowError(0, "tier", str(exc)))
+                    continue
+                if mx is not None and mx < mn:
+                    errors.append(RowError(0, "tier", f"max_qty ({mx}) < min_qty ({mn})"))
+                    continue
+                tiers.append({"min_qty": mn, "max_qty": mx, "percent": pct})
+            if not tiers:
+                errors.append(RowError(0, "tier", f"{title}: no valid tiers"))
+                continue
+            sorted_t = sorted(tiers, key=lambda x: x["min_qty"])
+            overlap = False
+            for i in range(len(sorted_t) - 1):
+                a, b = sorted_t[i], sorted_t[i + 1]
+                if a["max_qty"] is not None and a["max_qty"] >= b["min_qty"]:
+                    errors.append(
+                        RowError(
+                            0,
+                            "tier",
+                            f"{title}: overlapping tiers [{a['min_qty']}..{a['max_qty']}] and [{b['min_qty']}..]",
+                        )
+                    )
+                    overlap = True
+                    break
+            if overlap:
+                continue
+            first_raw = group_rows[0]
+            eff_from = _coerce_date(first_raw.get("effective_from"))
+            eff_to_raw = first_raw.get("effective_to")
+            eff_to = _coerce_date(eff_to_raw) if eff_to_raw not in (None, "") else None
+            rows.append(DiscountPolicyRow(
+                title=title,
+                product_ids=_coerce_list(first_raw.get("product_id")),
+                category_ids=_coerce_list(first_raw.get("category_id")),
+                tiers=tiers,
+                effective_from=eff_from,
+                effective_to=eff_to,
+            ))
+        return PolicyParseResult(
+            kind=kind,
+            rows=rows,
+            row_errors=errors,
+            detected_columns=detected_columns,
+            row_count=len(per_tier_grouped),
+        )
+
     return PolicyParseResult(
         kind=kind,
-        rows=rows,
+        rows=flat_rows,
         row_errors=errors,
         detected_columns=detected_columns,
-        row_count=sum(1 for _ in rows) + len(errors),
+        row_count=len(flat_rows) + len(errors),
     )
 
 
@@ -670,3 +845,144 @@ def _build_row_from_raw(raw: Dict[str, Any], kind: str) -> Tuple[Optional[Any], 
             ), None
     except Exception as exc:
         return None, str(exc)
+
+
+# ---------------------------------------------------------------------------
+# Template generators (used by /ingestion/policy/template).
+# ---------------------------------------------------------------------------
+
+PRICE_LIST_TEMPLATE_HEADERS = [
+    "title", "product_id", "list_price",
+    "effective_from", "effective_to", "notes",
+]
+# Per-tier layout: each discount tier is one row, grouped by
+# (title, product_id, effective_from) when the file is parsed.
+DISCOUNT_TEMPLATE_HEADERS = [
+    "title", "product_id", "category_id",
+    "tier_min_qty", "tier_max_qty", "tier_percent",
+    "effective_from", "effective_to",
+]
+
+
+def build_price_list_template_excel() -> bytes:
+    """Return an .xlsx byte stream with 2 example rows + headers."""
+    import pandas as pd
+
+    df = pd.DataFrame([
+        {
+            "title": "Sample PL Q4",
+            "product_id": "<product_id>",
+            "list_price": "30000000",
+            "effective_from": "01/01/2026",
+            "effective_to": "31/12/2026",
+            "notes": "optional",
+        },
+        {
+            "title": "Sample PL Q4",
+            "product_id": "<product_id_2>",
+            "list_price": "12000000",
+            "effective_from": "01/01/2026",
+            "effective_to": "",
+            "notes": "",
+        },
+    ], columns=PRICE_LIST_TEMPLATE_HEADERS)
+    buf = io.BytesIO()
+    with pd.ExcelWriter(buf, engine="openpyxl") as writer:
+        df.to_excel(writer, index=False, sheet_name="price_list")
+    return buf.getvalue()
+
+
+def build_discount_template_excel() -> bytes:
+    """Return an .xlsx byte stream with 2 example discount-policy rows.
+
+    Uses the per-tier layout (each row is one tier). The parser will
+    group rows by (title, product_id, effective_from) when importing.
+    """
+    import pandas as pd
+
+    df = pd.DataFrame([
+        {
+            "title": "Sample discount iPhone",
+            "product_id": "<product_id>",
+            "category_id": "",
+            "tier_min_qty": 1,
+            "tier_max_qty": 9,
+            "tier_percent": 0,
+            "effective_from": "01/01/2026",
+            "effective_to": "31/12/2026",
+        },
+        {
+            "title": "Sample discount iPhone",
+            "product_id": "<product_id>",
+            "category_id": "",
+            "tier_min_qty": 10,
+            "tier_max_qty": 19,
+            "tier_percent": 5,
+            "effective_from": "01/01/2026",
+            "effective_to": "31/12/2026",
+        },
+    ], columns=DISCOUNT_TEMPLATE_HEADERS)
+    buf = io.BytesIO()
+    with pd.ExcelWriter(buf, engine="openpyxl") as writer:
+        df.to_excel(writer, index=False, sheet_name="discount_policy")
+    return buf.getvalue()
+
+
+def build_price_list_template_docx() -> bytes:
+    """Return a .docx byte stream with the price-list table layout."""
+    try:
+        from docx import Document
+    except Exception as exc:
+        raise PolicyParseError(f"python-docx unavailable: {exc}") from exc
+    doc = Document()
+    table = doc.add_table(rows=1, cols=len(PRICE_LIST_TEMPLATE_HEADERS))
+    table.style = "Table Grid"
+    for i, name in enumerate(PRICE_LIST_TEMPLATE_HEADERS):
+        table.rows[0].cells[i].text = name
+    sample = [
+        "Sample PL Q4", "<product_id>", "30000000",
+        "01/01/2026", "31/12/2026", "optional",
+    ]
+    row = table.add_row()
+    for i, val in enumerate(sample):
+        row.cells[i].text = val
+    sample2 = [
+        "Sample PL Q4", "<product_id_2>", "12000000",
+        "01/01/2026", "", "",
+    ]
+    row = table.add_row()
+    for i, val in enumerate(sample2):
+        row.cells[i].text = val
+    buf = io.BytesIO()
+    doc.save(buf)
+    return buf.getvalue()
+
+
+def build_discount_template_docx() -> bytes:
+    """Return a .docx byte stream with the per-tier discount table."""
+    try:
+        from docx import Document
+    except Exception as exc:
+        raise PolicyParseError(f"python-docx unavailable: {exc}") from exc
+    doc = Document()
+    table = doc.add_table(rows=1, cols=len(DISCOUNT_TEMPLATE_HEADERS))
+    table.style = "Table Grid"
+    for i, name in enumerate(DISCOUNT_TEMPLATE_HEADERS):
+        table.rows[0].cells[i].text = name
+    sample = [
+        "Sample discount iPhone", "<product_id>", "",
+        "1", "9", "0", "01/01/2026", "31/12/2026",
+    ]
+    row = table.add_row()
+    for i, val in enumerate(sample):
+        row.cells[i].text = val
+    sample2 = [
+        "Sample discount iPhone", "<product_id>", "",
+        "10", "19", "5", "01/01/2026", "31/12/2026",
+    ]
+    row = table.add_row()
+    for i, val in enumerate(sample2):
+        row.cells[i].text = val
+    buf = io.BytesIO()
+    doc.save(buf)
+    return buf.getvalue()
