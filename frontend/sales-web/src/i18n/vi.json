@@ -40,6 +40,7 @@
     "navAssistant": "Trợ lý AI",
     "logout": "Đăng xuất",
     "logoutTitle": "Đăng xuất",
+    "changePassword": "Đổi mật khẩu",
     "aiShort": "AI",
     "userMenuLabel": "Mở menu tài khoản",
     "userMenuHeading": "Tài khoản",
@@ -438,6 +439,23 @@
     "forbiddenTitle": "403 — Không có quyền truy cập",
     "forbiddenRoleLabel": "Vai trò hiện tại:",
     "forbiddenBack": "Quay lại Dashboard"
+  },
+  "changePassword": {
+    "title": "Đổi mật khẩu",
+    "subtitle": "Nhập mật khẩu hiện tại, sau đó đặt mật khẩu mới (tối thiểu 8 ký tự). Sau khi đổi thành công bạn sẽ được đăng xuất và cần đăng nhập lại.",
+    "labelCurrent": "Mật khẩu hiện tại",
+    "currentPlaceholder": "Nhập mật khẩu hiện tại",
+    "labelNew": "Mật khẩu mới",
+    "newPlaceholder": "Tối thiểu 8 ký tự",
+    "labelConfirm": "Xác nhận mật khẩu mới",
+    "confirmPlaceholder": "Nhập lại mật khẩu mới",
+    "submit": "Xác nhận đổi mật khẩu",
+    "submitting": "Đang đổi mật khẩu...",
+    "successTitle": "Đổi mật khẩu thành công. Bạn sẽ được chuyển về trang đăng nhập trong giây lát...",
+    "errMinLength": "Mật khẩu mới phải có ít nhất 8 ký tự.",
+    "errMismatch": "Mật khẩu xác nhận không khớp.",
+    "errSameAsCurrent": "Mật khẩu mới phải khác mật khẩu hiện tại.",
+    "fallbackError": "Không thể đổi mật khẩu. Vui lòng kiểm tra mật khẩu hiện tại."
   },
   "routeError": {
     "title": "Trang này gặp lỗi khi hiển thị",

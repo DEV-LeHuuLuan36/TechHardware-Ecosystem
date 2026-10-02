@@ -40,6 +40,7 @@
     "navAssistant": "AI Assistant",
     "logout": "Sign out",
     "logoutTitle": "Sign out",
+    "changePassword": "Change password",
     "aiShort": "AI",
     "userMenuLabel": "Open account menu",
     "userMenuHeading": "Account",
@@ -438,6 +439,23 @@
     "forbiddenTitle": "403 — Access denied",
     "forbiddenRoleLabel": "Current role:",
     "forbiddenBack": "Back to Dashboard"
+  },
+  "changePassword": {
+    "title": "Change password",
+    "subtitle": "Enter your current password, then set a new one (at least 8 characters). After a successful change you'll be signed out and need to log in again.",
+    "labelCurrent": "Current password",
+    "currentPlaceholder": "Enter your current password",
+    "labelNew": "New password",
+    "newPlaceholder": "At least 8 characters",
+    "labelConfirm": "Confirm new password",
+    "confirmPlaceholder": "Re-enter the new password",
+    "submit": "Confirm change",
+    "submitting": "Changing password...",
+    "successTitle": "Password changed successfully. You will be redirected to the login page in a moment...",
+    "errMinLength": "New password must be at least 8 characters.",
+    "errMismatch": "Confirmation does not match the new password.",
+    "errSameAsCurrent": "The new password must be different from the current one.",
+    "fallbackError": "Could not change the password. Please verify your current password."
   },
   "routeError": {
     "title": "This page failed to render",
