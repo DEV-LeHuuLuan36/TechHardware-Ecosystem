@@ -26,11 +26,43 @@ def _now() -> datetime:
     return datetime.utcnow()
 
 
-async def _approved_in_effect(now: datetime) -> List[Dict[str, Any]]:
+# ---------------------------------------------------------------------------
+# Current session resolution (mục 6)
+#
+# When at least one ``docx_sessions`` row has ``status=Current``, the
+# AI snapshot is restricted to that session's docs. The fallback
+# (no Current session) preserves the legacy "all approved" behaviour
+# so deployments that haven't approved a session yet keep working.
+# ---------------------------------------------------------------------------
+
+async def _current_session_id() -> Optional[str]:
+    """Return the id of the active session, or ``None`` if no session
+    has been approved yet (fallback path)."""
+    try:
+        db = get_database()
+        doc = await db["docx_sessions"].find_one({"status": "Current"})
+        if doc is None:
+            return None
+        return str(doc.get("_id"))
+    except Exception as exc:
+        logger.warning("KnowledgeBuilder: current session lookup failed (%s)", exc)
+        return None
+
+
+async def _approved_in_effect(
+    now: datetime, *, current_session_id: Optional[str] = None
+) -> List[Dict[str, Any]]:
 
 
     cursor = document_version_repo.collection.find(
-        {"status": {"$in": list(_IN_EFFECT_STATUSES)}}
+        {
+            "status": {"$in": list(_IN_EFFECT_STATUSES)},
+            **(
+                    {"docx_session_id": current_session_id}
+                    if current_session_id is not None
+                    else {}
+                ),
+        }
     )
     out: List[Dict[str, Any]] = []
     async for v in cursor:
@@ -58,14 +90,17 @@ async def _active_policies(now: datetime) -> List[Dict[str, Any]]:
     return active or []
 
 
-async def _compute_product_hash() -> str:
+async def _compute_product_hash(current_session_id: Optional[str] = None) -> str:
 
 
     db = get_database()
     rows: List[Dict[str, Any]] = []
     try:
+        query: Dict[str, Any] = {}
+        if current_session_id is not None:
+            query["current_session_id"] = current_session_id
         cursor = db["products"].find(
-            {},
+            query,
             projection={
                 "_id": 1,
                 "name": 1,
@@ -139,8 +174,11 @@ class KnowledgeBuilder:
         unchanged and ``snapshot_version`` is NOT incremented.
         """
         now = _now()
+        current_session_id = await _current_session_id()
 
-        versions = await _approved_in_effect(now)
+        versions = await _approved_in_effect(
+            now, current_session_id=current_session_id
+        )
         # Stable ordering so the same input always produces the same
         # ``included_doc_versions`` list (and thus the same hash).
         versions.sort(
@@ -194,12 +232,21 @@ class KnowledgeBuilder:
         active_policies = await _active_policies(now)
         included_policy_versions: List[Dict[str, Any]] = []
         for p in active_policies:
+            # When a session is current, restrict policies to those
+            # tagged with that session id (legacy policies without
+            # a session id are included only in the no-session
+            # fallback path).
+            if (
+                current_session_id is not None
+                and str(p.get("session_id") or "") != current_session_id
+            ):
+                continue
             included_policy_versions.append({
                 "policy_id": str(p.get("id") or p.get("_id") or ""),
                 "version_no": int(p.get("version_no") or 1),
             })
 
-        product_hash = await _compute_product_hash()
+        product_hash = await _compute_product_hash(current_session_id=current_session_id)
 
         previous = await knowledge_snapshot_repo.get_latest()
         if previous is not None:
@@ -225,6 +272,7 @@ class KnowledgeBuilder:
             "included_policy_versions": included_policy_versions,
             "product_data_hash": product_hash,
             "total_tokens": int(total_tokens),
+            "docx_session_id": current_session_id,
         }
         created = await knowledge_snapshot_repo.create(snapshot)
         logger.info(

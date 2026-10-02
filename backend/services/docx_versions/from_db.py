@@ -197,7 +197,21 @@ class CatalogueFromDB:
         from .exporter import classify_legacy_doc
 
         now = _utcnow()
-        async for v in document_version_repo.collection.find({"status": "Approved"}):
+        # Filter by current session when one exists (mục 6). When no
+        # session is current we fall back to the legacy "every Approved
+        # version" path so the export keeps working on installations
+        # that haven't approved a session yet.
+        from core.database import get_database as _get_db
+        _db = _get_db()
+        session_query: Dict[str, Any] = {"status": "Current"}
+        session_doc = await _db["docx_sessions"].find_one(session_query)
+        session_filter: Dict[str, Any] = {}
+        if session_doc is not None:
+            session_filter["docx_session_id"] = str(session_doc["_id"])
+
+        async for v in document_version_repo.collection.find(
+            {"status": "Approved", **session_filter}
+        ):
             eff_from = v.get("effective_from")
             eff_to = v.get("effective_to")
             if eff_from is not None and eff_from > now:
