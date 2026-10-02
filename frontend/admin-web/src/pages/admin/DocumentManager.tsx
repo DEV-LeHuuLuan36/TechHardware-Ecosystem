@@ -7,6 +7,7 @@ import {
 } from '../../services/api';
 import { useAuth } from '../../context/AuthContext';
 import { useTranslation } from '../../context/I18nContext';
+import { ROLES } from '../../roles';
 import { VersionDiff } from '../../components/VersionDiff';
 
 interface DocumentRow {
@@ -14,6 +15,10 @@ interface DocumentRow {
   title: string;
   file_type: string;
   group_id: string | null;
+  kind?: string | null;
+  scope?: string | null;
+  docx_session_id?: string | null;
+  docx_session_no?: number | null;
   created_at: string;
   latest_version_no: number;
   latest_status: string;
@@ -46,6 +51,7 @@ const STATUS_STYLE: Record<string, string> = {
 export const DocumentManager: React.FC = () => {
   const { user: actor } = useAuth();
   const { t } = useTranslation();
+  const isSystemAdmin = actor?.role === ROLES.SYSTEM_ADMIN;
   const [documents, setDocuments] = useState<DocumentRow[]>([]);
   const [groups, setGroups] = useState<any[]>([]);
   const [selectedGroup, setSelectedGroup] = useState<string>('');
@@ -181,16 +187,44 @@ export const DocumentManager: React.FC = () => {
           </h1>
           <p className="text-xs text-slate-400 mt-1">{t('documents.subtitle')}</p>
         </div>
-        <label className="flex items-center gap-2 px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold rounded-xl shadow cursor-pointer transition-colors">
-          <Upload className="w-4 h-4" />
-          <span>{uploading ? t('documents.uploading') : t('documents.upload')}</span>
-          <input
-            type="file" accept=".pdf,.docx,.txt,.md"
-            onChange={handleUpload} disabled={uploading}
-            className="hidden"
-          />
-        </label>
+        {isSystemAdmin ? (
+          <label className="flex items-center gap-2 px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold rounded-xl shadow cursor-pointer transition-colors">
+            <Upload className="w-4 h-4" />
+            <span>{uploading ? t('documents.uploading') : t('documents.upload')}</span>
+            <input
+              type="file" accept=".pdf,.docx,.txt,.md"
+              onChange={handleUpload} disabled={uploading}
+              className="hidden"
+            />
+          </label>
+        ) : (
+          <span className="text-[11px] text-slate-500 italic">
+            {t('documents.adminOnlyUpload')}
+          </span>
+        )}
       </div>
+
+      {!isSystemAdmin && (
+        <div className="p-3 bg-slate-900 border border-slate-800 rounded-xl text-xs text-slate-400">
+          {t('documents.docxSourcedNote')}
+        </div>
+      )}
+
+      {isSystemAdmin && (
+        <div className="p-4 bg-slate-900 border border-slate-800 rounded-xl flex items-center gap-4 text-xs">
+          <span className="font-semibold text-slate-300">{t('documents.groupLabel')}:</span>
+          <select
+            value={selectedGroup}
+            onChange={(e) => setSelectedGroup(e.target.value)}
+            className="bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-white"
+          >
+            <option value="">{t('documents.noGroup')}</option>
+            {groups.map((g) => (
+              <option key={g.id} value={g.id}>{g.name}</option>
+            ))}
+          </select>
+        </div>
+      )}
 
       {error && (
         <div className="p-3 bg-rose-500/10 border border-rose-500/30 rounded-xl flex items-center gap-2 text-xs text-rose-400">
@@ -219,19 +253,20 @@ export const DocumentManager: React.FC = () => {
             <thead>
               <tr className="border-b border-slate-800 bg-slate-950/70 text-slate-400">
                 <th className="p-4 font-semibold">{t('documents.colTitle')}</th>
-                <th className="p-4 font-semibold">{t('documents.colFileType')}</th>
+                <th className="p-4 font-semibold">{t('documents.colKind')}</th>
+                <th className="p-4 font-semibold">{t('documents.colScope')}</th>
+                <th className="p-4 font-semibold">{t('documents.colSession')}</th>
                 <th className="p-4 font-semibold">{t('documents.colLatest')}</th>
                 <th className="p-4 font-semibold">{t('documents.colStatus')}</th>
-                <th className="p-4 font-semibold">{t('documents.colCreatedAt')}</th>
                 <th className="p-4 font-semibold text-right">{t('documents.colActions')}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800/60 text-slate-300">
               {loading ? (
-                <tr><td colSpan={6} className="p-8 text-center text-slate-500">{t('common.loading')}</td></tr>
+                <tr><td colSpan={7} className="p-8 text-center text-slate-500">{t('common.loading')}</td></tr>
               ) : documents.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="p-8 text-center text-slate-500">
+                  <td colSpan={7} className="p-8 text-center text-slate-500">
                     {t('documents.empty')}
                   </td>
                 </tr>
@@ -246,15 +281,20 @@ export const DocumentManager: React.FC = () => {
                       <FileText className="w-4 h-4 text-cyan-400 shrink-0" />
                       <span>{doc.title}</span>
                     </td>
-                    <td className="p-4 text-slate-400 uppercase">{doc.file_type}</td>
+                    <td className="p-4">
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded border bg-blue-500/10 text-blue-300 border-blue-500/30">
+                        {t(`documents.kind_${doc.kind || 'other'}`)}
+                      </span>
+                    </td>
+                    <td className="p-4 text-slate-400 text-[11px]">{doc.scope || '—'}</td>
+                    <td className="p-4 text-slate-400 font-mono text-[11px]">
+                      {doc.docx_session_no ? `#${doc.docx_session_no}` : '—'}
+                    </td>
                     <td className="p-4 font-mono text-slate-300">v{doc.latest_version_no}</td>
                     <td className="p-4">
                       <span className={`text-[10px] font-bold px-2 py-0.5 rounded border ${STATUS_STYLE[doc.latest_status] || 'bg-slate-800 text-slate-300 border-slate-700'}`}>
                         {doc.latest_status}
                       </span>
-                    </td>
-                    <td className="p-4 text-slate-400">
-                      {new Date(doc.created_at).toLocaleDateString()}
                     </td>
                     <td className="p-4 text-right text-slate-500 text-[10px]">
                       {t('documents.clickToView')}
@@ -274,15 +314,17 @@ export const DocumentManager: React.FC = () => {
               <h2 className="font-extrabold text-white text-lg">{selectedDoc.title}</h2>
               <p className="text-[10px] text-slate-500 mt-0.5">Document ID: {selectedDoc.id}</p>
             </div>
-            <label className="flex items-center gap-2 px-3 py-1.5 bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold rounded-lg cursor-pointer">
-              <Upload className="w-3.5 h-3.5" />
-              <span>{uploading ? t('documents.uploading') : t('documents.uploadVersion')}</span>
-              <input
-                type="file" accept=".pdf,.docx,.txt,.md"
-                onChange={handleUploadNewVersion} disabled={uploading}
-                className="hidden"
-              />
-            </label>
+            {isSystemAdmin && (
+              <label className="flex items-center gap-2 px-3 py-1.5 bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold rounded-lg cursor-pointer">
+                <Upload className="w-3.5 h-3.5" />
+                <span>{uploading ? t('documents.uploading') : t('documents.uploadVersion')}</span>
+                <input
+                  type="file" accept=".pdf,.docx,.txt,.md"
+                  onChange={handleUploadNewVersion} disabled={uploading}
+                  className="hidden"
+                />
+              </label>
+            )}
           </div>
 
           {versions.length >= 2 && (

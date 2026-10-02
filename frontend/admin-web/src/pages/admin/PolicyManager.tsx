@@ -6,10 +6,13 @@ import {
 import {
   policiesAPI, DiscountPolicy, PriceList, DiscountTier,
   policyImportAPI, PolicyPreviewResponse, PolicyImportRow,
-  getErrorMessage,
+  getErrorMessage, downloadFile,
 } from '../../services/api';
 import { useAuth } from '../../context/AuthContext';
 import { useTranslation } from '../../context/I18nContext';
+import { ROLES } from '../../roles';
+import { Link } from 'react-router-dom';
+import { formatVND } from '../../utils/format';
 
 const S: Record<string, string> = {
   Draft: 'bg-slate-500/15 text-slate-300 border border-slate-500/30',
@@ -53,6 +56,7 @@ function TierPreview({ tiers }: { tiers: DiscountTier[] }) {
 export const PolicyManager: React.FC = () => {
   const { user: actor } = useAuth();
   const { t } = useTranslation();
+  const isSystemAdmin = actor?.role === ROLES.SYSTEM_ADMIN;
   const [tab, setTab] = useState<'pl' | 'dp'>('pl');
 
   const [priceLists, setPriceLists] = useState<PriceList[]>([]);
@@ -253,18 +257,24 @@ export const PolicyManager: React.FC = () => {
       {/* === Price Lists tab === */}
       {tab === 'pl' && (
         <div className="space-y-4">
-          <div className="flex justify-end gap-2">
-            <button
-              onClick={() => setShowImport('pl')}
-              className="flex items-center gap-2 px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold rounded-xl border border-slate-700"
-            >
-              <FileUp className="w-4 h-4" />
-              {t('policyManager.importFromFile')}
-            </button>
-            <button onClick={openPL} className="flex items-center gap-2 px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold rounded-xl">
-              <Plus className="w-4 h-4" /> {t('policyManager.createPriceList')}
-            </button>
-          </div>
+          {isSystemAdmin ? (
+            <div className="flex justify-end gap-2">
+              <button
+                onClick={() => setShowImport('pl')}
+                className="flex items-center gap-2 px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold rounded-xl border border-slate-700"
+              >
+                <FileUp className="w-4 h-4" />
+                {t('policyManager.importFromFile')}
+              </button>
+              <button onClick={openPL} className="flex items-center gap-2 px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold rounded-xl">
+                <Plus className="w-4 h-4" /> {t('policyManager.createPriceList')}
+              </button>
+            </div>
+          ) : (
+            <div className="text-xs text-slate-500 italic text-right">
+              {t('policyManager.readOnly')}
+            </div>
+          )}
           <Table
             columns={[t('policyManager.colTitle'), t('policyManager.colProductId'), t('policyManager.colPrice'), t('policyManager.colEffective'), t('policyManager.colStatus'), t('policyManager.colCreatedBy'), '']}
             loading={loading}
@@ -274,7 +284,7 @@ export const PolicyManager: React.FC = () => {
               <>
                 <td className="p-4 text-white font-bold">{pl.title}</td>
                 <td className="p-4 text-slate-400 font-mono">{pl.product_id}</td>
-                <td className="p-4 text-emerald-300 font-mono">{pl.list_price.toLocaleString()}</td>
+                <td className="p-4 text-emerald-300 font-mono">{formatVND(pl.list_price)}</td>
                 <td className="p-4 text-slate-400">
                   {new Date(pl.effective_from).toLocaleDateString()}
                   {pl.effective_to ? ` — ${new Date(pl.effective_to).toLocaleDateString()}` : ' — ∞'}
@@ -300,18 +310,24 @@ export const PolicyManager: React.FC = () => {
       {/* === Discount Policies tab === */}
       {tab === 'dp' && (
         <div className="space-y-4">
-          <div className="flex justify-end gap-2">
-            <button
-              onClick={() => setShowImport('dp')}
-              className="flex items-center gap-2 px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold rounded-xl border border-slate-700"
-            >
-              <FileUp className="w-4 h-4" />
-              {t('policyManager.importFromFile')}
-            </button>
-            <button onClick={openDP} className="flex items-center gap-2 px-4 py-2 bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold rounded-xl">
-              <Plus className="w-4 h-4" /> {t('policyManager.createPolicy')}
-            </button>
-          </div>
+          {isSystemAdmin ? (
+            <div className="flex justify-end gap-2">
+              <button
+                onClick={() => setShowImport('dp')}
+                className="flex items-center gap-2 px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold rounded-xl border border-slate-700"
+              >
+                <FileUp className="w-4 h-4" />
+                {t('policyManager.importFromFile')}
+              </button>
+              <button onClick={openDP} className="flex items-center gap-2 px-4 py-2 bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold rounded-xl">
+                <Plus className="w-4 h-4" /> {t('policyManager.createPolicy')}
+              </button>
+            </div>
+          ) : (
+            <div className="text-xs text-slate-500 italic text-right">
+              {t('policyManager.readOnly')}
+            </div>
+          )}
           <Table
             columns={[t('policyManager.colTitle'), t('policyManager.colScope'), t('policyManager.colTiers'), t('policyManager.colEffective'), t('policyManager.colStatus'), t('policyManager.colCreatedBy'), '']}
             loading={loading}
@@ -532,6 +548,14 @@ export const PolicyManager: React.FC = () => {
           onImported={async () => { setShowImport(null); await load(); }}
         />
       )}
+
+      {/* Footer note — clarifies the data-flow ownership. */}
+      <div className="bg-slate-900 border border-slate-800 rounded-xl p-3 text-xs text-slate-400">
+        {t('policyManager.docxSourcedNote')}{' '}
+        <Link to="/docx-sessions" className="text-cyan-300 hover:text-cyan-200 underline">
+          {t('policyManager.docxSourcedLink')}
+        </Link>
+      </div>
     </div>
   );
 };
@@ -664,12 +688,21 @@ function ImportPolicyModal({
     URL.revokeObjectURL(url);
   };
 
-  const onDownloadTemplate = (format: 'xlsx' | 'docx') => {
-    // Open the template URL directly — FastAPI serves the right
-    // Content-Disposition so the browser saves the file with the
-    // expected filename (price_list_template.xlsx etc.).
-    const url = policyImportAPI.templateUrl(kind, format);
-    window.open(url, '_blank');
+  const onDownloadTemplate = async (format: 'xlsx' | 'docx') => {
+    // Fetch via the shared API client (which carries the JWT) and
+    // trigger a real save dialog. Browsers strip Authorization on
+    // href/window.open navigation, so direct URLs returned 401.
+    const kindPath = kind === 'price_list' ? 'price_list' : 'discount_policy';
+    const result = await downloadFile(
+      `/ingestion/policy/template?kind=${kindPath}&format=${format}`,
+      {
+        fallbackName: `${kindPath}_template.${format}`,
+        errorLabel: t('policyManager.importPreviewError'),
+      },
+    );
+    if (!result.ok) {
+      setErr(result.message);
+    }
   };
 
   const previewRows = preview?.preview_rows ?? [];

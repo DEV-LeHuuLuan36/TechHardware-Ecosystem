@@ -9,6 +9,7 @@ import {
 import {
   docxSessionsAPI,
   DocxPreviewResponse,
+  downloadFile,
   getErrorMessage,
   getErrorCategory,
   getErrorCategoryLabel,
@@ -73,30 +74,55 @@ export const DocxSessions: React.FC = () => {
     }
   };
 
+  const handleDownloadTemplate = async () => {
+    setError(null);
+    const result = await downloadFile('/docx-sessions/template', {
+      fallbackName: 'session_template.docx',
+      errorLabel: t('docxSessions.downloadError'),
+    });
+    if (result.ok === false) {
+      setError(result.message);
+    }
+  };
+
+  const handleDownloadCurrent = async () => {
+    setError(null);
+    const result = await downloadFile('/docx-sessions/current/download', {
+      fallbackName: 'current_session.docx',
+      errorLabel: t('docxSessions.downloadError'),
+    });
+    if (result.ok === false) {
+      setError(result.message);
+    }
+  };
+
   return (
     <div className="space-y-4">
       <div className="rounded-lg bg-slate-900/40 border border-slate-700 p-4 space-y-3">
         <h2 className="text-base font-semibold text-slate-100">
           {t('docxSessions.sectionTitle')}
         </h2>
-        <p className="text-xs text-slate-400">{t('docxSessions.sectionSubtitle')}</p>
+        <p className="text-xs text-slate-400">
+          {t('docxSessions.sectionSubtitle', {
+            sm: t('roles.SALES_MANAGER'),
+            admin: t('roles.SYSTEM_ADMIN'),
+          })}
+        </p>
         <div className="flex flex-wrap gap-2">
-          <a
-            href={docxSessionsAPI.templateUrl()}
-            target="_blank"
-            rel="noopener noreferrer"
+          <button
+            type="button"
+            onClick={handleDownloadTemplate}
             className="inline-flex items-center gap-2 px-3 py-2 rounded-md bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200 border border-slate-600"
           >
             <FileText size={14} /> {t('docxSessions.downloadTemplate')}
-          </a>
-          <a
-            href={docxSessionsAPI.downloadCurrentUrl()}
-            target="_blank"
-            rel="noopener noreferrer"
+          </button>
+          <button
+            type="button"
+            onClick={handleDownloadCurrent}
             className="inline-flex items-center gap-2 px-3 py-2 rounded-md bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200 border border-slate-600"
           >
             <FileText size={14} /> {t('docxSessions.downloadCurrent')}
-          </a>
+          </button>
         </div>
         {canUpload && (
           <>

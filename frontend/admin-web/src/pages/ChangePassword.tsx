@@ -1,18 +1,22 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Lock, KeyRound, ShieldCheck, AlertCircle, ArrowLeft } from 'lucide-react';
+import { ShieldCheck, AlertCircle, Lock } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useTranslation } from '../context/I18nContext';
+import { ModalShell } from '../components/ModalShell';
 import { getErrorMessage } from '../services/api';
 
-/** Change the current admin's password after verifying the current one. */
+/** Modal change-password dialog used by the AdminLayout key icon.
+ *  Rendered via React portal so the dialog is centred and scroll-locked
+ *  regardless of the page that hosts the trigger.
+ */
+interface ChangePasswordDialogProps {
+  onClose: () => void;
+}
 
-
-
-export const ChangePassword: React.FC = () => {
+export const ChangePasswordDialog: React.FC<ChangePasswordDialogProps> = ({ onClose }) => {
   const { changePassword, logout } = useAuth();
   const { t } = useTranslation();
-  const navigate = useNavigate();
 
   const [current, setCurrent] = useState('');
   const [nextPwd, setNextPwd] = useState('');
@@ -43,14 +47,11 @@ export const ChangePassword: React.FC = () => {
     try {
       await changePassword(current, nextPwd);
       setSuccess(true);
-      // Backend invalidates nothing automatically; we force logout so the
-      // user must re-authenticate with the new password.
       setTimeout(() => {
         logout();
-        navigate('/login');
+        window.location.assign('/login');
       }, 1500);
     } catch (err: any) {
-      console.error('Change password error:', err);
       setError(getErrorMessage(err, t('changePassword.fallbackError')));
     } finally {
       setLoading(false);
@@ -58,25 +59,13 @@ export const ChangePassword: React.FC = () => {
   };
 
   return (
-    <div className="space-y-6 max-w-xl">
-      <div>
-        <button
-          onClick={() => navigate('/dashboard')}
-          className="flex items-center gap-1.5 text-xs text-slate-400 hover:text-cyan-400 mb-3 transition-colors"
-        >
-          <ArrowLeft className="w-3.5 h-3.5" /> {t('changePassword.back')}
-        </button>
-        <h1 className="text-2xl font-extrabold text-white tracking-tight flex items-center gap-2.5">
-          <KeyRound className="w-6 h-6 text-cyan-400" />
-          <span>{t('changePassword.title')}</span>
-        </h1>
-        <p className="text-xs text-slate-400 mt-1">{t('changePassword.subtitle')}</p>
-      </div>
-
-      <form
-        onSubmit={handleSubmit}
-        className="bg-slate-900 border border-slate-800 rounded-2xl p-6 space-y-4 shadow-xl"
-      >
+    <ModalShell
+      title={t('changePassword.title')}
+      subtitle={t('changePassword.subtitle')}
+      onClose={onClose}
+      dismissable={!loading}
+    >
+      <form onSubmit={handleSubmit} className="space-y-4">
         {error && (
           <div className="p-3 bg-rose-500/10 border border-rose-500/30 rounded-xl flex items-center gap-2 text-xs text-rose-400">
             <AlertCircle className="w-4 h-4 shrink-0" />
@@ -149,6 +138,17 @@ export const ChangePassword: React.FC = () => {
           {loading ? t('changePassword.submitting') : success ? t('changePassword.successTitle') : t('changePassword.submit')}
         </button>
       </form>
+    </ModalShell>
+  );
+};
+
+/** Legacy page wrapper — kept so the /change-password route still mounts.
+ *  It just opens the dialog straight away on top of an empty page. */
+export const ChangePassword: React.FC = () => {
+  const navigate = useNavigate();
+  return (
+    <div className="space-y-6 max-w-xl">
+      <ChangePasswordDialog onClose={() => navigate('/dashboard')} />
     </div>
   );
 };

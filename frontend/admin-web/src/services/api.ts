@@ -23,6 +23,13 @@ export interface AdminUser {
 export interface DocumentResponse {
   id: string;
   title: string;
+  /** Optional human label — Cẩm nang / Chính sách / Khác. Backend
+   *  populates this on the per-version record; older shapes (no `kind`)
+   *  fall back to "Khác" on the FE. */
+  kind?: string;
+  scope?: string | null;
+  docx_session_id?: string | null;
+  docx_session_no?: number | null;
   file_type: string;
   group_id: string | null;
   created_at: string;
@@ -728,3 +735,81 @@ export const knowledgeBaseAPI = {
       qty,
     }),
 };
+
+// ---------------------------------------------------------------------------
+// Authenticated file download helper
+// ---------------------------------------------------------------------------
+// Browsers strip the Authorization header when navigating to a URL via
+// href / window.open / location, so any file endpoint behind a JWT ends
+// up returning 401. This helper fetches the file with the shared
+// axios client (which carries the bearer token), pulls the filename
+// from Content-Disposition, and triggers a real save dialog.
+//
+// `url` may be either a relative API path (e.g. "/docx-sessions/x/download")
+// or an absolute URL that already includes the API base.
+function extractFilename(disposition: string | undefined, fallback: string): string {
+  if (!disposition) return fallback;
+  const utf8 = /filename\*=UTF-8''([^;]+)/i.exec(disposition);
+  if (utf8 && utf8[1]) {
+    try { return decodeURIComponent(utf8[1]); } catch { /* fall through */ }
+  }
+  const quoted = /filename="([^"]+)"/i.exec(disposition);
+  if (quoted && quoted[1]) return quoted[1];
+  const bare = /filename=([^;]+)/i.exec(disposition);
+  if (bare && bare[1]) return bare[1].trim();
+  return fallback;
+}
+
+function resolveUrl(url: string): string {
+  if (/^https?:\/\//i.test(url)) return url;
+  return `${API_BASE_URL}/api/v1${url.startsWith('/') ? url : '/' + url}`;
+}
+
+export interface DownloadOptions {
+  /** Override the default fallback filename. */
+  fallbackName?: string;
+  /** Optional error message key passed to the error callback. */
+  errorLabel?: string;
+}
+
+export async function downloadFile(
+  url: string,
+  options: DownloadOptions = {},
+): Promise<{ ok: boolean; filename?: string; message?: string }> {
+  const fullUrl = resolveUrl(url);
+  const fallback = options.fallbackName ?? (fullUrl.split('/').pop() || 'download');
+  try {
+    const res = await api.get<Blob>(fullUrl, { responseType: 'blob' });
+    const disposition =
+      (res.headers as Record<string, string | undefined>)['content-disposition'] ??
+      (res.headers as Record<string, string | undefined>)['Content-Disposition'];
+    const filename = extractFilename(disposition, fallback);
+    const blob = res.data instanceof Blob ? res.data : new Blob([res.data as ArrayBuffer]);
+    const objectUrl = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = objectUrl;
+    a.download = filename;
+    a.rel = 'noopener';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    // give the browser a tick to start the download before revoking
+    setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+    return { ok: true, filename };
+  } catch (e: unknown) {
+    const message = getErrorMessage(e, options.errorLabel ?? 'Tải xuống thất bại');
+    return { ok: false, message };
+  }
+}
+
+export function triggerBlobDownload(blob: Blob, filename: string): void {
+  const objectUrl = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = objectUrl;
+  a.download = filename;
+  a.rel = 'noopener';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+}

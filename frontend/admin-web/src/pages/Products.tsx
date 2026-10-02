@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Plus,
   Search,
@@ -7,10 +7,15 @@ import {
   Cpu,
   AlertCircle,
   Wrench,
+  Image as ImageIcon,
   Layers,
 } from 'lucide-react';
-import { productsAPI, categoriesAPI, getErrorMessage } from '../services/api';
+import {
+  productsAPI, categoriesAPI, ingestionAPI,
+  getErrorMessage,
+} from '../services/api';
 import { useTranslation } from '../context/I18nContext';
+import { formatVND } from '../utils/format';
 
 // The backend switched from the old PC-component schema
 
@@ -80,7 +85,7 @@ function totalStock(p: AdminProduct): number {
 
 function priceLabel(p: AdminProduct): string {
   const v = cheapestVariant(p);
-  return v ? `$${v.price.toFixed(2)}` : '—';
+  return v ? formatVND(v.price) : '—';
 }
 
 function specsToMap(specs: ProductSpec[] | undefined): Record<string, string> {
@@ -100,16 +105,22 @@ function mapToSpecs(obj: Record<string, string>): ProductSpec[] {
 export const Products: React.FC = () => {
   const { t } = useTranslation();
   const [products, setProducts] = useState<AdminProduct[]>([]);
+  const [totalProducts, setTotalProducts] = useState(0);
   const [categories, setCategories] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('');
+  const [page, setPage] = useState(1);
+  const PAGE_SIZE = 24;
 
   // Modal state
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [modalError, setModalError] = useState<string | null>(null);
+  const [imageBusy, setImageBusy] = useState(false);
+  const [imageError, setImageError] = useState<string | null>(null);
+  const imageInputRef = useRef<HTMLInputElement | null>(null);
 
   // Form mirrors the new schema; one variant is the practical minimum
                                           
@@ -139,11 +150,16 @@ export const Products: React.FC = () => {
   const loadData = async () => {
     setLoading(true);
     try {
-      const [prodRes, catRes] = await Promise.all([
-        productsAPI.list({ page_size: 100 }),
-        categoriesAPI.list(),
-      ]);
-      setProducts((prodRes.data?.items as AdminProduct[]) || []);
+      // Backend caps limit at 100. We use `skip`+`limit` for pagination
+      // and request the configured page size; `total` is the canonical
+      // count across the whole catalogue (independent of category filter
+      // because we only filter client-side for instant feedback).
+      const res = await productsAPI.list({ limit: 100, skip: 0 });
+      const items = (res.data as any)?.items ?? [];
+      const total = (res.data as any)?.total ?? items.length;
+      setProducts(items as AdminProduct[]);
+      setTotalProducts(total);
+      const catRes = await categoriesAPI.list();
       setCategories(catRes.data || []);
     } catch (err) {
       console.error('Failed to load products', err);
@@ -296,7 +312,62 @@ export const Products: React.FC = () => {
     }
   };
 
-  const filteredProducts = products.filter((p) => {
+  // Image upload — sends the file to the ingestion endpoint which
+  // mirrors the same handler the DOCX reader uses (image_handler).
+  // Uploaded images are appended to the existing list as relative paths
+  // that resolve to /api/v1/uploads/... via the static mount.
+  const currentImageList = useMemo(
+    () => (formData.images_text || '').split('\n').map((s) => s.trim()).filter(Boolean),
+    [formData.images_text],
+  );
+
+  const handleImageFiles = async (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    const sku = formData.variant_sku || formData.sku;
+    if (!sku) {
+      setImageError(t('products.imageNeedSku'));
+      return;
+    }
+    setImageBusy(true);
+    setImageError(null);
+    try {
+      const fd = new FormData();
+      fd.append('sku', sku);
+      Array.from(files).forEach((file) => {
+        // Front-end guard mirrors backend limits so we don't even try.
+        if (!/^image\/(jpeg|jpg|png|webp)$/i.test(file.type)) {
+          throw new Error('jpg/png/webp only');
+        }
+        if (file.size > 5 * 1024 * 1024) {
+          throw new Error('5 MB limit per image');
+        }
+        fd.append('files', file);
+      });
+      const res = await ingestionAPI.uploadImages(fd);
+      const saved = (res.data as any)?.images ?? [];
+      const newPaths = saved.map((i: { path?: string }) => i.path).filter(Boolean) as string[];
+      if (newPaths.length === 0) {
+        setImageError(t('products.imageSaveFailed'));
+        return;
+      }
+      const combined = [...currentImageList, ...newPaths];
+      setFormData({ ...formData, images_text: combined.join('\n') });
+    } catch (err: any) {
+      console.error('Image upload error', err);
+      setImageError(getErrorMessage(err, t('products.imageSaveFailed')));
+    } finally {
+      setImageBusy(false);
+      if (imageInputRef.current) imageInputRef.current.value = '';
+    }
+  };
+
+  const handleRemoveImage = (index: number) => {
+    const next = currentImageList.slice();
+    next.splice(index, 1);
+    setFormData({ ...formData, images_text: next.join('\n') });
+  };
+
+  const filteredProducts = useMemo(() => products.filter((p) => {
     const matchSearch =
       p.name?.toLowerCase().includes(search.toLowerCase()) ||
       p.brand?.toLowerCase().includes(search.toLowerCase()) ||
@@ -304,7 +375,20 @@ export const Products: React.FC = () => {
       p.model_family?.toLowerCase().includes(search.toLowerCase());
     const matchCat = !selectedCategory || p.category_id === selectedCategory;
     return matchSearch && matchCat;
-  });
+  }), [products, search, selectedCategory]);
+
+  // After applying filters we paginate client-side. `displayedTotal` is
+  // the count the user actually sees — the API `total` is the full
+  // catalogue size (60 in the seeded session). We always trust the API
+  // total when no filter is applied so the badge doesn't shrink just
+  // because of the active search.
+  const displayedTotal = !search && !selectedCategory
+    ? totalProducts
+    : filteredProducts.length;
+  const totalPages = Math.max(1, Math.ceil(filteredProducts.length / PAGE_SIZE));
+  const safePage = Math.min(page, totalPages);
+  const pageRows = filteredProducts.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
+  useEffect(() => { setPage(1); }, [search, selectedCategory]);
 
   return (
     <div className="space-y-6">
@@ -354,7 +438,7 @@ export const Products: React.FC = () => {
             ))}
           </select>
           <span className="text-xs text-slate-400">
-            {filteredProducts.length} {t('products.foundSuffix')}
+            {displayedTotal} {t('products.foundSuffix')}
           </span>
         </div>
       </div>
@@ -383,25 +467,21 @@ export const Products: React.FC = () => {
                     {t('products.loading')}
                   </td>
                 </tr>
-              ) : filteredProducts.length === 0 ? (
+              ) : pageRows.length === 0 ? (
                 <tr>
                   <td colSpan={9} className="p-8 text-center text-slate-500">
                     {t('products.empty')}
                   </td>
                 </tr>
               ) : (
-                filteredProducts.map((p) => {
+                pageRows.map((p) => {
                   const stock = totalStock(p);
                   const cheapest = cheapestVariant(p);
                   return (
                     <tr key={p.id} className="hover:bg-slate-800/40">
                       <td className="p-4">
                         <div className="flex items-center gap-3">
-                          <img
-                            src={p.thumbnail || p.images?.[0]}
-                            alt=""
-                            className="w-10 h-10 rounded bg-slate-950 p-1 border border-slate-800 object-contain"
-                          />
+                          <ProductImageCell product={p} />
                           <div>
                             <div className="font-bold text-white line-clamp-1 max-w-xs">
                               {p.name}
@@ -674,10 +754,10 @@ export const Products: React.FC = () => {
                     />
                   </div>
                   <div className="space-y-1">
-                    <label className="text-slate-400">Price ($) *</label>
+                    <label className="text-slate-400">Price (₫) *</label>
                     <input
                       type="number"
-                      step="0.01"
+                      step="1000"
                       required
                       value={formData.variant_price}
                       onChange={(e) =>
@@ -762,16 +842,57 @@ export const Products: React.FC = () => {
               </div>
 
               {/* Images */}
-              <div className="space-y-1.5">
-                <label className="text-slate-300 font-semibold">Image URLs (one per line)</label>
-                <textarea
-                  rows={2}
-                  value={formData.images_text}
-                  onChange={(e) =>
-                    setFormData({ ...formData, images_text: e.target.value })
-                  }
-                  className="w-full p-2 bg-slate-950 border border-slate-700 rounded-lg text-white"
+              <div className="space-y-2">
+                <label className="text-slate-300 font-semibold">
+                  {t('products.imagesLabel')}
+                </label>
+                <p className="text-[11px] text-slate-500">
+                  {t('products.imagesHelp')}
+                </p>
+                <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
+                  {currentImageList.map((path, idx) => (
+                    <div
+                      key={`${path}-${idx}`}
+                      className="relative aspect-square bg-slate-950 border border-slate-800 rounded-lg overflow-hidden group"
+                    >
+                      <img
+                        src={path.startsWith('http') ? path : `/api/v1/uploads/${path.replace(/^uploads\//, '')}`}
+                        alt={`image-${idx}`}
+                        className="w-full h-full object-cover"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveImage(idx)}
+                        className="absolute top-1 right-1 p-1 rounded bg-slate-900/80 text-rose-300 opacity-0 group-hover:opacity-100 transition-opacity"
+                        title={t('products.imageRemove')}
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </div>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={() => imageInputRef.current?.click()}
+                    disabled={imageBusy}
+                    className="aspect-square border border-dashed border-slate-700 rounded-lg flex flex-col items-center justify-center text-slate-400 hover:text-cyan-300 hover:border-cyan-500/50 transition-colors text-[11px] font-semibold disabled:opacity-50"
+                  >
+                    <Plus className="w-4 h-4" />
+                    {imageBusy ? t('products.imageUploading') : t('products.imageAdd')}
+                  </button>
+                </div>
+                <input
+                  ref={imageInputRef}
+                  type="file"
+                  accept="image/jpeg,image/jpg,image/png,image/webp"
+                  multiple
+                  className="hidden"
+                  onChange={(e) => handleImageFiles(e.target.files)}
                 />
+                {imageError && (
+                  <p className="text-[11px] text-rose-400 flex items-center gap-1">
+                    <AlertCircle className="w-3 h-3" /> {imageError}
+                  </p>
+                )}
               </div>
 
               {/* Actions */}
@@ -795,6 +916,61 @@ export const Products: React.FC = () => {
           </div>
         </div>
       )}
+
+      {/* Pagination footer — only shown when the filter shrinks below
+          the configured page size. Otherwise the user has all rows on
+          screen. */}
+      {totalPages > 1 && (
+        <div className="flex items-center justify-end gap-3 text-xs text-slate-400">
+          <span>
+            {t('products.pageOf', {
+              page: String(safePage),
+              total: String(totalPages),
+            })}
+          </span>
+          <button
+            type="button"
+            onClick={() => setPage((p) => Math.max(1, p - 1))}
+            disabled={safePage <= 1}
+            className="px-3 py-1.5 bg-slate-900 border border-slate-700 rounded text-slate-200 hover:bg-slate-800 disabled:opacity-40"
+          >
+            ‹
+          </button>
+          <button
+            type="button"
+            onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+            disabled={safePage >= totalPages}
+            className="px-3 py-1.5 bg-slate-900 border border-slate-700 rounded text-slate-200 hover:bg-slate-800 disabled:opacity-40"
+          >
+            ›
+          </button>
+        </div>
+      )}
     </div>
+  );
+};
+
+/** Small image cell that renders the first image (or thumbnail)
+ *  cropped with object-cover. If no image is set we show a
+ *  deterministic placeholder so the row never goes solid black. */
+const ProductImageCell: React.FC<{ product: AdminProduct }> = ({ product }) => {
+  const src = product.thumbnail || product.images?.[0] || '';
+  if (!src) {
+    return (
+      <div
+        className="w-10 h-10 rounded bg-slate-900 border border-slate-800 flex items-center justify-center text-slate-600"
+        data-testid="product-image-placeholder"
+      >
+        <ImageIcon className="w-5 h-5" />
+      </div>
+    );
+  }
+  return (
+    <img
+      src={src}
+      alt={product.name}
+      loading="lazy"
+      className="w-10 h-10 rounded bg-slate-950 p-1 border border-slate-800 object-cover"
+    />
   );
 };

@@ -453,7 +453,7 @@ const PendingSessionCard: React.FC<{
       {showReject && (
         <div className="border-t border-slate-800 p-5 space-y-2 bg-slate-950/40">
           <label className="text-xs font-semibold text-slate-300">
-            {t('approvalQueue.rejectModalReason', { no: String(session.session_no) })}
+            {t('approvalQueue.rejectModalReason')}
           </label>
           <textarea
             value={reason}

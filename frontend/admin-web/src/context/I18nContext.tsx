@@ -88,9 +88,10 @@ export const I18nProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         return fallback ?? key;
       }
       if (!params) return val;
-      return val.replace(/\\{(\\w+)\\}/g, (_: string, name: string) =>
-        Object.prototype.hasOwnProperty.call(params, name) ? String(params[name]) : '{' + name + '}'
-      );
+      return val.replace(/\{\{(\w+)\}\}|\{(\w+)\}/g, (_: string, dbl: string, sgl: string) => {
+        const name = dbl ?? sgl;
+        return Object.prototype.hasOwnProperty.call(params, name) ? String(params[name]) : '{{' + name + '}}';
+      });
     },
     [locale]
   );

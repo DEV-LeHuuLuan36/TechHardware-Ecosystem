@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import {
   api, knowledgeAPI, knowledgeBaseAPI, docxSessionsAPI,
+  downloadFile,
   getErrorMessage, type KBOverviewResponse, type KBCapacityResponse,
   type KBPreviewContextResponse, type DocxSessionSummary,
 } from '../services/api';
@@ -284,6 +285,7 @@ const LegacyMatrixTab: React.FC = () => {
           t('knowledge.fillReport', {
             created: String(created),
             skipped: String(skipped),
+            total: String(total),
             done: String(fillProgressRef.current()),
           }),
         );
@@ -336,10 +338,15 @@ const LegacyMatrixTab: React.FC = () => {
     }
   };
 
-  const handleExportExcel = () => {
+  const handleExportExcel = async () => {
     if (!selectedGroup) return;
-    const url = knowledgeAPI.getExcelExportUrl(selectedGroup);
-    window.open(url, '_blank');
+    const result = await downloadFile(`/knowledge/matrix/${selectedGroup}/export/excel`, {
+      fallbackName: `knowledge_matrix_${selectedGroup}.xlsx`,
+      errorLabel: t('knowledge.exportError'),
+    });
+    if (result.ok === false) {
+      setMatrixError(result.message ?? t('knowledge.exportError'));
+    }
   };
 
   const hasGroup = !!selectedGroup;
@@ -928,9 +935,25 @@ const ContextPreviewCard: React.FC<{
 
 const SessionHistoryCard: React.FC<{ history: DocxSessionSummary[] }> = ({ history }) => {
   const { t } = useTranslation();
+  const [dlError, setDlError] = React.useState<string | null>(null);
+  const handleDownloadSession = async (sessionId: string) => {
+    setDlError(null);
+    const result = await downloadFile(`/docx-sessions/${sessionId}/download`, {
+      fallbackName: `session_${sessionId}.docx`,
+      errorLabel: t('docxSessions.downloadError'),
+    });
+    if (result.ok === false) {
+      setDlError(result.message ?? t('docxSessions.downloadError'));
+    }
+  };
   return (
     <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-3 shadow-xl">
       <h3 className="text-sm font-bold text-slate-100">{t('knowledgeBase.sessionHistory')}</h3>
+      {dlError && (
+        <div className="p-2 bg-rose-500/10 border border-rose-500/30 rounded text-xs text-rose-300">
+          {dlError}
+        </div>
+      )}
       {history.length === 0 ? (
         <div className="text-xs text-slate-500">{t('knowledgeBase.historyEmpty')}</div>
       ) : (
@@ -955,14 +978,13 @@ const SessionHistoryCard: React.FC<{ history: DocxSessionSummary[] }> = ({ histo
                   </td>
                   <td className="py-1.5 px-2 font-mono text-slate-400">{t(`knowledgeBase.sessionStatus_${s.status || 'Unknown'}`)}</td>
                   <td className="py-1.5 px-2 text-right">
-                    <a
-                      href={docxSessionsAPI.downloadUrl(s.id)}
-                      target="_blank"
-                      rel="noopener noreferrer"
+                    <button
+                      type="button"
+                      onClick={() => handleDownloadSession(s.id)}
                       className="inline-flex items-center gap-1 px-2 py-1 text-[10px] font-bold rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700"
                     >
                       <Download className="w-3 h-3" /> DOCX
-                    </a>
+                    </button>
                   </td>
                 </tr>
               ))}
