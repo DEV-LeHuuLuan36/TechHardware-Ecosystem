@@ -153,47 +153,50 @@ class ProductRepository(BaseRepository):
 
     # ------------------------------------------------------------------
     # Marketing target picker — only show products that are Active,
-    # have at least one variant in stock AND have an approved knowledge
-    # source somewhere in the catalog. The exclusion reasons are counted
-    # so the FE can report them in the "Báo cáo số sản phẩm bị loại
-    # theo từng lý do" line.
+    # have at least one variant in stock AND belong to the current
+    # DOCX session (i.e. ``current_session_id == the current session
+    # _id`` OR the catalog has NO current session — legacy fallback).
+    # The exclusion reasons are counted so the FE can report them in
+    # the "Báo cáo số sản phẩm bị loại theo từng lý do" line.
     # ------------------------------------------------------------------
     async def list_for_marketing_target(self) -> Tuple[List[Dict[str, Any]], Dict[str, int]]:
         """Return ``(eligible_products, exclusion_counts)``.
 
-        Eligible products meet ALL three rules:
+        Eligible products meet ALL rules:
 
         1. ``status == "Active"`` — not Discontinued.
         2. ``sum(variants.stock_qty) > 0`` — at least one variant has
            inventory.
-        3. The catalog contains at least one Approved
-           ``document_version`` — "có dữ liệu đã duyệt" is interpreted
-           as the system-wide presence of approved docs (see comment
-           below for the per-category variant).
+        3. ``current_session_id`` matches the currently-Approved DOCX
+           session (when one exists). When no session is current we
+           fall back to the legacy "any Active in-stock product" path
+           so the picker stays useful on installations that have not
+           yet approved a session.
 
-        Exclusion counts: ``not_active``, ``out_of_stock``, ``no_approved_docs``.
-        Each product can contribute to AT MOST one reason (checked in the
-        order of the rules). The system-wide approved-doc count is computed
-        once and re-applied per-product, so the total is O(N) without
-        re-querying the document collection per product.
+        Exclusion counts: ``not_active``, ``out_of_stock``,
+        ``no_current_session``. Each product can contribute to AT MOST
+        one reason (checked in the order of the rules).
         """
-        # System-wide approved docs — proxy for "the catalog has
-        # approved knowledge". If no approved doc exists yet, every
-        # product falls into the ``no_approved_docs`` bucket and the
-        # picker stays empty. This matches the FE contract: the picker
-        # shows only products the AI can write about with grounded data.
-        from repositories.documents import document_version_repo
+        from core.database import get_database
 
-        has_approved_docs = await document_version_repo.collection.count_documents(
-            {"status": "Approved"}
-        ) > 0
+        db = get_database()
+        current_session: Optional[Dict[str, Any]] = None
+        try:
+            current_session = await db["docx_sessions"].find_one(
+                {"status": "Current"}
+            )
+        except Exception:
+            current_session = None
+        current_session_id: Optional[str] = None
+        if current_session is not None:
+            current_session_id = str(current_session.get("_id") or "")
 
         cursor = self.collection.find({})
         eligible: List[Dict[str, Any]] = []
         counts: Dict[str, int] = {
             "not_active": 0,
             "out_of_stock": 0,
-            "no_approved_docs": 0,
+            "no_current_session": 0,
         }
         async for raw in cursor:
             doc = self._convert_id(raw)
@@ -212,9 +215,15 @@ class ProductRepository(BaseRepository):
             if total_stock <= 0:
                 counts["out_of_stock"] += 1
                 continue
-            if not has_approved_docs:
-                counts["no_approved_docs"] += 1
-                continue
+            # New rule: the product must belong to the current DOCX
+            # session. If no session is current we accept the legacy
+            # fallback (no exclusion counted). The DB column is
+            # ``current_session_id`` (set by the apply path).
+            if current_session_id is not None:
+                prod_session = doc.get("current_session_id")
+                if prod_session is None or str(prod_session) != current_session_id:
+                    counts["no_current_session"] += 1
+                    continue
             eligible.append({
                 "id": doc.get("id") or "",
                 "name": str(doc.get("name") or ""),

@@ -567,13 +567,22 @@ class DocxSessionService:
         applied = await _apply_session(data, session=session, actor=actor)
 
         # Status transitions: previous Current -> Superseded.
+        # The supersede step is selective: a new session that DOES NOT
+        # declare its own discount tiers must NOT touch the previous
+        # session's still-effective discount policy — otherwise the
+        # Rule Engine falls back to 0% for every quote. Same idea for
+        # knowledge, combos and price lists: only supersede a section
+        # when the new session actually replaces it.
         prev = await self.repo.find_current()
         if prev is not None and str(prev.get("_id")) != str(session.get("_id")):
             await self.repo.update(str(prev["_id"]), {
                 "status": STATUS_SUPERSEDED,
                 "superseded_at": _utcnow(),
             })
-            await _supersede_session_data(str(prev["_id"]))
+            await _supersede_session_data(
+                str(prev["_id"]),
+                new_data_counts=applied.get("counts", {}),
+            )
 
         # Mark this session Current.
         await self.repo.update(session_id, {
@@ -731,51 +740,77 @@ async def _apply_session(
     return {"counts": counts}
 
 
-async def _supersede_session_data(session_id: str) -> None:
+async def _supersede_session_data(
+    session_id: str,
+    *,
+    new_data_counts: Optional[Dict[str, Any]] = None,
+) -> None:
     """Mark every row that belongs to ``session_id`` as Superseded.
 
     Covers document_versions, discount_policies, discount_tiers,
     price_lists and combo_rules. We never DELETE — the rows stay in
     place so the diff screen ("sẽ hết hiệu lực" list) and any audit
     queries still see them. Only their effective state changes.
+
+    When ``new_data_counts`` is provided we only supersede a section
+    if the new session actually carries replacement data for it.
+    A catalogue-only follow-up session (no tiers / combos / price
+    lists) must NOT null out the still-effective discount policy —
+    doing so would silently drop every quote to 0% (mục 0).
     """
+    counts = new_data_counts or {}
+    tiers_in_new = int(counts.get("tiers_written") or 0)
+    combos_in_new = int(counts.get("combos_written") or 0)
+    price_lists_in_new = int(counts.get("price_lists_written") or 0)
+    knowledge_in_new = int(counts.get("knowledge_written") or 0)
+    products_in_new = int(counts.get("products_upserted") or 0)
     try:
         db = get_database()
         now = _utcnow()
-        # document_versions (knowledge)
-        await db["document_versions"].update_many(
-            {"docx_session_id": session_id, "status": "Approved"},
-            {"$set": {"status": "Superseded", "superseded_at": now}},
-        )
-        # discount_policies
-        await db["discount_policies"].update_many(
-            {"session_id": session_id, "status": "Approved"},
-            {"$set": {"status": "Superseded", "superseded_at": now}},
-        )
-        # discount_tiers (separate collection; status field is implicit
-        # via the parent policy, but for consistency we tag here as well)
-        await db["discount_tiers"].update_many(
-            {"session_id": session_id},
-            {"$set": {"superseded_at": now}},
-        )
+        # document_versions (knowledge) — only supersede when the new
+        # session declared any knowledge. Otherwise the previous
+        # session's approved guides / policies / others stay
+        # effective.
+        if knowledge_in_new > 0:
+            await db["document_versions"].update_many(
+                {"docx_session_id": session_id, "status": "Approved"},
+                {"$set": {"status": "Superseded", "superseded_at": now}},
+            )
+        # discount_policies — only supersede when the new session
+        # brings its own tier table. A catalogue-only session must
+        # leave the existing tiers untouched so the Rule Engine
+        # keeps charging the agreed discounts.
+        if tiers_in_new > 0:
+            await db["discount_policies"].update_many(
+                {"session_id": session_id, "status": "Approved"},
+                {"$set": {"status": "Superseded", "superseded_at": now}},
+            )
+            # discount_tiers (separate collection; status field is implicit
+            # via the parent policy, but for consistency we tag here as well)
+            await db["discount_tiers"].update_many(
+                {"session_id": session_id},
+                {"$set": {"superseded_at": now}},
+            )
         # combo_rules
-        await db["combo_rules"].update_many(
-            {"session_id": session_id, "status": "Approved"},
-            {"$set": {"status": "Superseded", "superseded_at": now}},
-        )
+        if combos_in_new > 0:
+            await db["combo_rules"].update_many(
+                {"session_id": session_id, "status": "Approved"},
+                {"$set": {"status": "Superseded", "superseded_at": now}},
+            )
         # price_lists — keep the row, expire the effective window
         # (effective_to in the past) so the Rule Engine no longer
         # picks them up at ``as_of=now`` lookups.
-        await db["price_lists"].update_many(
-            {"session_id": session_id, "status": "Approved"},
-            {
-                "$set": {
-                    "status": "Superseded",
-                    "superseded_at": now,
-                    "effective_to": now,
+        if price_lists_in_new > 0:
+            await db["price_lists"].update_many(
+                {"session_id": session_id, "status": "Approved"},
+                {
+                    "$set": {
+                        "status": "Superseded",
+                        "superseded_at": now,
+                        "effective_to": now,
+                    },
                 },
-            },
-        )
+            )
     except Exception as exc:
         logger.warning("_supersede_session_data: %s", exc)
 
