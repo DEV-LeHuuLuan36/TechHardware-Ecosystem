@@ -445,19 +445,23 @@ async def test_product_delete_blocked_for_every_role(reset_collections, http_cli
     product_id = str(insert.inserted_id)
     client.close()
 
-    # Try every role that has a token.
-    for username, password in [
-        ("sales", "Sales@2026"),
-        ("product_admin", "ProdAdm@2026"),
-        ("sales_manager", "SalesMgr@2026"),
-        ("sysadmin", "SysAdm@2026"),
+    # Try every role that has a token. The delete endpoint uses
+    # ``require_admin`` (SYSTEM_ADMIN only), so SALES, PRODUCT_ADMIN
+    # and SALES_MANAGER are 403'd by RBAC; only SYSTEM_ADMIN reaches
+    # the delete-blocked handler and gets 409.
+    for username, password, expected_code, expected_error in [
+        ("sales", "Sales@2026", 403, None),
+        ("product_admin", "ProdAdm@2026", 403, None),
+        ("sales_manager", "SalesMgr@2026", 403, None),
+        ("sysadmin", "SysAdm@2026", 409, "PRODUCT_DELETE_BLOCKED"),
     ]:
         body = await _login(http_client, username, password)
         headers = {"Authorization": f"Bearer {body['access_token']}"}
         res = await http_client.delete(f"/api/v1/products/{product_id}", headers=headers)
-        assert res.status_code == 409, (username, res.text)
-        err = res.json().get("error", {})
-        assert err.get("code") == "PRODUCT_DELETE_BLOCKED"
+        assert res.status_code == expected_code, (username, res.text)
+        if expected_error:
+            err = res.json().get("error", {})
+            assert err.get("code") == expected_error, (username, err)
 
 
 # ---------------------------------------------------------------------------

@@ -109,6 +109,17 @@ async def apply_products(
                 ),
                 "warranty": {
                     "months": int(variant.warranty_months or 0) or None,
+                    # Default to "ChinhHang" so the ProductResponse
+                    # pydantic schema (which requires a warranty.type
+                    # literal) can validate the row. The DOCX reader
+                    # doesn't surface "official vs imported" today;
+                    # the seed script writes ChinhHang by default too.
+                    "type": (
+                        variant.extra_attrs.get("warranty_type")
+                        if isinstance(variant.extra_attrs, dict)
+                        and variant.extra_attrs.get("warranty_type") in ("ChinhHang", "NhapKhau")
+                        else "ChinhHang"
+                    ),
                 },
                 "variants": [_variant_to_dict(variant)],
                 "extra_attrs": dict(variant.extra_attrs or {}),
@@ -263,6 +274,21 @@ async def apply_discount_policy(
         "category_ids": [],
         "session_id": session_id,
         "created_at": now,
+        # Embed tiers on the policy doc too — the Rule Engine reads
+        # them from this field (``policy.get("tiers", [])``), while
+        # the ``discount_tiers`` collection is the source-of-truth for
+        # analytics / lifecycle queries. Keeping both avoids a join on
+        # every quote.
+        "tiers": [
+            {
+                "min_qty": int(t.min_qty),
+                "max_qty": (
+                    int(t.max_qty) if t.max_qty is not None else None
+                ),
+                "percent": float(t.percent),
+            }
+            for t in tiers
+        ],
     }
     existing = await dp_col.find_one({"session_id": session_id})
     if existing:

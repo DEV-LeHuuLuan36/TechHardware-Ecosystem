@@ -31,8 +31,13 @@ async def _clean_test_collections() -> None:
     client = AsyncIOMotorClient(settings.MONGODB_URI, serverSelectionTimeoutMS=5000)
     db = client[settings.MONGODB_DATABASE]
     try:
-        await db["documents"].delete_many({"_test_marker": True})
-        await db["document_versions"].delete_many({"_test_marker": True})
+        # Drop ALL document rows (not just _test_marker ones): earlier
+        # session-scoped test files (e.g. test_docx_sessions) leave
+        # Approved document_versions behind. If any of those survive
+        # into this module's tests they cause rebuild() to return
+        # extra rows, breaking ``snapshot_version`` arithmetic.
+        await db["documents"].delete_many({})
+        await db["document_versions"].delete_many({})
         # Drop ALL knowledge snapshots between tests, not just
         # the ones this test created. Reason: every rebuild
         # consults the previous snapshot to decide whether to
@@ -41,6 +46,11 @@ async def _clean_test_collections() -> None:
         # "first rebuild" appear to be a no-op.
         await db["knowledge_snapshots"].delete_many({})
         await db["discount_policies"].delete_many({"_test_marker": True})
+        # Wipe any docx_session rows from prior tests so the no-
+        # session fallback path stays active. Without this, a stale
+        # Current session would narrow the snapshot filter to a
+        # different session id and exclude our seeded docs.
+        await db["docx_sessions"].delete_many({})
     finally:
         client.close()
 
