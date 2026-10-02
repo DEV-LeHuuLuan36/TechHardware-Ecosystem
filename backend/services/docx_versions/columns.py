@@ -76,6 +76,13 @@ ALIASES: dict[str, str] = {
     "fast_charging": "fast_charging",
     "he dieu hanh": "os",
     "os": "os",
+    # Image column (mục 2 image table). Optional; images placed inside
+    # the "Ảnh" cell of a row are bound to that row's SKU.
+    "anh": "image",
+    "hinh anh": "image",
+    "hinh": "image",
+    "image": "image",
+    "images": "image",
     # Discount tiers (in the policies section)
     "tu (sl)": "tier_min",
     "tu sl": "tier_min",
@@ -136,6 +143,7 @@ CATALOGUE_OPTIONAL_COLUMNS: set[str] = {
     "battery",
     "fast_charging",
     "os",
+    "image",
 }
 
 

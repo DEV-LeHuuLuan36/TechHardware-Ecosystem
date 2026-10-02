@@ -26,7 +26,33 @@ class ProductRepository(BaseRepository):
         query: Dict[str, Any] = {}
 
         if category_id:
-            query["category_id"] = category_id
+            # The category filter on the FE carries the option's
+            # ``id`` / ``slug`` / ``name`` interchangeably (the page
+            # stores whatever the category-row item gave back).
+            # Match whichever form is present on the product so the
+            # count returned matches the Knowledge Base overview
+            # (mục 3c).
+            from repositories.base import get_database
+            db = get_database()
+            cat_keys: list[str] = [category_id]
+            cat_doc = await db["categories"].find_one(
+                {"$or": [
+                    {"_id": category_id} if ObjectId.is_valid(category_id)
+                    else {"_id": None},
+                    {"id": category_id},
+                    {"slug": category_id},
+                    {"name": category_id},
+                ]}
+            )
+            if cat_doc:
+                cat_keys.extend([
+                    str(cat_doc.get("_id") or ""),
+                    cat_doc.get("id") or "",
+                    cat_doc.get("slug") or "",
+                    cat_doc.get("name") or "",
+                ])
+            cat_keys = [k for k in {k for k in cat_keys if k}]
+            query["category_id"] = {"$in": cat_keys}
 
         if brand:
             query["brand"] = {"$regex": f"^{brand}$", "$options": "i"}

@@ -40,7 +40,10 @@ from .reader import (
 logger = logging.getLogger(__name__)
 
 # Column order used both for the catalogue and for the optional columns
-# in the template. Matches the canonical alias map.
+# in the template. Matches the canonical alias map. The optional "Ảnh"
+# column is the 24th column — when present in the template, images
+# placed in that cell of a row are bound to that row's SKU. When the
+# column is absent, the writer falls back to the "after table" path.
 _CATALOGUE_HEADERS: list[str] = [
     "SKU",
     "Mã sản phẩm",
@@ -65,6 +68,7 @@ _CATALOGUE_HEADERS: list[str] = [
     "Pin",
     "Sạc nhanh",
     "Hệ điều hành",
+    "Ảnh",
 ]
 
 _DISCOUNT_HEADERS: list[str] = ["Từ (SL)", "Đến (SL)", "Chiết khấu (%)"]
@@ -225,15 +229,55 @@ class ExporterDocCatalogue:
                 cells[20].text = variant.battery or ""
                 cells[21].text = variant.fast_charging or ""
                 cells[22].text = variant.os or ""
+                # Ảnh cell (index 23) — embed the variant's first image
+                # inline, alt = SKU. Multiple images in the same cell
+                # would silently overwrite; the spec says one image per
+                # cell, so we keep the first.
+                imgs = images_by_sku.get(variant.sku, [])
+                if imgs:
+                    self._insert_picture_into_cell(cells[23], imgs[0])
 
-        # Inline images under the catalogue table with descr=SKU so the
-        # reader can match them back.
+        # Fallback: if a SKU was never in a row (legacy data, or the
+        # template omitted the Ảnh column), still emit them after the
+        # table so the next read-back does not lose the byte content.
+        # These are unassigned and trigger a warning on the FE.
         for product in products_sorted:
             for variant in product.variants:
                 for img in images_by_sku.get(variant.sku, []):
+                    if not images_by_sku.get(variant.sku):
+                        continue
+                    # If image was already embedded in the cell, skip.
+                    if img is images_by_sku.get(variant.sku, [None])[0]:
+                        continue
                     self._append_inline_image(doc, img)
+        # Anything that did not match a SKU at all (legacy uploads
+        # whose alt text is a human label, not a SKU) is emitted
+        # verbatim after the table.
         for img in unassigned:
             self._append_inline_image(doc, img)
+
+    def _insert_picture_into_cell(self, cell, img: "ImageAssignment") -> None:
+        """Drop ``img`` into ``cell`` with descr/title set to the SKU.
+
+        The reader identifies the cell as the Ảnh cell by its column
+        index, so a missing alt does not stop binding — it only stops
+        the auto-detection path. Putting the SKU in alt too is cheap
+        insurance.
+        """
+        from docx.shared import Inches as _Inches
+        para = cell.paragraphs[0] if cell.paragraphs else cell.add_paragraph()
+        run = para.add_run()
+        try:
+            run.add_picture(io.BytesIO(img.image_bytes), width=_Inches(2))
+            docPr = run.element.findall(
+                ".//{http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing}docPr"
+            )
+            if docPr:
+                docPr[0].set("descr", img.sku or img.raw_alt or "")
+                if not docPr[0].get("title"):
+                    docPr[0].set("title", img.sku or img.raw_alt or "")
+        except Exception as exc:
+            logger.warning("exporter: could not embed image in cell (%s)", exc)
 
     def _append_inline_image(self, doc: Document, img: ImageAssignment) -> None:
         """Append one image; alt text = SKU so the reader can attach it."""

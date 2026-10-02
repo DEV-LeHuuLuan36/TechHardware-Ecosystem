@@ -18,6 +18,7 @@ from repositories.documents import (
     document_version_repo,
     approval_record_repo,
 )
+from bson import ObjectId as _oid
 from schemas import (
     DocumentResponse,
     DocumentVersionResponse,
@@ -80,9 +81,18 @@ async def list_documents(
             sid = row.get("docx_session_id")
             session_no = None
             if sid:
-                sess = await db["docx_sessions"].find_one(
-                    {"_id": sid}, {"session_no": 1}
-                )
+                # ``document_versions.docx_session_id`` is stored as a
+                # string (the session's ObjectId hex form) while
+                # ``docx_sessions._id`` is an ObjectId. Coerce here
+                # so the join works; otherwise every document shows
+                # "–" in the Phiên column even when it belongs to
+                # session #1.
+                try:
+                    sess = await db["docx_sessions"].find_one(
+                        {"_id": _oid(sid)}, {"session_no": 1}
+                    )
+                except Exception:
+                    sess = None
                 session_no = (sess or {}).get("session_no")
             latest_by_doc[row["_id"]] = {
                 "kind": row.get("kind") or "other",

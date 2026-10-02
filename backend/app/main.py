@@ -333,8 +333,25 @@ async def public_product_image(sku: str, filename: str):
     ``image_handler``-emitted extensions are allowed — anything else
     returns 404 so the public mount can't be used as a generic directory
     reader.
+
+    Path traversal guard (mục 3b):
+
+    - ``sku`` and ``filename`` must match ``[A-Za-z0-9_.-]{1,128}``
+      (no ``..``, no slash, no backslash, no percent escapes);
+    - the resolved absolute path must still sit underneath the
+      ``uploads/products`` directory;
+    - only known image extensions return 200.
     """
     import re as _re
+    from urllib.parse import unquote
+
+    # Reject any percent-encoded slashes/backslashes BEFORE the regex
+    # check (the regex would let ``%2F`` through otherwise).
+    if "%" in (sku + filename):
+        return JSONResponse(
+            {"error": {"code": "NOT_FOUND", "message": "Image not found"}},
+            status_code=404,
+        )
 
     if not _re.match(r"^[A-Za-z0-9_.-]{1,128}$", sku):
         return JSONResponse({"error": {"code": "NOT_FOUND", "message": "Image not found"}}, status_code=404)
@@ -344,9 +361,16 @@ async def public_product_image(sku: str, filename: str):
     ext = os.path.splitext(filename)[1].lower()
     if ext not in allowed_ext:
         return JSONResponse({"error": {"code": "NOT_FOUND", "message": "Image not found"}}, status_code=404)
+    # Defensive: even after the regex, refuse anything that still
+    # contains a directory separator once normalised (catches a
+    # null-byte edge case on Windows when ``os.path.normpath``
+    # doesn't strip it on its own).
+    if ".." in (sku, filename):
+        return JSONResponse({"error": {"code": "NOT_FOUND", "message": "Image not found"}}, status_code=404)
     path = os.path.join(_PRODUCT_IMAGES_DIR, sku, filename)
     path = os.path.normpath(path)
-    if not path.startswith(os.path.normpath(_PRODUCT_IMAGES_DIR)):
+    base = os.path.normpath(_PRODUCT_IMAGES_DIR)
+    if not (path == base or path.startswith(base + os.sep)):
         return JSONResponse({"error": {"code": "NOT_FOUND", "message": "Image not found"}}, status_code=404)
     if not os.path.isfile(path):
         return JSONResponse({"error": {"code": "NOT_FOUND", "message": "Image not found"}}, status_code=404)

@@ -118,16 +118,146 @@ def _raise_session_error(exc: SessionError) -> None:
     )
 
 
+# Per-file size cap for the optional attached documents. The spec
+# (mục 1a) caps each file at 10 MB.
+_ATTACH_MAX_BYTES = 10 * 1024 * 1024
+# We allow up to 10 files per upload.
+_ATTACH_MAX_FILES = 10
+# Mime-type guard — we accept the same set the MarkItDown pipeline
+# already supports in services.ingestion.
+_ATTACH_ALLOWED_EXTS = {".pdf", ".docx", ".txt", ".md"}
+
+
+class AttachError(ValueError):
+    """Raised when an attached file fails to parse or is invalid.
+
+    Carries ``filename`` so the FE can show which upload is the
+    blocker (mục 1a: "File đọc lỗi hoặc rỗng là lỗi chặn, ghi rõ tên
+    file").
+    """
+
+    def __init__(self, filename: str, message: str) -> None:
+        super().__init__(f"{filename}: {message}")
+        self.filename = filename
+        self.message = message
+
+
+def _parse_attached_document(path: str, original_name: str) -> str:
+    """Run MarkItDown on an attached file; raise :class:`AttachError`.
+
+    Empty output is a blocking error per mục 1a — the operator must
+    see the filename in the response so they can fix the upload.
+    """
+    from services.ingestion.pdf_extractor import _parse_with_markitdown as _parse_pdf
+    ext = os.path.splitext(original_name or path)[1].lower()
+    if ext == ".pdf":
+        text = _parse_pdf(path)
+    elif ext in (".docx", ".txt", ".md"):
+        from services.ingestion.docx_extractor import (
+            _parse_with_markitdown as _parse_docx,
+        )
+        text = _parse_docx(path)
+    else:
+        raise AttachError(
+            original_name,
+            f"Định dạng {ext!r} không được hỗ trợ / Unsupported extension {ext!r}",
+        )
+    if not text or not text.strip():
+        raise AttachError(
+            original_name,
+            "Tệp rỗng hoặc không trích xuất được nội dung / "
+            "Empty or unparseable file",
+        )
+    return text
+
+
+def _process_attached_documents(
+    files: list[UploadFile],
+) -> tuple[list[dict], list[str]]:
+    """Parse a list of attached files into structured "Tài liệu khác" rows.
+
+    Returns ``(rows, errors)``. Each row is ``{title, content_text,
+    filename, size_bytes}``; errors is the list of human-readable
+    per-file failures. The caller is responsible for raising
+    :class:`HTTPException` if any error is present.
+    """
+    rows: list[dict] = []
+    errors: list[str] = []
+    if not files:
+        return rows, errors
+    if len(files) > _ATTACH_MAX_FILES:
+        raise HTTPException(400, {
+            "error": {
+                "code": "TOO_MANY_ATTACHMENTS",
+                "message": f"Tối đa {_ATTACH_MAX_FILES} tệp đính kèm / Max {_ATTACH_MAX_FILES} attached files.",
+            }
+        })
+    for upload in files:
+        original = upload.filename or "tai_lieu"
+        ext = os.path.splitext(original)[1].lower()
+        if ext not in _ATTACH_ALLOWED_EXTS:
+            errors.append(
+                f"{original}: định dạng {ext!r} không được hỗ trợ / "
+                f"unsupported extension {ext!r}"
+            )
+            continue
+        # save to disk and read; we keep the saved path so MarkItDown
+        # can use whatever loader it needs.
+        target_dir = os.path.join(settings.UPLOAD_DIR, "docx_attachments")
+        os.makedirs(target_dir, exist_ok=True)
+        stamp = int(datetime.utcnow().timestamp() * 1000)
+        safe_name = f"{stamp}_{os.path.basename(original)}"
+        target = os.path.join(target_dir, safe_name)
+        try:
+            with open(target, "wb") as out:
+                shutil.copyfileobj(upload.file, out)
+        except Exception as exc:
+            errors.append(f"{original}: lỗi ghi tệp / write failed ({exc})")
+            continue
+        size = os.path.getsize(target)
+        if size <= 0:
+            errors.append(f"{original}: tệp rỗng / empty file")
+            continue
+        if size > _ATTACH_MAX_BYTES:
+            errors.append(
+                f"{original}: vượt quá {_ATTACH_MAX_BYTES // (1024*1024)} MB / exceeds limit"
+            )
+            continue
+        try:
+            text = _parse_attached_document(target, original)
+        except AttachError as exc:
+            errors.append(f"{exc.filename}: {exc.message}")
+            continue
+        except Exception as exc:
+            errors.append(f"{original}: lỗi đọc tệp / read failed ({exc})")
+            continue
+        title = os.path.splitext(os.path.basename(original))[0]
+        rows.append({
+            "title": title,
+            "content_text": text,
+            "filename": original,
+            "size_bytes": size,
+        })
+    return rows, errors
+
+
 # ---------------------------------------------------------------------------
 # Preview (no DB write)
 # ---------------------------------------------------------------------------
 @router.post("/preview")
 async def preview_docx_session(
     file: UploadFile = File(...),
+    attached_documents: list[UploadFile] = File(default_factory=list),
     _actor: dict = Depends(require_role(Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
 ) -> Dict[str, Any]:
     """Parse the uploaded DOCX and return counts, errors, warnings,
-    and a diff vs the current DB snapshot. Does NOT create a session."""
+    and a diff vs the current DB snapshot. Does NOT create a session.
+
+    ``attached_documents`` (mục 1a) are optional supporting files —
+    PDF / DOCX / TXT / MD. Each one is parsed via MarkItDown and
+    added to the "Tài liệu khác" group of the same session. Files
+    that fail to read or come back empty are blocking errors.
+    """
     if not (file.filename or "").lower().endswith(".docx"):
         raise HTTPException(400, {
             "error": {
@@ -141,6 +271,27 @@ async def preview_docx_session(
         reader = ReaderDocCatalogue()
         result = reader.read(saved)
         data: CatalogueData = result.data
+        # Attached documents (mục 1a) — fold into "others" so the
+        # preview, warnings, and counts all see them.
+        attach_rows, attach_errors = _process_attached_documents(
+            attached_documents
+        )
+        if attach_errors:
+            return {
+                "ok": False,
+                "filename": file.filename,
+                "size_bytes": size,
+                "sha256": _file_sha256(saved),
+                "errors": [
+                    {"row": "(attachment)", "column": "(file)",
+                     "message": m}
+                    for m in attach_errors
+                ],
+                "warnings": result.warnings,
+            }
+        from services.docx_versions.reader import OtherDocRow as _Other
+        for row in attach_rows:
+            data.others.append(_Other(title=row["title"], content=row["content_text"]))
         counts = {
             "products": sum(len(p.variants) for p in data.products),
             "product_groups": len(data.products),
@@ -163,6 +314,7 @@ async def preview_docx_session(
             "errors": [e.to_dict() for e in result.errors],
             "warnings": result.warnings,
             "diff_vs_current": diff,
+            "attached_documents": attach_rows,
         }
     finally:
         # Keep the file so the submit step can echo it; a later
@@ -179,12 +331,15 @@ async def preview_docx_session(
 async def submit_docx_session(
     file: UploadFile = File(...),
     session_name: Optional[str] = Form(None),
+    attached_documents: list[UploadFile] = File(default_factory=list),
     actor: dict = Depends(require_role(Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
 ) -> Dict[str, Any]:
     """Upload the DOCX and create a PendingApproval session.
 
     Returns the session row. Fails with 409 if a pending session
-    already exists.
+    already exists. ``attached_documents`` (mục 1a) are optional
+    supporting files; they are parsed via MarkItDown and merged into
+    the session's ``others`` collection.
     """
     if not (file.filename or "").lower().endswith(".docx"):
         raise HTTPException(400, {
@@ -198,14 +353,34 @@ async def submit_docx_session(
     try:
         reader = ReaderDocCatalogue()
         result = reader.read(saved)
-        if result.errors:
+        # Attached documents must be parseable BEFORE we accept the
+        # session (mục 1a: blocking error).
+        attach_rows, attach_errors = _process_attached_documents(
+            attached_documents
+        )
+        if attach_errors or result.errors:
             return {
                 "ok": False,
-                "errors": [e.to_dict() for e in result.errors],
+                "errors": (
+                    [e.to_dict() for e in result.errors]
+                    + [
+                        {"row": "(attachment)", "column": "(file)",
+                         "message": m}
+                        for m in attach_errors
+                    ]
+                ),
                 "warnings": result.warnings,
                 "filename": file.filename,
                 "size_bytes": size,
             }
+        # Merge attached documents into the catalogue payload so they
+        # travel with the session through approval/apply and end up in
+        # Phần 4 of the export.
+        from services.docx_versions.reader import OtherDocRow as _Other
+        for row in attach_rows:
+            result.data.others.append(
+                _Other(title=row["title"], content=row["content_text"])
+            )
         try:
             session = await docx_session_service.create_pending(
                 data=result.data,
@@ -278,6 +453,75 @@ async def get_pending_docx_session(
             }
         })
     return _serialize_session(session)
+
+
+# NOTE — route ordering. FastAPI matches in declaration order. Both
+# /current/download and /template are static suffixes that would
+# otherwise be swallowed by the /{session_id} and /{session_id}/download
+# catch-alls below. Keep these declared before any /{session_id}*
+# routes or the 404 on /template + /current/download comes back.
+
+
+@router.get("/current/download")
+async def download_current_docx(
+    _user: dict = Depends(require_role(
+        Role.SALES_MANAGER, Role.PRODUCT_ADMIN, Role.SYSTEM_ADMIN
+    )),
+) -> Response:
+    """Export the current DB state as a DOCX byte stream.
+
+    Must reflect the currently approved session. If no session has
+    been approved yet, the spec (mục 4) requires 404 — the endpoint
+    must NOT silently return a snapshot of the seeded test data.
+    """
+    current = await docx_session_service.get_current()
+    if current is None:
+        raise HTTPException(404, {
+            "error": {
+                "code": "NO_CURRENT_SESSION",
+                "message": (
+                    "Chưa có phiên hiện tại nào được duyệt / "
+                    "No current session has been approved yet."
+                ),
+            }
+        })
+    data = await CatalogueFromDB().load()
+    exporter = ExporterDocCatalogue()
+    raw = exporter.write(data)
+    return Response(
+        content=raw,
+        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        headers={
+            "Content-Disposition": 'attachment;filename="phien_hien_tai.docx"'
+        },
+    )
+
+
+@router.get("/template")
+async def download_template_docx(
+    _user: dict = Depends(require_role(
+        Role.SALES_MANAGER, Role.PRODUCT_ADMIN, Role.SYSTEM_ADMIN
+    )),
+) -> Response:
+    """Build an empty DOCX with the four sections + header rows."""
+    data = CatalogueData(
+        session_name="Phiên mẫu trống",
+        products=[],
+        guides=[],
+        policies=[],
+        discount_tiers=[],
+        combos=[],
+        others=[],
+    )
+    exporter = ExporterDocCatalogue()
+    raw = exporter.write(data)
+    return Response(
+        content=raw,
+        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        headers={
+            "Content-Disposition": 'attachment;filename="mau_trong.docx"'
+        },
+    )
 
 
 @router.get("/{session_id}")
@@ -364,50 +608,4 @@ async def download_original_docx(
         path=file_path,
         media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
         filename=session.get("filename") or "session.docx",
-    )
-
-
-@router.get("/current/download")
-async def download_current_docx(
-    _user: dict = Depends(require_role(
-        Role.SALES_MANAGER, Role.PRODUCT_ADMIN, Role.SYSTEM_ADMIN
-    )),
-) -> Response:
-    """Export the current DB state as a DOCX byte stream."""
-    data = await CatalogueFromDB().load()
-    exporter = ExporterDocCatalogue()
-    raw = exporter.write(data)
-    return Response(
-        content=raw,
-        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-        headers={
-            "Content-Disposition": 'attachment;filename="phien_hien_tai.docx"'
-        },
-    )
-
-
-@router.get("/template")
-async def download_template_docx(
-    _user: dict = Depends(require_role(
-        Role.SALES_MANAGER, Role.PRODUCT_ADMIN, Role.SYSTEM_ADMIN
-    )),
-) -> Response:
-    """Build an empty DOCX with the four sections + header rows."""
-    data = CatalogueData(
-        session_name="Phiên mẫu trống",
-        products=[],
-        guides=[],
-        policies=[],
-        discount_tiers=[],
-        combos=[],
-        others=[],
-    )
-    exporter = ExporterDocCatalogue()
-    raw = exporter.write(data)
-    return Response(
-        content=raw,
-        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-        headers={
-            "Content-Disposition": 'attachment;filename="mau_trong.docx"'
-        },
     )

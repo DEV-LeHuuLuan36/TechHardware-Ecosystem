@@ -277,7 +277,9 @@ class ReaderDocCatalogue:
             warnings.extend(catalogue_result.warnings)
             product_rows = catalogue_result.products
             image_assignments = self._collect_images(
-                doc, {v.sku for p in product_rows for v in p.variants}
+                doc,
+                {v.sku for p in product_rows for v in p.variants},
+                catalogue_table=catalogue_table,
             )
             warnings.extend(image_assignments.warnings)
             images = image_assignments.images
@@ -586,65 +588,177 @@ class ReaderDocCatalogue:
     # ------------------------------------------------------------------
     # Image collection (mục 2 alt-text rules)
     # ------------------------------------------------------------------
-    def _collect_images(self, doc: Document, known_skus: set) -> ImageCollectResult:
-        """Extract inline images and assign each by alt text = SKU.
+    def _find_image_column_index(self, catalogue_table) -> int:
+        """Return the 0-based column index of the Ảnh cell, or -1.
 
-        Walk the body XML directly so we can find every <a:blip> with
-        its sibling <wp:docPr> regardless of where the image sits
-        (paragraph body, table cell, anywhere). python-docx's
-        InlineShapes helper only surfaces images anchored at the top
-        level — table cells are invisible to it.
+        The reader resolves the Ảnh column by header (alias map turns
+        "Ảnh" / "Hình ảnh" / "Hình" / "image" into the canonical
+        "image" name). When the column exists, every image placed in
+        cell ``(row, image_col)`` binds to the SKU of the same row
+        without needing alt text.
+        """
+        if catalogue_table is None or not catalogue_table.rows:
+            return -1
+        from .columns import normalise_header
+        headers = [normalise_header(c.text) for c in catalogue_table.rows[0].cells]
+        try:
+            return headers.index("image")
+        except ValueError:
+            return -1
+
+    def _collect_images(
+        self,
+        doc: Document,
+        known_skus: set,
+        catalogue_table=None,
+    ) -> ImageCollectResult:
+        """Extract inline and floating images, assign each to a SKU.
+
+        Two assignment paths:
+
+        1. **Cell-based** (mục 2.b): the Ảnh cell of row N binds the
+           images inside it to the SKU of that row, with no alt text
+           required. The Ảnh column is detected by header (alias map
+           turns "Ảnh" / "Hình ảnh" / "Hình" into the canonical
+           ``image`` name).
+        2. **Alt-text based** (mục 2.c): images outside the catalogue
+           table — inline paragraphs and floating anchors — are
+           resolved via ``docPr.title`` / ``docPr.descr`` /
+           ``docPr.name``. The first one matching a known SKU wins.
         """
         result = ImageCollectResult()
         body = doc.element.body
         W_NS = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
         A_NS = "http://schemas.openxmlformats.org/drawingml/2006/main"
         R_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+        M_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
         rels = doc.part.rels  # maps rId -> relationship
 
-        for idx, docPr in enumerate(body.findall(f".//{{{W_NS}}}docPr"), start=1):
-            # Per mục 2: "alt text (Title hoặc Description) chứa SKU". In this
-            # 30-product test file the title holds the SKU and the descr
-            # holds a human-readable name — but real templates may do the
-            # opposite. Try title first, then descr, and accept whichever
-            # one matches a known SKU exactly.
-            alt_candidates = (docPr.get("title") or "", docPr.get("descr") or "")
-            alt = next((c.strip() for c in alt_candidates if c.strip() in known_skus), "")
-            if not alt:
-                # No exact match — keep the first non-empty alt for diagnostics.
-                alt = (docPr.get("descr") or docPr.get("title") or "").strip()
+        # Pre-compute the (row_index, sku) lookup for the catalogue
+        # table so cell-based images can be resolved without alt text.
+        image_col = self._find_image_column_index(catalogue_table)
+        row_sku_map: dict[int, str] = {}
+        if catalogue_table is not None and image_col >= 0:
+            for r_idx, row in enumerate(
+                catalogue_table.rows[1:], start=1
+            ):
+                # SKU is always the first canonical column in the
+                # template, but we resolve it through the header so the
+                # reader still works if the operator reorders columns.
+                from .columns import normalise_header
+                headers = [normalise_header(c.text)
+                           for c in catalogue_table.rows[0].cells]
+                try:
+                    sku_col = headers.index("sku")
+                except ValueError:
+                    sku_col = 0
+                if sku_col < len(row.cells):
+                    sku_text = row.cells[sku_col].text.strip()
+                    if sku_text:
+                        row_sku_map[r_idx] = sku_text
+
+        # Walk every docPr anywhere in the body. For each one, decide
+        # its SKU using (in order): row index, alt text, then leave
+        # unassigned.
+        for idx, docPr in enumerate(
+            body.findall(f".//{{{W_NS}}}docPr"), start=1
+        ):
             parent = docPr.getparent()
-            blip = parent.find(f".//{{{A_NS}}}blip") if parent is not None else None
+            # Walk up to find the enclosing w:tc (table cell) and the
+            # table row, so we can detect cell-based placement.
+            anc = parent
+            tc = None
+            tr = None
+            while anc is not None:
+                t = anc.tag.split("}")[-1]
+                if t == "tc":
+                    tc = anc
+                if t == "tr":
+                    tr = anc
+                if t == "body":
+                    break
+                anc = anc.getparent()
+            in_cell = tc is not None
+            is_anchor = parent.tag.endswith("}anchor")
+            is_inline = parent.tag.endswith("}inline")
+            blip = (
+                parent.find(f".//{{{A_NS}}}blip")
+                if parent is not None
+                else None
+            )
             if blip is None:
                 continue
             rId = blip.get(f"{{{R_NS}}}embed")
-            if not rId or rId not in rels:
+            ext = "?"
+            blob: bytes | None = None
+            if rId and rId in rels:
+                target = rels[rId].target_part
+                if target:
+                    blob = target.blob
+                    ext = target.partname.split(".")[-1].lower()
+            if blob is None:
                 continue
-            target = rels[rId].target_part
-            if target is None:
-                continue
-            blob = target.blob
-            ext = target.partname.split(".")[-1].lower()
-            mime = target.content_type
-            sku = alt if alt in known_skus else None
+            mime = (
+                rels[rId].target_part.content_type
+                if rId in rels and rels[rId].target_part
+                else ""
+            )
+
+            # SKU resolution
+            sku: str | None = None
+            raw_alt = ""
+            if in_cell and tr is not None and catalogue_table is not None:
+                # Map tr element back to a row index in catalogue_table.
+                for r_idx, r_el in enumerate(
+                    catalogue_table._element.findall(f"{{{M_NS}}}tr")
+                ):
+                    if r_el is tr:
+                        sku = row_sku_map.get(r_idx)
+                        break
+            if sku is None:
+                # Alt-text path: title / descr / name
+                alt_candidates = (
+                    docPr.get("title") or "",
+                    docPr.get("descr") or "",
+                    docPr.get("name") or "",
+                )
+                for cand in alt_candidates:
+                    cand = (cand or "").strip()
+                    raw_alt = raw_alt or cand
+                    if cand in known_skus:
+                        sku = cand
+                        break
+
             result.images.append(ImageAssignment(
                 sku=sku,
                 image_bytes=blob,
                 extension=ext,
                 mime_type=mime,
-                raw_alt=alt,
+                raw_alt=raw_alt,
                 source_index=idx,
             ))
             if not sku:
-                if alt:
+                if raw_alt:
                     result.warnings.append(
-                        f"Ảnh #{idx}: SKU '{alt}' trong alt text không khớp dòng nào / "
-                        f"Image #{idx}: alt text SKU '{alt}' does not match any row"
+                        f"Ảnh #{idx}: SKU '{raw_alt}' trong alt text không khớp dòng nào / "
+                        f"Image #{idx}: alt text SKU '{raw_alt}' does not match any row"
                     )
                 else:
                     result.warnings.append(
                         f"Ảnh #{idx}: không có alt text (SKU) / Image #{idx}: no alt text (SKU)"
                     )
+
+        # Surface multi-image-per-SKU warnings (mục 2.d).
+        per_sku: dict[str, int] = {}
+        for img in result.images:
+            if img.sku:
+                per_sku[img.sku] = per_sku.get(img.sku, 0) + 1
+        for sku, n in sorted(per_sku.items()):
+            if n > 1:
+                result.warnings.append(
+                    f"SKU {sku} có {n} ảnh — sẽ giữ ảnh đầu tiên / "
+                    f"SKU {sku} has {n} images — keeping the first"
+                )
         return result
 
     # ------------------------------------------------------------------
