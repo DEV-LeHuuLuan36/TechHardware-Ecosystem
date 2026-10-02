@@ -284,18 +284,20 @@ class ExporterDocCatalogue:
                     if line.strip():
                         doc.add_paragraph(line)
             doc.add_paragraph("")
-        # Discount tiers section. The header line is only written when
-        # the input catalogue carries a discount ``PolicyRow`` — that
-        # way the round-trip stays exact and we don't fabricate scope
-        # metadata out of thin air.
+        # Discount tiers section. Emit the header line whenever
+        # ``data.discount_tiers`` is non-empty so the reader can
+        # discover the table even when the operator-supplied catalogue
+        # does not carry a synthetic ``is_discount`` PolicyRow (the
+        # DB exporter, for example, surfaces the tiers directly from
+        # the live ``discount_policies.tiers`` array without inventing
+        # a wrapper policy).
         if data.discount_tiers:
             scope = "Toàn hệ thống"
             for p in data.policies:
-                if p.is_discount:
+                if p.is_discount and p.scope:
                     scope = p.scope
                     break
-            if any(p.is_discount for p in data.policies):
-                doc.add_paragraph(f"Chiết khấu theo số lượng | Phạm vi: {scope}")
+            doc.add_paragraph(f"Chiết khấu theo số lượng | Phạm vi: {scope}")
             tbl = doc.add_table(rows=1, cols=len(_DISCOUNT_HEADERS))
             tbl.style = "Table Grid"
             for i, h in enumerate(_DISCOUNT_HEADERS):
