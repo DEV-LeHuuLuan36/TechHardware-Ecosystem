@@ -684,21 +684,38 @@ async def _apply_session(
 
     counts: Dict[str, Any] = {}
     session_id = str(session.get("id"))
+    # Pass through the people behind the session so apply_* can stamp
+    # created_by / approved_by / approved_at on every record. The
+    # legacy draft records (session #1) only stored these on the
+    # session row; the schemas (DiscountPolicyResponse, PriceListResponse)
+    # require them on the row itself.
+    uploaded_by = str(session.get("uploaded_by") or "")
+    approved_by = str(actor.get("username") or "docx_session")
 
-    product_result = await apply_products(data.products, session_id=session_id)
+    product_result = await apply_products(
+        data.products, session_id=session_id,
+        uploaded_by=uploaded_by, approved_by=approved_by,
+    )
     counts["products_upserted"] = product_result.get("upserted", 0)
     counts["variants_upserted"] = product_result.get("variants", 0)
 
-    pl_result = await apply_price_lists(data.products, session_id=session_id)
+    pl_result = await apply_price_lists(
+        data.products, session_id=session_id,
+        uploaded_by=uploaded_by, approved_by=approved_by,
+    )
     counts["price_lists_written"] = pl_result.get("written", 0)
 
     dp_result = await apply_discount_policy(
-        data.discount_tiers, session_id=session_id
+        data.discount_tiers, session_id=session_id,
+        uploaded_by=uploaded_by, approved_by=approved_by,
     )
     counts["discount_policy_id"] = dp_result.get("policy_id")
     counts["tiers_written"] = dp_result.get("tiers", 0)
 
-    combo_result = await apply_combos(data.combos, session_id=session_id)
+    combo_result = await apply_combos(
+        data.combos, session_id=session_id,
+        uploaded_by=uploaded_by, approved_by=approved_by,
+    )
     counts["combos_written"] = combo_result.get("written", 0)
 
     kn_result = await apply_knowledge(
@@ -706,6 +723,8 @@ async def _apply_session(
         [p for p in data.policies if not p.is_discount],
         data.others,
         session_id=session_id,
+        uploaded_by=uploaded_by,
+        approved_by=approved_by,
     )
     counts["knowledge_written"] = kn_result.get("written", 0)
 
