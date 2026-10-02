@@ -1,4 +1,3 @@
-                                                                                                                                                                                                                                                             
 import React, { useEffect, useRef, useState } from 'react';
 import { Bot, Eye, Send, Sparkles, ThumbsDown, ThumbsUp, RotateCcw } from 'lucide-react';
 import { assistantAPI, getErrorMessage } from '../services/api';
@@ -21,25 +20,6 @@ interface ChatTurn {
   citations?: AssistantCitation[];
 }
 
-const QUICK_PROMPTS: { labelKey: string; query: string }[] = [
-  {
-    labelKey: 'assistant.quickPrompts.label1',
-    query: 'Bên em muốn lấy 30 chiếc iPhone 18 Pro 256GB, có ốp chính hãng kèm không, bảo hành bao lâu, giá sỉ thế nào?',
-  },
-  {
-    labelKey: 'assistant.quickPrompts.label2',
-    query: 'Khách doanh nghiệp cần 50 bộ iPhone 18 128GB kèm ốp chính hãng và củ sạc 20W. Tổng cộng và bảo hành từng món?',
-  },
-  {
-    labelKey: 'assistant.quickPrompts.label3',
-    query: 'iPhone 18 Pro có ốp chính hãng nào tương thích, giá và bảo hành ra sao?',
-  },
-  {
-    labelKey: 'assistant.quickPrompts.label4',
-    query: 'Củ sạc 20W có sạc được iPhone 18 Pro không? Bộ nào chính hãng đang bán?',
-  },
-];
-
 export const Assistant: React.FC = () => {
   const { t } = useTranslation();
   const { hasRole } = useAuth();
@@ -48,11 +28,33 @@ export const Assistant: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [viewerMessageId, setViewerMessageId] = useState<string | null>(null);
-  const messagesEndRef = useRef<HTMLDivElement>(null);
+  const [suggestions, setSuggestions] = useState<string[] | null>(null);
+  const messagesEndRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [turns, loading]);
+
+  // Load in-context suggestions on mount. The list is determined by
+  // the current catalogue snapshot so the operator never sees stale
+  // prompts.
+  useEffect(() => {
+    let cancelled = false;
+    assistantAPI
+      .suggestions()
+      .then((res) => {
+        if (cancelled) return;
+        const list = (res.data?.suggestions || []) as string[];
+        setSuggestions(Array.isArray(list) ? list : []);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setSuggestions([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const send = async (text: string) => {
     const query = text.trim();
@@ -150,9 +152,6 @@ export const Assistant: React.FC = () => {
               <Sparkles className="w-2.5 h-2.5" /> {t('assistant.ollamaBadge')}
             </span>
           </div>
-          <p className="text-sm text-slate-400 mt-1">
-            {t('assistant.subtitle')}
-          </p>
         </div>
         <button
           type="button"
@@ -170,156 +169,166 @@ export const Assistant: React.FC = () => {
             {t('assistant.emptyStateLead')}
           </p>
           <div className="flex flex-wrap justify-center gap-2">
-            {QUICK_PROMPTS.map((p) => (
-              <button
-                key={p.labelKey}
-                type="button"
-                onClick={() => send(p.query)}
-                disabled={loading}
-                className="text-xs bg-slate-800 hover:bg-slate-700 hover:text-cyan-300 text-slate-300 border border-slate-700 rounded-full px-3 py-1.5 transition-all disabled:opacity-50"
-              >
-                {t(p.labelKey)}
-              </button>
-            ))}
+            {suggestions === null ? (
+              <span className="text-xs text-slate-500 italic">…</span>
+            ) : suggestions.length === 0 ? (
+              <span className="text-xs text-slate-500 italic">
+                Chưa có sản phẩm trong kho tri thức.
+              </span>
+            ) : (
+              suggestions.map((s, i) => (
+                <button
+                  key={i}
+                  type="button"
+                  onClick={() => send(s)}
+                  disabled={loading}
+                  className="text-xs bg-slate-800 hover:bg-slate-700 hover:text-cyan-300 text-slate-300 border border-slate-700 rounded-full px-3 py-1.5 transition-all disabled:opacity-50"
+                >
+                  {s}
+                </button>
+              ))
+            )}
           </div>
         </div>
       )}
 
-      <div className="flex-1 min-h-0 overflow-y-auto pr-1 space-y-3 mt-4">
-        {turns.map((turn, idx) => (
-          <div
-            key={idx}
-            className={`flex gap-3 ${turn.role === 'user' ? 'justify-end' : 'justify-start'}`}
-          >
-            {turn.role === 'assistant' && (
-              <div className="w-9 h-9 rounded-lg bg-blue-600/20 border border-blue-500/30 flex items-center justify-center text-blue-400 shrink-0">
-                <Sparkles className="w-4 h-4" />
-              </div>
-            )}
+      <div className="rounded-2xl border border-slate-800 bg-slate-900/50 flex-1 min-h-0 mt-4 flex flex-col">
+        <div className="flex-1 min-h-0 overflow-y-auto pr-1 space-y-3 p-3">
+          {turns.map((turn, idx) => (
             <div
-              className={`relative max-w-[85%] rounded-2xl px-4 py-3 text-sm leading-relaxed ${
-                turn.role === 'user'
-                  ? 'bg-blue-600 text-white shadow-md'
-                  : 'bg-slate-800/90 text-slate-200 border border-slate-700/80 shadow'
-              }`}
+              key={idx}
+              className={`flex gap-3 ${turn.role === 'user' ? 'justify-end' : 'justify-start'}`}
             >
-              {turn.data && (
-                <div className="mb-2 flex items-center gap-2">
-                  <ModeBadge mode={turn.data.mode} outcome={turn.data.outcome} compact />
-                  {turn.data.outcome === 'CORRECTED' && turn.data.corrected_fields && turn.data.corrected_fields.length > 0 && (
-                    <span className="text-[10px] text-amber-300/90">
-                      {t('assistant.correctedNotice', 'Đã sửa {n} số liệu cho khớp Rule Engine')
-                        .replace('{n}', String(turn.data.corrected_fields.length))}
-                    </span>
-                  )}
+              {turn.role === 'assistant' && (
+                <div className="w-9 h-9 rounded-lg bg-blue-600/20 border border-blue-500/30 flex items-center justify-center text-blue-400 shrink-0">
+                  <Sparkles className="w-4 h-4" />
                 </div>
               )}
-              <div className="whitespace-pre-line text-sm">
-                {turn.content || (turn.data?.outcome === 'NO_DATA' ? t('noData.title') : '')}
-              </div>
-              {turn.role === 'assistant' && turn.data?.outcome === 'NO_DATA' && <NoDataBanner />}
-
-              {turn.role === 'assistant' && turn.citations && turn.citations.length > 0 && (
-                <CitationPanel citations={turn.citations} />
-              )}
-
-              {turn.role === 'assistant' && turn.data && (
-                <div className="mt-3 flex items-center gap-2 flex-wrap">
-                  <div className="flex items-center gap-2 text-[11px] text-slate-400">
-                    <span>{t('assistant.feedbackPrompt')}</span>
-                    <button
-                      type="button"
-                      onClick={() => submitFeedback(idx, 'up')}
-                      disabled={turn.feedback === 'sending'}
-                      aria-label={t('assistant.feedbackUp')}
-                      className={`p-1 rounded transition-colors ${
-                        turn.feedback === 'up'
-                          ? 'bg-emerald-500/20 text-emerald-300'
-                          : 'hover:bg-slate-700 text-slate-400 hover:text-emerald-300'
-                      } disabled:opacity-50`}
-                    >
-                      <ThumbsUp className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => submitFeedback(idx, 'down')}
-                      disabled={turn.feedback === 'sending'}
-                      aria-label={t('assistant.feedbackDown')}
-                      className={`p-1 rounded transition-colors ${
-                        turn.feedback === 'down'
-                          ? 'bg-rose-500/20 text-rose-300'
-                          : 'hover:bg-slate-700 text-slate-400 hover:text-rose-300'
-                      } disabled:opacity-50`}
-                    >
-                      <ThumbsDown className="w-3.5 h-3.5" />
-                    </button>
-                    {turn.feedback === 'sending' && (
-                      <span className="text-slate-500">{t('assistant.feedbackSending')}</span>
-                    )}
-                    {turn.feedback === 'failed' && (
-                      <span className="text-rose-400">{t('assistant.feedbackFailed')}</span>
+              <div
+                className={`relative max-w-[85%] rounded-2xl px-4 py-3 text-sm leading-relaxed ${
+                  turn.role === 'user'
+                    ? 'bg-blue-600 text-white shadow-md'
+                    : 'bg-slate-800/90 text-slate-200 border border-slate-700/80 shadow'
+                }`}
+              >
+                {turn.data && (
+                  <div className="mb-2 flex items-center gap-2">
+                    <ModeBadge mode={turn.data.mode} outcome={turn.data.outcome} compact />
+                    {turn.data.outcome === 'CORRECTED' && turn.data.corrected_fields && turn.data.corrected_fields.length > 0 && (
+                      <span className="text-[10px] text-amber-300/90">
+                        {t('assistant.correctedNotice', 'Đã sửa {n} số liệu cho khớp')
+                          .replace('{n}', String(turn.data.corrected_fields.length))}
+                      </span>
                     )}
                   </div>
-
-                  {hasRole('SALES_MANAGER', 'SYSTEM_ADMIN') && turn.data?.message_id && (
-                    <button
-                      type="button"
-                      onClick={() => setViewerMessageId(turn.data!.message_id!)}
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-cyan-500/10 hover:bg-cyan-500/20 border border-cyan-500/30 text-cyan-300 text-[11px] font-medium transition-colors"
-                      title={t('assistant.contextTitle')}
-                    >
-                      <Eye className="w-3 h-3" />
-                      {t('assistant.contextBtn')}
-                    </button>
-                  )}
+                )}
+                <div className="whitespace-pre-line text-sm">
+                  {turn.content || (turn.data?.outcome === 'NO_DATA' ? t('noData.title') : '')}
                 </div>
-              )}
+                {turn.role === 'assistant' && turn.data?.outcome === 'NO_DATA' && <NoDataBanner />}
+
+                {turn.role === 'assistant' && turn.citations && turn.citations.length > 0 && (
+                  <CitationPanel citations={turn.citations} />
+                )}
+
+                {turn.role === 'assistant' && turn.data && (
+                  <div className="mt-3 flex items-center gap-2 flex-wrap">
+                    <div className="flex items-center gap-2 text-[11px] text-slate-400">
+                      <span>{t('assistant.feedbackPrompt')}</span>
+                      <button
+                        type="button"
+                        onClick={() => submitFeedback(idx, 'up')}
+                        disabled={turn.feedback === 'sending'}
+                        aria-label={t('assistant.feedbackUp')}
+                        className={`p-1 rounded transition-colors ${
+                          turn.feedback === 'up'
+                            ? 'bg-emerald-500/20 text-emerald-300'
+                            : 'hover:bg-slate-700 text-slate-400 hover:text-emerald-300'
+                        } disabled:opacity-50`}
+                      >
+                        <ThumbsUp className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => submitFeedback(idx, 'down')}
+                        disabled={turn.feedback === 'sending'}
+                        aria-label={t('assistant.feedbackDown')}
+                        className={`p-1 rounded transition-colors ${
+                          turn.feedback === 'down'
+                            ? 'bg-rose-500/20 text-rose-300'
+                            : 'hover:bg-slate-700 text-slate-400 hover:text-rose-300'
+                        } disabled:opacity-50`}
+                      >
+                        <ThumbsDown className="w-3.5 h-3.5" />
+                      </button>
+                      {turn.feedback === 'sending' && (
+                        <span className="text-slate-500">{t('assistant.feedbackSending')}</span>
+                      )}
+                      {turn.feedback === 'failed' && (
+                        <span className="text-rose-400">{t('assistant.feedbackFailed')}</span>
+                      )}
+                    </div>
+
+                    {hasRole('SALES_MANAGER', 'SYSTEM_ADMIN') && turn.data?.message_id && (
+                      <button
+                        type="button"
+                        onClick={() => setViewerMessageId(turn.data!.message_id!)}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-cyan-500/10 hover:bg-cyan-500/20 border border-cyan-500/30 text-cyan-300 text-[11px] font-medium transition-colors"
+                        title={t('assistant.contextTitle')}
+                      >
+                        <Eye className="w-3 h-3" />
+                        {t('assistant.contextBtn')}
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
             </div>
-          </div>
-        ))}
-        {loading && (
-          <div className="flex gap-3 justify-start">
-            <div className="w-9 h-9 rounded-lg bg-blue-600/20 border border-blue-500/30 flex items-center justify-center text-blue-400 shrink-0">
-              <Sparkles className="w-4 h-4 animate-spin" />
+          ))}
+          {loading && (
+            <div className="flex gap-3 justify-start">
+              <div className="w-9 h-9 rounded-lg bg-blue-600/20 border border-blue-500/30 flex items-center justify-center text-blue-400 shrink-0">
+                <Sparkles className="w-4 h-4 animate-spin" />
+              </div>
+              <div className="bg-slate-800/90 border border-slate-700 rounded-2xl px-4 py-3 text-xs text-slate-400">
+                <span className="animate-pulse">{t('assistant.loadingThinking')}</span>
+              </div>
             </div>
-            <div className="bg-slate-800/90 border border-slate-700 rounded-2xl px-4 py-3 text-xs text-slate-400">
-              <span className="animate-pulse">{t('assistant.loadingThinking')}</span>
-            </div>
+          )}
+          <div ref={messagesEndRef} />
+        </div>
+
+        {error && (
+          <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-xs text-rose-300 m-3 mt-0">
+            {error}
           </div>
         )}
-        <div ref={messagesEndRef} />
-      </div>
 
-      {error && (
-        <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-xs text-rose-300 mt-3">
-          {error}
-        </div>
-      )}
-
-      <form
-        onSubmit={(e) => {
-          e.preventDefault();
-          send(input);
-        }}
-        className="mt-3 flex items-center gap-2 bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 shadow-lg"
-      >
-        <input
-          type="text"
-          placeholder={t('assistant.inputPlaceholder')}
-          value={input}
-          onChange={(e) => setInput(e.target.value)}
-          disabled={loading}
-          className="flex-1 bg-transparent border-none outline-none text-sm text-slate-100 placeholder-slate-500 px-2 py-1.5"
-        />
-        <button
-          type="submit"
-          disabled={!input.trim() || loading}
-          className="p-2 bg-blue-600 hover:bg-blue-500 disabled:bg-slate-800 disabled:text-slate-600 text-white rounded-lg shadow transition-all flex items-center justify-center"
-          title={t('assistant.sendTitle')}
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            send(input);
+          }}
+          className="m-3 mt-0 flex items-center gap-2 bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 shadow-lg"
         >
-          <Send className="w-4 h-4" />
-        </button>
-      </form>
+          <input
+            type="text"
+            placeholder={t('assistant.inputPlaceholder')}
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            disabled={loading}
+            className="flex-1 bg-transparent border-none outline-none text-sm text-slate-100 placeholder-slate-500 px-2 py-1.5"
+          />
+          <button
+            type="submit"
+            disabled={!input.trim() || loading}
+            className="p-2 bg-blue-600 hover:bg-blue-500 disabled:bg-slate-800 disabled:text-slate-600 text-white rounded-lg shadow transition-all flex items-center justify-center"
+            title={t('assistant.sendTitle')}
+          >
+            <Send className="w-4 h-4" />
+          </button>
+        </form>
+      </div>
 
       {viewerMessageId && (
         <ContextViewer
