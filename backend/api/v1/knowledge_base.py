@@ -90,17 +90,52 @@ async def kb_overview(
     async for row in db["products"].aggregate(product_pipeline):
         products_by_category[str(row.get("_id") or "unknown")] = int(row.get("count") or 0)
 
+    # Resolve category slugs to display names so the FE can render
+    # "Điện thoại" instead of "phone". Categories live in a separate
+    # collection; the slug is the same value ``products.category_id``
+    # stores, so a single lookup per distinct id is enough.
+    category_names: Dict[str, str] = {}
+    if products_by_category:
+        async for cat in db["categories"].find(
+            {"slug": {"$in": list(products_by_category.keys())}},
+            projection={"slug": 1, "name": 1},
+        ):
+            slug = str(cat.get("slug") or "")
+            if slug:
+                category_names[slug] = cat.get("name") or slug
+    products_by_category_labeled: Dict[str, Any] = {}
+    for slug, count in products_by_category.items():
+        products_by_category_labeled[slug] = {
+            "name": category_names.get(slug, slug),
+            "count": count,
+        }
+
     # Exclusions: superseded / rejected docs + drafts.
     excluded_docs: List[Dict[str, Any]] = []
     async for v in db["document_versions"].find(
         {"status": {"$in": ["Superseded", "Rejected", "Draft", "PendingApproval"]}},
-        projection={"title": 1, "status": 1, "docx_session_id": 1},
+        projection={
+            "title": 1,
+            "status": 1,
+            "docx_session_id": 1,
+            "kind": 1,
+            "scope": 1,
+            "version_no": 1,
+            "created_at": 1,
+            "approved_at": 1,
+            "superseded_at": 1,
+            "rejection_note": 1,
+        },
     ).limit(200):
         excluded_docs.append({
             "version_id": str(v.get("_id")),
             "title": v.get("title") or "",
             "status": v.get("status") or "",
             "session_id": str(v.get("docx_session_id") or ""),
+            "kind": v.get("kind") or "other",
+            "scope": v.get("scope") or "",
+            "version_no": int(v.get("version_no") or 0),
+            "reason": _exclusion_reason(v),
         })
 
     return {
@@ -125,7 +160,7 @@ async def kb_overview(
         ],
         "documents_by_kind": doc_breakdown,
         "included_policy_count": len(included_policies),
-        "products_by_category": products_by_category,
+        "products_by_category": products_by_category_labeled,
         "products_in_current_session": in_session,
         "products_out_of_current_session": out_of_session,
         "excluded_documents": excluded_docs,
@@ -159,6 +194,30 @@ def _iso(value: Any) -> Optional[str]:
     if isinstance(value, datetime):
         return value.isoformat()
     return str(value)
+
+
+def _exclusion_reason(doc: Dict[str, Any]) -> str:
+    """Human-readable reason an excluded doc was dropped from the snapshot.
+
+    The status field is the source of truth (``Superseded`` /
+    ``Rejected`` / ``Draft`` / ``PendingApproval``); the rest of the
+    string is one short Vietnamese phrase the FE can render verbatim.
+    Kept short so it fits in a single 10px-font row alongside the
+    title and the status badge.
+    """
+    status = (doc.get("status") or "").strip()
+    if status == "Superseded":
+        return "Phiên cũ — phiên mới đã duyệt"
+    if status == "Rejected":
+        note = doc.get("rejection_note") or ""
+        if note:
+            return f"Bị từ chối: {str(note)[:60]}"
+        return "Bị từ chối"
+    if status == "PendingApproval":
+        return "Đang chờ duyệt"
+    if status == "Draft":
+        return "Bản nháp chưa gửi duyệt"
+    return status or "Không xác định"
 
 
 # ---------------------------------------------------------------------------

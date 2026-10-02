@@ -157,6 +157,12 @@ export const PolicyApproval: React.FC = () => {
                   <Loader2 className="w-4 h-4 inline animate-spin mr-1" /> {t('common.loading')}
                 </td>
               </tr>
+            ) : error ? (
+              <tr>
+                <td colSpan={6} className="p-8 text-center text-rose-300">
+                  {error}
+                </td>
+              </tr>
             ) : items.length === 0 ? (
               <tr>
                 <td colSpan={6} className="p-8 text-center text-slate-500">

@@ -269,6 +269,7 @@ export const PolicyManager: React.FC = () => {
             columns={[t('policyManager.colTitle'), t('policyManager.colProductId'), t('policyManager.colPrice'), t('policyManager.colEffective'), t('policyManager.colStatus'), t('policyManager.colCreatedBy'), '']}
             loading={loading}
             rows={priceLists}
+            error={error}
             renderRow={(pl) => (
               <>
                 <td className="p-4 text-white font-bold">{pl.title}</td>
@@ -315,6 +316,7 @@ export const PolicyManager: React.FC = () => {
             columns={[t('policyManager.colTitle'), t('policyManager.colScope'), t('policyManager.colTiers'), t('policyManager.colEffective'), t('policyManager.colStatus'), t('policyManager.colCreatedBy'), '']}
             loading={loading}
             rows={discountPolicies}
+            error={error}
             renderRow={(dp) => (
               <>
                 <td className="p-4 text-white font-bold">{dp.title}</td>
@@ -540,11 +542,13 @@ function Table({
   columns,
   loading,
   rows,
+  error,
   renderRow,
 }: {
   columns: string[];
   loading: boolean;
   rows: any[];
+  error?: string | null;
   renderRow: (row: any) => React.ReactNode;
 }) {
   return (
@@ -563,6 +567,12 @@ function Table({
               <tr>
                 <td colSpan={columns.length} className="p-8 text-center text-slate-500">
                   <Loader2 className="w-4 h-4 inline animate-spin mr-1" /> Đang tải...
+                </td>
+              </tr>
+            ) : error ? (
+              <tr>
+                <td colSpan={columns.length} className="p-8 text-center text-rose-300">
+                  {error}
                 </td>
               </tr>
             ) : rows.length === 0 ? (

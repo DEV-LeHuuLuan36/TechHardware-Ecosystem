@@ -696,6 +696,9 @@ const CapacityCard: React.FC<{
 }> = ({ capacity, rebuilding, onRebuild }) => {
   const { t } = useTranslation();
   if (!capacity) return <InfoCard title="…">{null}</InfoCard>;
+  // Width is capped at 100% so the bar stays inside its frame, but the
+  // numeric label still shows the real percentage so the user can see
+  // when the snapshot blows past the configured context window.
   const pct = Math.min(100, Math.max(0, capacity.usage_percent));
   return (
     <InfoCard title={t('knowledgeBase.capacityLabel')}>
@@ -712,10 +715,13 @@ const CapacityCard: React.FC<{
             style={{ width: `${pct}%` }}
           />
         </div>
-        <div className="text-[10px] text-slate-500">
-          {t('knowledgeBase.capacityModelMax', {
+        <div className="flex justify-between text-[10px] text-slate-500">
+          <span>{t('knowledgeBase.capacityPercent', {
+            pct: capacity.usage_percent.toFixed(1),
+          })}</span>
+          <span>{t('knowledgeBase.capacityModelMax', {
             max: capacity.model_max_tokens.toLocaleString(),
-          })}
+          })}</span>
         </div>
         {capacity.warning && (
           <div className="text-amber-300 text-[11px]">
@@ -764,7 +770,9 @@ const IncludedDocsCard: React.FC<{ overview: KBOverviewResponse | null }> = ({ o
           {overview.included_documents.slice(0, 30).map((d) => (
             <div key={d.version_id} className="flex justify-between text-[10px] text-slate-400 py-0.5">
               <span className="truncate mr-2">{d.title}</span>
-              <span className="font-mono text-slate-500">{d.token_count}</span>
+              <span className="font-mono text-slate-500 whitespace-nowrap">
+                {d.token_count.toLocaleString()} {t('knowledgeBase.tokenUnit')}
+              </span>
             </div>
           ))}
           {overview.included_documents.length === 0 && (
@@ -780,23 +788,30 @@ const ProductsByCategoryCard: React.FC<{ overview: KBOverviewResponse | null }> 
   const { t } = useTranslation();
   if (!overview) return <InfoCard title="…">{null}</InfoCard>;
   const grouped = overview.products_by_category || {};
-  const entries = Object.entries(grouped).sort((a, b) => b[1] - a[1]);
+  const entries = Object.entries(grouped)
+    .map(([cat, value]) => [
+      cat,
+      typeof value === 'object' && value !== null
+        ? (value as { name: string; count: number })
+        : { name: String(value), count: 0 },
+    ] as const)
+    .sort((a, b) => b[1].count - a[1].count);
   return (
     <InfoCard title={t('knowledgeBase.productsByCategoryLabel')}>
       <div className="space-y-1 text-xs max-h-40 overflow-y-auto">
         {entries.length === 0 && <div className="text-slate-500">—</div>}
-        {entries.map(([cat, count]) => (
-          <div key={cat} className="flex justify-between text-slate-300">
+        {entries.map(([slug, info]) => (
+          <div key={slug} className="flex justify-between text-slate-300">
             <span className="truncate mr-2">
-              {cat === '' || cat === 'unknown'
+              {!slug || slug === 'unknown'
                 ? t('knowledgeBase.noCategory')
-                : cat}
+                : info.name || slug}
             </span>
-            <span className="font-mono text-cyan-300">{count}</span>
+            <span className="font-mono text-cyan-300">{info.count}</span>
           </div>
         ))}
         <div className="pt-2 mt-2 border-t border-slate-800 text-[10px] text-slate-500">
-          {t('products.title')}: {overview.products_in_current_session} (current) · {overview.products_out_of_current_session} (other)
+          {t('products.title')}: {overview.products_in_current_session} ({t('knowledgeBase.productsInSession')}) · {overview.products_out_of_current_session} ({t('knowledgeBase.productsOutOfSession')})
         </div>
       </div>
     </InfoCard>
@@ -812,11 +827,31 @@ const ExcludedDocsCard: React.FC<{ overview: KBOverviewResponse | null }> = ({ o
       {excluded.length === 0 ? (
         <div className="text-xs text-slate-500">{t('knowledgeBase.excludedEmpty')}</div>
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-1 text-xs max-h-40 overflow-y-auto">
+        <div className="space-y-1 text-xs max-h-40 overflow-y-auto">
           {excluded.slice(0, 30).map((d) => (
-            <div key={d.version_id} className="flex justify-between gap-2 text-slate-400">
-              <span className="truncate">{d.title}</span>
-              <span className="text-[10px] font-mono text-rose-300">{d.status}</span>
+            <div
+              key={d.version_id}
+              className="grid grid-cols-[1fr_auto_auto] gap-2 items-center py-0.5 border-b border-slate-800/40 last:border-b-0"
+              data-testid="excluded-doc-row"
+            >
+              <span className="truncate text-slate-300">
+                {d.title}
+                <span className="ml-1 text-[10px] text-slate-500">
+                  ({t(`knowledgeBase.kind_${d.kind || 'other'}`)})
+                </span>
+              </span>
+              <span className={`text-[10px] font-mono px-1.5 py-0.5 rounded border whitespace-nowrap ${
+                d.status === 'Superseded'
+                  ? 'bg-slate-700/40 text-slate-400 border-slate-600/40'
+                  : d.status === 'Rejected'
+                    ? 'bg-rose-500/15 text-rose-300 border-rose-500/30'
+                    : 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+              }`}>
+                {t(`knowledgeBase.status_${d.status}`)}
+              </span>
+              <span className="text-[10px] text-slate-500 truncate max-w-[180px]" title={d.reason}>
+                {d.reason}
+              </span>
             </div>
           ))}
         </div>
@@ -906,7 +941,7 @@ const SessionHistoryCard: React.FC<{ history: DocxSessionSummary[] }> = ({ histo
                 <th className="text-left py-2 px-2">#</th>
                 <th className="text-left py-2 px-2">{t('approvalQueueSession.uploadedBy')}</th>
                 <th className="text-left py-2 px-2">{t('approvalQueueSession.uploadedAt')}</th>
-                <th className="text-left py-2 px-2">Status</th>
+                <th className="text-left py-2 px-2">{t('knowledgeBase.historyStatus')}</th>
                 <th className="text-right py-2 px-2">{t('knowledgeBase.historyDownload')}</th>
               </tr>
             </thead>
@@ -918,7 +953,7 @@ const SessionHistoryCard: React.FC<{ history: DocxSessionSummary[] }> = ({ histo
                   <td className="py-1.5 px-2 text-slate-400">
                     {s.uploaded_at ? new Date(s.uploaded_at).toLocaleString() : '—'}
                   </td>
-                  <td className="py-1.5 px-2 font-mono text-slate-400">{s.status}</td>
+                  <td className="py-1.5 px-2 font-mono text-slate-400">{t(`knowledgeBase.sessionStatus_${s.status || 'Unknown'}`)}</td>
                   <td className="py-1.5 px-2 text-right">
                     <a
                       href={docxSessionsAPI.downloadUrl(s.id)}
