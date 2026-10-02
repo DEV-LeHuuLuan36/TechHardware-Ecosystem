@@ -35,10 +35,6 @@ async def connect_to_mongo():
         # Categories indexes
         await db_instance.db["categories"].create_index("slug", unique=True)
 
-        # Orders index
-        await db_instance.db["orders"].create_index("user_id")
-        await db_instance.db["orders"].create_index("created_at")
-        
         logger.info(f"MongoDB connected and indexes verified on '{settings.MONGODB_DATABASE}'!")
     except Exception as e:
         logger.warning(f"Index creation warning: {e}")

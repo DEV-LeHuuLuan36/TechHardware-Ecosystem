@@ -406,11 +406,6 @@ export const policyImportAPI = {
     `${API_BASE_URL}/api/v1/ingestion/policy/template?kind=${kind}&format=${format}`,
 };
 
-export const ordersAPI = {
-  list: () => api.get('/orders/'),
-  updateStatus: (id: string, status: string) => api.put(`/orders/${id}/status?new_status=${status}`),
-};
-
 export const knowledgeAPI = {
   listGroups: () => api.get('/knowledge/groups'),
   createGroup: (data: any) => api.post('/knowledge/groups', data),

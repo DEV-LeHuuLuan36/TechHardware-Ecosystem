@@ -94,11 +94,6 @@ export const compatibilityAPI = {
     api.get('/compatibility/compatible-parts', { params }),
 };
 
-export const ordersAPI = {
-  create: (data: any) => api.post('/orders/', data),
-  list: () => api.get('/orders/'),
-};
-
 export const aiAPI = {
   chat: (data: {
     message?: string;

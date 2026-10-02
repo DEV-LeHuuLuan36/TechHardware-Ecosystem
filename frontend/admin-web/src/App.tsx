@@ -10,7 +10,6 @@ import { Dashboard } from './pages/Dashboard';
 import { Products } from './pages/Products';
 import { Categories } from './pages/Categories';
 // A4 — /compatibility removed entirely.
-import { Orders } from './pages/Orders';
 import { Knowledge } from './pages/Knowledge';
 import { DocumentManager } from './pages/admin/DocumentManager';
 import { ApprovalQueue } from './pages/admin/ApprovalQueue';
@@ -52,16 +51,6 @@ export const App: React.FC = () => {
             <ProtectedRoute allowedRoles={ADMIN_PORTAL_ROLES}>
               <AdminLayout>
                 <Knowledge />
-              </AdminLayout>
-            </ProtectedRoute>
-          }
-        />
-        <Route
-          path="/orders"
-          element={
-            <ProtectedRoute allowedRoles={ADMIN_PORTAL_ROLES}>
-              <AdminLayout>
-                <Orders />
               </AdminLayout>
             </ProtectedRoute>
           }

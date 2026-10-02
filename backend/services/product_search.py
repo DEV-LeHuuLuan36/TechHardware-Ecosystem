@@ -166,12 +166,27 @@ def tokenize(query: str) -> SearchTokens:
     normalized = _strip_diacritics(raw)
     # 1. Split on whitespace / common separators first.
     coarse = re.findall(r"[A-Za-z0-9]+", raw)
-    # 2. Expand each coarse token by splitting letters<->numbers.
+    # 2. Detect storage pairs like ``256 GB`` / ``1 TB`` BEFORE we
+    #    split letters<->numbers, so the canonical token survives.
     pre: List[str] = []
-    for t in coarse:
-        pre.extend(_split_letters_and_numbers(t))
-    pre = [p for p in pre if p]
-    # 3. Drop pure filler.
+    i = 0
+    while i < len(coarse):
+        cur = coarse[i]
+        nxt = coarse[i + 1] if i + 1 < len(coarse) else ""
+        cur_low = cur.lower()
+        if nxt and nxt.lower() in {"gb", "tb"} and cur.isdigit():
+            combined = f"{cur.lower()}{nxt.lower()}"
+            pre.append(combined)
+            i += 2
+            continue
+        pre.append(cur)
+        i += 1
+    # 3. Expand each coarse token by splitting letters<->numbers.
+    expanded_pre: List[str] = []
+    for t in pre:
+        expanded_pre.extend(_split_letters_and_numbers(t))
+    pre = [p for p in expanded_pre if p]
+    # 4. Drop pure filler.
     fillers: List[str] = []
     kept: List[str] = []
     for t in pre:
@@ -179,7 +194,7 @@ def tokenize(query: str) -> SearchTokens:
             fillers.append(t)
         else:
             kept.append(t)
-    # 4. Expand abbreviations.
+    # 5. Expand abbreviations.
     expanded: List[str] = []
     storages: List[str] = []
     colors: List[str] = []
@@ -194,7 +209,7 @@ def tokenize(query: str) -> SearchTokens:
             storages.append(st)
         if co:
             colors.append(co)
-    # 5. Pull numeric tokens for the "whole number" matcher.
+    # 6. Pull numeric tokens for the "whole number" matcher.
     numbers = [t for t in kept if t.isdigit()]
     return SearchTokens(
         raw=raw,

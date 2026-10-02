@@ -407,30 +407,6 @@ class PolicyOverlapWarning(BaseModel):
     reason: str  # "full_scope_overlap" | "partial_scope_overlap"
 
 
-# ================= ORDER =================
-class OrderItem(BaseModel):
-    product_id: str
-    product_name: str
-    price: float
-    quantity: int
-    image: str | None = None
-
-class OrderCreate(BaseModel):
-    items: list[OrderItem]
-    shipping_address: dict[str, str]
-    payment_method: str = "cod"  # "cod", "bank_transfer", "card"
-    customer_notes: str | None = None
-
-class OrderResponse(BaseModel):
-    id: str
-    user_id: str | None = None
-    items: list[OrderItem]
-    total_amount: float
-    shipping_address: dict[str, str]
-    payment_method: str
-    status: str = "pending"  # "pending", "confirmed", "shipping", "completed", "cancelled"
-    created_at: datetime
-
 # ================= KNOWLEDGE BASE =================
 class KnowledgeGroupCreate(BaseModel):
     name: str

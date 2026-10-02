@@ -307,8 +307,6 @@ _PROTECTED_GET_ROUTES = [
     # go through; if any of those dependencies ever stopped checking
     # ``exp``, every GET in this list would fail first.
     ("GET", "/api/v1/users/"),
-    ("GET", "/api/v1/orders/"),
-    ("GET", "/api/v1/orders/000000000000000000000000"),
     ("GET", "/api/v1/policies/price-lists"),
     ("GET", "/api/v1/policies/price-lists/000000000000000000000000"),
     ("GET", "/api/v1/policies/discount-policies"),

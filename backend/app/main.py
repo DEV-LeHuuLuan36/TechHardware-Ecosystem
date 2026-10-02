@@ -18,7 +18,6 @@ from api.v1.categories import router as categories_router
 from api.v1.specifications import router as specifications_router
 from api.v1.compatibility import router as compatibility_router
 from api.v1.pricing import router as pricing_router
-from api.v1.orders import router as orders_router
 from api.v1.knowledge import router as knowledge_router
 from api.v1.documents import router as documents_router
 from api.v1.ai import router as ai_router
@@ -257,7 +256,6 @@ app.include_router(categories_router, prefix=api_v1_prefix)
 app.include_router(specifications_router, prefix=api_v1_prefix)
 app.include_router(compatibility_router, prefix=api_v1_prefix)
 app.include_router(pricing_router, prefix=api_v1_prefix)
-app.include_router(orders_router, prefix=api_v1_prefix)
 app.include_router(knowledge_router, prefix=api_v1_prefix)
 app.include_router(documents_router, prefix=api_v1_prefix)
 app.include_router(ai_router, prefix=api_v1_prefix)
