@@ -130,51 +130,59 @@ class CatalogueDiff:
     def _diff_products(
         self, before: CatalogueData, after: CatalogueData
     ) -> list[ProductDiff]:
-        before_by_code = {p.product_code: p for p in before.products}
-        after_by_code = {p.product_code: p for p in after.products}
-        all_codes = sorted(set(before_by_code) | set(after_by_code))
-        out: list[ProductDiff] = []
-        for code in all_codes:
-            b = before_by_code.get(code)
-            a = after_by_code.get(code)
-            if b is None and a is not None:
-                # Whole product added.
-                out.append(ProductDiff(
-                    product_code=code,
-                    added=list(a.variants),
-                ))
-                continue
-            if a is None and b is not None:
-                # Whole product removed.
-                out.append(ProductDiff(
-                    product_code=code,
-                    removed=list(b.variants),
-                ))
-                continue
-            assert b is not None and a is not None
-            out.append(self._diff_product_variants(b, a))
-        # Drop empty diffs (no change) to keep counters honest.
-        return [d for d in out if d.added or d.removed or d.changed]
+        """Compare variants by SKU, then roll up to the product group.
 
-    def _diff_product_variants(self, before: ProductRow, after: ProductRow) -> ProductDiff:
-        diff = ProductDiff(product_code=after.product_code)
-        before_by_sku = {v.sku: v for v in before.variants}
-        after_by_sku = {v.sku: v for v in after.variants}
+        Comparing by ``product_code`` is unreliable — when a DOCX
+        ships products without a Mã sản phẩm column, the reader
+        falls back to ``name::brand`` which collides across
+        unrelated SKUs (causing false -N deltas in the catalogue).
+        SKU is the canonical unique key on the variant side, so we
+        diff there and then group the changes back under the
+        variant's product_code for display.
+        """
+        # Index both sides by SKU and remember each SKU's product_code
+        # so the diff can be aggregated back up to product level.
+        before_by_sku: dict[str, tuple[str, VariantRow]] = {}
+        for p in before.products:
+            for v in p.variants:
+                if v.sku:
+                    before_by_sku[v.sku] = (p.product_code, v)
+        after_by_sku: dict[str, tuple[str, VariantRow]] = {}
+        for p in after.products:
+            for v in p.variants:
+                if v.sku:
+                    after_by_sku[v.sku] = (p.product_code, v)
+
+        # Roll up into one ProductDiff per product_code (preserving
+        # the same shape the FE renders today).
+        out: dict[str, ProductDiff] = {}
+
+        def _bucket(code: str) -> ProductDiff:
+            return out.setdefault(code, ProductDiff(product_code=code))
+
         for sku in sorted(set(before_by_sku) | set(after_by_sku)):
             b = before_by_sku.get(sku)
             a = after_by_sku.get(sku)
             if b is None and a is not None:
-                diff.added.append(a)
+                code, var = a
+                _bucket(code).added.append(var)
             elif a is None and b is not None:
-                diff.removed.append(b)
+                code, var = b
+                _bucket(code).removed.append(var)
             else:
                 assert b is not None and a is not None
+                b_code, b_var = b
+                a_code, a_var = a
                 changed = [
-                    f for f in _VARIANT_DIFF_FIELDS if getattr(b, f) != getattr(a, f)
+                    f for f in _VARIANT_DIFF_FIELDS if getattr(b_var, f) != getattr(a_var, f)
                 ]
                 if changed:
-                    diff.changed.append(VariantDiff(before=b, after=a, changed_fields=changed))
-        return diff
+                    _bucket(a_code).changed.append(
+                        VariantDiff(before=b_var, after=a_var, changed_fields=changed)
+                    )
+
+        # Drop empty diffs (no change) to keep counters honest.
+        return [d for d in out.values() if d.added or d.removed or d.changed]
 
     # ------------------------------------------------------------------
     # Guides / policies / combos / others — title-keyed diff

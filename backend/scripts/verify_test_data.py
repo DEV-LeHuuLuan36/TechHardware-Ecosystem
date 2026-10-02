@@ -14,7 +14,10 @@ from services.docx_versions.diff import CatalogueDiff  # noqa: E402
 TEST_DATA = Path(r"D:\DoAn\test-data")
 os.environ.setdefault("ENV", "test")
 os.environ.setdefault("MONGO_URI", "mongodb://127.0.0.1:27017")
-os.environ.setdefault("MONGO_DB", "techhardware_dev")
+# Verification script ALWAYS reads `tech_hardware_db`, regardless of
+# any MONGO_DB exported in the shell. The skill that ingests new
+# session data needs a stable catalogue snapshot to diff from.
+os.environ["MONGO_DB"] = "tech_hardware_db"
 os.environ.setdefault("JWT_SECRET", "test-only-secret-12345678")
 
 

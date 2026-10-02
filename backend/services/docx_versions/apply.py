@@ -91,61 +91,79 @@ async def apply_products(
     now = _utcnow()
 
     for product in products:
-        for variant in product.variants:
-            sku = _safe(variant.sku)
-            if not sku:
-                continue
-            doc = {
-                "sku": sku,
-                "name": _safe(variant.product_name),
-                "brand": _safe(variant.brand),
-                "category_id": _safe(variant.category),
-                "model_family": _safe(product.series or variant.series),
-                "slug": _slugify(f"{variant.product_name}-{sku}"),
-                "price": float(variant.list_price or 0.0),
-                "status": (
-                    "Active" if (variant.sale_status or "Đang bán") != "Ngưng bán"
-                    else "Discontinued"
-                ),
-                "warranty": {
-                    "months": int(variant.warranty_months or 0) or None,
-                    # Default to "ChinhHang" so the ProductResponse
-                    # pydantic schema (which requires a warranty.type
-                    # literal) can validate the row. The DOCX reader
-                    # doesn't surface "official vs imported" today;
-                    # the seed script writes ChinhHang by default too.
-                    "type": (
-                        variant.extra_attrs.get("warranty_type")
-                        if isinstance(variant.extra_attrs, dict)
-                        and variant.extra_attrs.get("warranty_type") in ("ChinhHang", "NhapKhau")
-                        else "ChinhHang"
-                    ),
-                },
-                "variants": [_variant_to_dict(variant)],
-                "extra_attrs": dict(variant.extra_attrs or {}),
-                "current_session_id": session_id,
-                "updated_at": now,
-            }
-            existing = await products_col.find_one({"sku": sku})
-            if existing:
-                # Preserve the original _id; merge the variant with
-                # any existing variants of the same SKU.
-                merged_variants = list(existing.get("variants") or [])
-                merged_variants = [
-                    v for v in merged_variants
-                    if not (isinstance(v, dict) and v.get("variant_sku") == sku)
-                ]
-                merged_variants.append(_variant_to_dict(variant))
-                await products_col.update_one(
-                    {"_id": existing["_id"]},
-                    {"$set": {**doc, "variants": merged_variants}},
-                )
-            else:
-                await products_col.insert_one(doc)
-            upserted += 1
-            variants_total += 1
+        # ONE product document per ProductRow (one per product group).
+        # All variants of the same group share the product doc, with
+        # each variant kept as an entry in the ``variants`` array. The
+        # SKU remains the unique key on the product doc root (the
+        # first variant's SKU — sibling sub-tiers live in the variants
+        # array). This keeps the catalogue aligned with the product
+        # group count from the source DOCX.
+        if not product.variants:
+            continue
+        canonical = product.variants[0]
+        canonical_sku = _safe(canonical.sku)
+        if not canonical_sku:
+            continue
+        warranty_type = _warranty_type_from_market(canonical.region)
+        doc = {
+            "sku": canonical_sku,
+            "name": _safe(canonical.product_name),
+            "brand": _safe(canonical.brand),
+            "category_id": _safe(canonical.category),
+            "model_family": _safe(product.series or canonical.series),
+            "slug": _slugify(f"{canonical.product_name}-{canonical_sku}"),
+            "price": float(canonical.list_price or 0.0),
+            "status": (
+                "Active" if (canonical.sale_status or "Đang bán") != "Ngưng bán"
+                else "Discontinued"
+            ),
+            "warranty": {
+                "months": int(canonical.warranty_months or 0) or None,
+                # Derived from the variant's market / region column
+                # (Thị trường). Nhập khẩu / xách tay → NhapKhau,
+                # else ChinhHang. Previously this was hard-coded
+                # ChinhHang which mis-flagged imported SKUs.
+                "type": warranty_type,
+            },
+            "variants": [_variant_to_dict(v) for v in product.variants],
+            "extra_attrs": dict(canonical.extra_attrs or {}),
+            "current_session_id": session_id,
+            "updated_at": now,
+        }
+        existing = await products_col.find_one({"sku": canonical_sku})
+        if existing:
+            # Preserve the original _id; replace this match with
+            # any existing variants of the same canonical SKU.
+            merged_variants = list(existing.get("variants") or [])
+            merged_variants = [
+                v for v in merged_variants
+                if not (isinstance(v, dict) and v.get("variant_sku") == canonical_sku)
+            ]
+            merged_variants.extend(_variant_to_dict(v) for v in product.variants)
+            await products_col.update_one(
+                {"_id": existing["_id"]},
+                {"$set": {**doc, "variants": merged_variants}},
+            )
+        else:
+            await products_col.insert_one(doc)
+        upserted += 1
+        variants_total += len(product.variants)
 
     return {"upserted": upserted, "variants": variants_total}
+
+
+def _warranty_type_from_market(region: Optional[str]) -> str:
+    """Map the variant's Thị trường / region value to a warranty type.
+
+    ``Nhập khẩu`` / ``xách tay`` and friends → ``NhapKhau``;
+    everything else (including None / blank) → ``ChinhHang``.
+    """
+    if not region:
+        return "ChinhHang"
+    norm = region.strip().lower()
+    if norm in ("nhập khẩu", "nhap khau", "xách tay", "xach tay", "import", "imported"):
+        return "NhapKhau"
+    return "ChinhHang"
 
 
 def _variant_to_dict(v: VariantRow) -> Dict[str, Any]:
