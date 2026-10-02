@@ -9,7 +9,7 @@ import re
 import time
 from collections.abc import AsyncIterator
 from datetime import datetime
-from typing import Any
+from typing import Any, Dict
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import StreamingResponse
@@ -56,6 +56,39 @@ def get_assistant_queue() -> AssistantQueue:
 
 
 router = APIRouter(prefix="/assistant", tags=["assistant"])
+
+
+# ---------------------------------------------------------------------------
+# /suggestions — deterministic in-context question prompts (mục 3)
+#
+# The Sales Portal Assistant page used to ship a hard-coded list of
+# sample questions. The FE now calls this endpoint to render prompts
+# that match the operator's current catalogue, drawn from 4 stable
+# templates:
+#
+#   1. wholesale quote for a phone with a discount tier
+#   2. one phone + one accessory of the same brand
+#   3. warranty for a non-phone, non-accessory product
+#   4. active combo rule
+#
+# The LLM is NOT called on this path. Output is stable per
+# ``snapshot_version`` so the FE doesn't shuffle suggestions on every
+# refresh. The endpoint is intentionally NOT added to the tunnel
+# allowlist — only signed-in users (via get_current_user) can read it.
+# ---------------------------------------------------------------------------
+@router.get(
+    "/suggestions",
+    summary="In-context question prompts for the Assistant empty state.",
+)
+async def get_assistant_suggestions(
+    _user: dict = Depends(get_current_user),
+) -> Dict[str, Any]:
+    from services.assistant_suggestions import build_suggestions
+    from repositories.knowledge_snapshots import knowledge_snapshot_repo
+
+    snap = await knowledge_snapshot_repo.get_latest()
+    snapshot_version = int((snap or {}).get("snapshot_version") or 0)
+    return await build_suggestions(snapshot_version=snapshot_version)
 
 
 # ---------------------------------------------------------------------------

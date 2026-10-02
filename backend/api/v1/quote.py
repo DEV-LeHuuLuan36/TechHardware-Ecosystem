@@ -4,7 +4,9 @@ Powers the bulk-order quote flow used by the Content Studio
 (``quote_email``) and any other Sales Portal surface that needs a
 Rule-Engine quote plus AI-drafted intro/outro. Lookup was removed in
 T43-S0 — that page is gone, so this router intentionally exposes
-only ``/sales-tools/quote/compute`` and ``/sales-tools/quote/answer``.
+only ``/sales-tools/quote/compute``,
+``/sales-tools/quote/compute-bulk`` and
+``/sales-tools/quote/answer``.
 
 The AI never writes the numbers in the body. Body is composed
 deterministically from Rule Engine figures (see
@@ -17,7 +19,7 @@ import time
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, conint
 
 from core.security import get_current_user
 from repositories.products import product_repo
@@ -450,4 +452,300 @@ async def quote_ai_answer(
         prompt_tokens=out["prompt_tokens"],
         completion_tokens=out["completion_tokens"],
         warnings=warnings,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Schemas — /quote/compute-bulk  (multi-line bulk quote, mục 2)
+# ---------------------------------------------------------------------------
+
+MAX_BULK_LINES = 20
+
+
+class BulkQuoteLine(BaseModel):
+    """One line of a bulk quote.
+
+    ``product_id`` MUST be the product's Mongo _id string. ``qty`` is
+    an integer >= 1. ``variant_sku`` is optional; when omitted the
+    server picks the first positive-price variant for that product.
+    """
+    product_id: str = Field(..., min_length=1)
+    qty: int = Field(..., ge=1, le=100_000)
+    variant_sku: Optional[str] = None
+
+
+class BulkQuoteRequest(BaseModel):
+    lines: List[BulkQuoteLine] = Field(..., min_length=1, max_length=MAX_BULK_LINES)
+
+
+class BulkQuoteLineOut(BaseModel):
+    line_id: str
+    product_id: str
+    product_name: str
+    variant_sku: Optional[str] = None
+    qty: int
+    unit_price_before_discount: float
+    discount_percent: float
+    discount_tier: Optional[Dict[str, Any]] = None
+    unit_price_after_discount: float
+    total_price: float
+    combo_applied: bool = False
+    combo_percent: Optional[float] = None
+    applied_rule: Optional[str] = None  # "quantity_tier" | "combo" | "highest_wins"
+
+
+class BulkQuoteResponse(BaseModel):
+    lines: List[BulkQuoteLineOut]
+    total_before_combo: float
+    total_after_combo: float
+    grand_total: float
+    elapsed_ms: int
+
+
+# ---------------------------------------------------------------------------
+# Helpers — combo matching (mục 2: combo on accessory line, highest wins)
+# ---------------------------------------------------------------------------
+
+def _norm_lower(s: Any) -> str:
+    return str(s or "").strip().lower()
+
+
+def _product_matches_main_token(product_doc: Dict[str, Any], main_token: str) -> bool:
+    """Return True when ``main_token`` matches this product.
+
+    The DOCX format accepts:
+    - a brand name (e.g. ``Apple``) — matches product.brand
+    - a series / model family (e.g. ``iPhone 18 Pro``) — matches
+      product.model_family
+    - a SKU (e.g. ``IP18P-256-XAM-VN``) — matches any variant's
+      variant_sku, or the product-level sku
+    """
+    needle = _norm_lower(main_token)
+    if not needle:
+        return False
+    if _norm_lower(product_doc.get("brand")) == needle:
+        return True
+    if _norm_lower(product_doc.get("model_family")) == needle:
+        return True
+    if _norm_lower(product_doc.get("sku")) == needle:
+        return True
+    for v in product_doc.get("variants") or []:
+        if isinstance(v, dict) and _norm_lower(v.get("variant_sku")) == needle:
+            return True
+    return False
+
+
+def _product_matches_accessory_token(
+    product_doc: Dict[str, Any], accessory_token: str
+) -> bool:
+    """Return True when ``accessory_token`` matches this product.
+
+    The DOCX format accepts either a SKU (matches any variant) or
+    a category label (matches product.category_id / category name).
+    """
+    needle = _norm_lower(accessory_token)
+    if not needle:
+        return False
+    if _norm_lower(product_doc.get("sku")) == needle:
+        return True
+    if _norm_lower(product_doc.get("category_id")) == needle:
+        return True
+    cat = product_doc.get("category")
+    if isinstance(cat, str) and _norm_lower(cat) == needle:
+        return True
+    for v in product_doc.get("variants") or []:
+        if isinstance(v, dict) and _norm_lower(v.get("variant_sku")) == needle:
+            return True
+    return False
+
+
+def _match_combo_for_accessory(
+    accessory_doc: Dict[str, Any],
+    other_lines: List[Dict[str, Any]],
+    combo_rules: List[Dict[str, Any]],
+) -> Optional[Dict[str, Any]]:
+    """Return the first combo rule that applies to the accessory
+    line given the rest of the order. ``other_lines`` is a list of
+    pricing + product dicts for the non-accessory rows; we look for a
+    combo whose ``main`` matches any of those products and whose
+    ``accessory`` matches the accessory."""
+    for rule in combo_rules:
+        accessory_ok = _product_matches_accessory_token(
+            accessory_doc, rule.get("accessory")
+        )
+        if not accessory_ok:
+            continue
+        for other in other_lines:
+            other_doc = other.get("product") or {}
+            if other_doc.get("id") == accessory_doc.get("id"):
+                # Don't match against itself
+                continue
+            if _product_matches_main_token(other_doc, rule.get("main")):
+                return rule
+    return None
+
+
+# ---------------------------------------------------------------------------
+# /quote/compute-bulk — multi-line Rule Engine quote, combo-aware
+# ---------------------------------------------------------------------------
+
+@router.post(
+    "/quote/compute-bulk",
+    response_model=BulkQuoteResponse,
+    summary="Compute a multi-line quote: per-line tier, combo on accessory, no stacking.",
+)
+async def quote_compute_bulk(
+    payload: BulkQuoteRequest,
+    _user: dict = Depends(get_current_user),
+) -> BulkQuoteResponse:
+    """Bulk quote.
+
+    The Rule Engine computes every line independently against the
+    quantity tiers. After the per-line tier pass we look for an
+    active combo rule whose ``main`` matches one of the non-accessory
+    lines AND whose ``accessory`` matches the current line. When one
+    matches, the combo percent is applied to the accessory line — but
+    only if it strictly exceeds the quantity-tier percent. The higher
+    of the two is kept (``applied_rule = "highest_wins"``); the lines
+    that fall back to the quantity tier carry
+    ``applied_rule = "quantity_tier"``; lines touched by a combo but
+    capped by the tier carry ``applied_rule = "highest_wins"`` with
+    ``combo_applied = False`` so the FE can show "đã chọn mức cao
+    hơn".
+
+    The LLM is NOT called from this endpoint. Numbers come only from
+    the Rule Engine. ``elapsed_ms`` is wall-clock for the whole
+    multi-line pass.
+    """
+    t0 = time.perf_counter()
+    # ---- 1. Resolve every product + variant row ----
+    docs_by_id: Dict[str, Dict[str, Any]] = {}
+    for line in payload.lines:
+        pid = line.product_id
+        if pid in docs_by_id:
+            continue
+        prod = await product_repo.get_by_id(pid)
+        if prod is None:
+            raise HTTPException(
+                status_code=404,
+                detail={"reason": "product_not_found", "product_id": pid},
+            )
+        # pick variant
+        variant: Optional[Dict[str, Any]] = None
+        if line.variant_sku:
+            for v in (prod.get("variants") or []):
+                if isinstance(v, dict) and str(v.get("variant_sku") or "") == line.variant_sku:
+                    variant = v
+                    break
+            if variant is None:
+                raise HTTPException(
+                    status_code=404,
+                    detail={
+                        "reason": "variant_not_found",
+                        "product_id": pid,
+                        "variant_sku": line.variant_sku,
+                    },
+                )
+        else:
+            for v in (prod.get("variants") or []):
+                if isinstance(v, dict):
+                    try:
+                        if float(v.get("price") or 0) > 0:
+                            variant = v
+                            break
+                    except (TypeError, ValueError):
+                        continue
+        if variant is None:
+            # fall back to the product itself; compute_pricing will
+            # surface a data_error which we treat as a 422 so the
+            # FE can render a useful message.
+            raise HTTPException(
+                status_code=422,
+                detail={"reason": "no_listed_variant", "product_id": pid},
+            )
+        prod["id"] = str(prod.get("id") or prod.get("_id") or pid)
+        prod["_resolved_variant"] = variant
+        docs_by_id[pid] = prod
+
+    # ---- 2. Per-line pricing (tier pass) ----
+    from repositories.combo_rules import combo_rule_repo
+    combo_rules = await combo_rule_repo.list_active()
+
+    line_outputs: List[BulkQuoteLineOut] = []
+    line_products: List[Dict[str, Any]] = []  # parallel to line_outputs
+    for idx, line in enumerate(payload.lines):
+        prod = docs_by_id[line.product_id]
+        variant = prod["_resolved_variant"]
+        pricing = await compute_pricing(
+            product=prod,
+            qty=line.qty,
+            category_id=str(prod.get("category_id") or "") or None,
+            selected_variant=variant,
+        )
+        tier_dict: Optional[Dict[str, Any]] = None
+        if pricing.tier_min_qty is not None:
+            tier_dict = {
+                "min_qty": pricing.tier_min_qty,
+                "max_qty": pricing.tier_max_qty,
+                "percent": float(pricing.discount_percent or 0.0),
+            }
+        line_outputs.append(BulkQuoteLineOut(
+            line_id=f"L{idx+1}",
+            product_id=prod["id"],
+            product_name=str(prod.get("name") or ""),
+            variant_sku=str(variant.get("variant_sku") or ""),
+            qty=line.qty,
+            unit_price_before_discount=float(pricing.list_price or 0.0),
+            discount_percent=float(pricing.discount_percent or 0.0),
+            discount_tier=tier_dict,
+            unit_price_after_discount=float(pricing.unit_price_after_discount or 0.0),
+            total_price=float(pricing.total_price or 0.0),
+            applied_rule="quantity_tier" if pricing.has_discount else None,
+        ))
+        line_products.append({"product": prod, "variant": variant, "line": line})
+
+    # ---- 3. Combo pass ----
+    total_after_combo = 0.0
+    for i, out in enumerate(line_outputs):
+        prod = line_products[i]["product"]
+        # Combo only ever applies to accessory-shaped lines. We try
+        # to match the current line as the accessory of an active
+        # rule whose ``main`` is present in some OTHER line.
+        rule = _match_combo_for_accessory(
+            prod,
+            [lp for j, lp in enumerate(line_products) if j != i],
+            combo_rules,
+        )
+        if rule is None:
+            total_after_combo += out.total_price
+            continue
+        combo_pct = float(rule.get("percent") or 0.0)
+        if combo_pct > out.discount_percent:
+            # combo strictly higher — apply it, drop the tier
+            unit_after = round(out.unit_price_before_discount * (1 - combo_pct / 100), 2)
+            total_after = round(unit_after * out.qty, 2)
+            out.discount_percent = combo_pct
+            out.unit_price_after_discount = unit_after
+            out.total_price = total_after
+            out.combo_applied = True
+            out.combo_percent = combo_pct
+            out.applied_rule = "combo"
+        elif combo_pct > 0:
+            # both apply, keep the higher (tier already applied)
+            out.applied_rule = "highest_wins"
+            out.combo_percent = combo_pct
+        else:
+            # combo percent is 0 — record but don't override
+            out.applied_rule = out.applied_rule or "highest_wins"
+            out.combo_percent = combo_pct
+        total_after_combo += out.total_price
+
+    elapsed_ms = int((time.perf_counter() - t0) * 1000)
+    total_before = sum(lo.unit_price_before_discount * lo.qty for lo in line_outputs)
+    return BulkQuoteResponse(
+        lines=line_outputs,
+        total_before_combo=round(total_before, 2),
+        total_after_combo=round(total_after_combo, 2),
+        grand_total=round(total_after_combo, 2),
+        elapsed_ms=elapsed_ms,
     )

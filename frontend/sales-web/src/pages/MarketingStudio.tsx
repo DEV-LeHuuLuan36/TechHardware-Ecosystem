@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import { contentAPI, getErrorMessage, marketingAPI } from '../services/api';
 import { useTranslation } from '../context/I18nContext';
+import { ProductPicker, ProductPickerItem } from '../components/ProductPicker';
 
 type MarketingType = 'marketing_post' | 'marketing_description';
 type Tone =
@@ -37,6 +38,8 @@ interface ProductOption {
   name: string;
   brand: string;
   model_family: string;
+  list_price?: number;
+  variant_label?: string;
 }
 
 interface ExcludedCounts {
@@ -65,7 +68,6 @@ export const MarketingStudio: React.FC = () => {
   const [tone, setTone] = useState<Tone>('persuasive');
   const [productId, setProductId] = useState<string>('');
   const [products, setProducts] = useState<ProductOption[]>([]);
-  const [productSearch, setProductSearch] = useState('');
   const [productsLoading, setProductsLoading] = useState(false);
   const [excluded, setExcluded] = useState<ExcludedCounts | null>(null);
   const [topic, setTopic] = useState('');
@@ -117,25 +119,6 @@ export const MarketingStudio: React.FC = () => {
       // Silent — list failure is non-blocking.
     }
   }
-
-  // Filter the picker client-side so typing immediately hides rows.
-  // Backend still owns the authoritative eligibility — Active + in-stock
-  // + at least one Approved doc version in the catalog.
-  const filteredProducts = useMemo(() => {
-    const q = productSearch.trim().toLowerCase();
-    if (!q) return products;
-    return products.filter(
-      (p) =>
-        (p.name || '').toLowerCase().includes(q) ||
-        (p.brand || '').toLowerCase().includes(q) ||
-        (p.model_family || '').toLowerCase().includes(q),
-    );
-  }, [products, productSearch]);
-
-  const activeProduct = useMemo(
-    () => products.find((p) => p.id === productId),
-    [products, productId],
-  );
 
   function handleGenerate() {
     if (!productId) {
@@ -250,9 +233,9 @@ export const MarketingStudio: React.FC = () => {
     setEditableContent('');
     setGeneratedSnapshot('');
     setTopic('');
-    setProductSearch('');
     setSpecWarnings([]);
     setError(null);
+    setProductId('');
   }
 
   const wasEdited =
@@ -268,9 +251,6 @@ export const MarketingStudio: React.FC = () => {
           {t('marketingStudio.badge')}
         </div>
         <h1 className="text-3xl font-bold text-white">{t('marketingStudio.title')}</h1>
-        <p className="text-sm text-slate-400">
-          {t('marketingStudio.subtitle')}
-        </p>
       </header>
 
       {toast && (
@@ -352,34 +332,19 @@ export const MarketingStudio: React.FC = () => {
               <div className="text-xs text-slate-500 italic px-1">
                 {t('marketingStudio.productsLoading')}
               </div>
-            ) : (
-              <div className="space-y-2">
-                <input
-                  type="text"
-                  value={productSearch}
-                  onChange={(e) => setProductSearch(e.target.value)}
-                  placeholder={t('marketingStudio.productSearchPlaceholder')}
-                  className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-violet-500"
-                />
-                <select
-                  value={productId}
-                  onChange={(e) => setProductId(e.target.value)}
-                  size={Math.min(8, Math.max(4, filteredProducts.length))}
-                  className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-violet-500"
-                >
-                  <option value="">{t('marketingStudio.selectProduct')}</option>
-                  {filteredProducts.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name} — {p.brand}
-                    </option>
-                  ))}
-                </select>
-                {filteredProducts.length === 0 && (
-                  <div className="text-xs text-slate-500 italic px-1">
-                    {t('marketingStudio.productsEmpty')}
-                  </div>
-                )}
+            ) : products.length === 0 ? (
+              <div className="text-xs text-slate-500 italic px-1">
+                {t('marketingStudio.productsEmpty')}
               </div>
+            ) : (
+              <ProductPicker
+                items={products}
+                value={productId}
+                onChange={setProductId}
+                placeholder={t('marketingStudio.productSearchPlaceholder')}
+                emptyText={t('marketingStudio.productsEmpty')}
+                ariaLabel={t('marketingStudio.labelTargetProduct')}
+              />
             )}
           </div>
 

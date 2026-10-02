@@ -126,6 +126,11 @@ export const assistantAPI = {
     api.get(`/assistant/messages/${messageId}/citations`),
   sendFeedback: (messageId: string, data: { rating: 'up' | 'down'; comment?: string }) =>
     api.post(`/assistant/messages/${messageId}/feedback`, data),
+  // In-context question prompts for the Assistant empty state. The
+  // backend computes them from the current catalogue snapshot — the
+  // LLM is NOT called on this path. The response shape is
+  // { snapshot_version: int, suggestions: string[] }.
+  suggestions: () => api.get('/assistant/suggestions'),
 };
 
                                                       
@@ -204,6 +209,12 @@ export const marketingAPI = {
 export const quoteAPI = {
   compute: (data: { query: string; qty: number; variant_sku?: string | null }) =>
     api.post('/sales-tools/quote/compute', data),
+  // Multi-line bulk quote. The Rule Engine runs once per line and
+  // then the server evaluates active combo rules; the LLM is never
+  // called on this path.
+  computeBulk: (data: {
+    lines: Array<{ product_id: string; qty: number; variant_sku?: string | null }>;
+  }) => api.post('/sales-tools/quote/compute-bulk', data),
   aiAnswer: (data: {
     query: string;
     qty: number;
@@ -217,4 +228,13 @@ export const quoteAPI = {
     discount_policy_title?: string | null;
     warranty_months?: number | null;
   }) => api.post('/sales-tools/quote/answer', data),
+};
+
+// Sales-portal product picker. Returns the same shape as
+// /content/products but does NOT require a current session — the FE
+// uses it for bulk-quote line editors that work as soon as the
+// operator is signed in.
+export const productPickerAPI = {
+  list: (limit = 200) =>
+    api.get('/products/', { params: { limit, in_stock_only: false } }),
 };

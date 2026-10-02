@@ -1,15 +1,16 @@
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Calculator,
   ClipboardCopy,
   Loader2,
+  Plus,
   Save,
   Sparkles,
   Trash2,
 } from 'lucide-react';
-import { contentAPI, quoteAPI, getErrorMessage } from '../services/api';
+import { contentAPI, quoteAPI, getErrorMessage, productPickerAPI } from '../services/api';
 import { useTranslation } from '../context/I18nContext';
+import { ProductPicker, ProductPickerItem } from '../components/ProductPicker';
 
 type ContentType = 'customer_reply' | 'quote_email' | 'cskh_script';
 type Tone = 'friendly' | 'formal' | 'concise';
@@ -27,15 +28,57 @@ interface DraftItem {
   quote_figures?: Record<string, unknown> | null;
 }
 
-interface QuoteFigures {
+interface BulkLineApi {
+  line_id: string;
+  product_id: string;
+  product_name: string;
+  variant_sku: string;
+  qty: number;
   unit_price_before_discount: number;
   discount_percent: number;
+  discount_tier: { min_qty: number; max_qty?: number | null; percent: number } | null;
   unit_price_after_discount: number;
   total_price: number;
+  combo_applied: boolean;
+  combo_percent: number | null;
+  applied_rule: string | null;
+}
+
+interface BulkQuoteApi {
+  lines: BulkLineApi[];
+  total_before_combo: number;
+  total_after_combo: number;
+  grand_total: number;
+  elapsed_ms: number;
+}
+
+interface ProductListItem {
+  id: string;
+  name: string;
+  brand: string;
+  category_id?: string;
+  model_family?: string;
+  variants: Array<{
+    variant_sku: string;
+    storage?: string | null;
+    color?: string | null;
+    region?: string | null;
+    price: number;
+    stock_qty?: number;
+  }>;
+}
+
+interface QuoteLine {
+  /** Local line key (uuid-ish). */
+  id: string;
+  /** Selected product id from the picker. */
+  productId: string;
+  /** Cached product metadata for the picker label. */
+  productLabel: string;
+  /** Selected variant_sku, or empty for "first positive price". */
+  variantSku: string;
+  /** Quantity — always a positive integer. */
   qty: number;
-  selected_tier: { min_qty: number; max_qty?: number; percent: number } | null;
-  discount_policy_title: string | null;
-  warranty_months: number | null;
 }
 
 const CONTENT_TYPE_LABEL_KEY: Record<ContentType, string> = {
@@ -44,7 +87,6 @@ const CONTENT_TYPE_LABEL_KEY: Record<ContentType, string> = {
   cskh_script: 'contentStudio.typeCskhScript',
 };
 
-/** Map unknown / legacy content_type values to a safe label key. */
 function contentTypeLabelKey(value: unknown): string {
   if (typeof value === 'string' && value in CONTENT_TYPE_LABEL_KEY) {
     return CONTENT_TYPE_LABEL_KEY[value as ContentType];
@@ -57,6 +99,23 @@ const TONE_LABEL_KEY: Record<Tone, string> = {
   formal: 'contentStudio.toneFormal',
   concise: 'contentStudio.toneConcise',
 };
+
+const MAX_LINES = 20;
+
+const formatVnd = (n: number) =>
+  `${(Math.round(n) || 0).toLocaleString('vi-VN')}đ`;
+
+const tierLabel = (t: BulkLineApi['discount_tier']): string => {
+  if (!t) return '—';
+  const mn = t.min_qty;
+  const mx = t.max_qty == null ? '∞' : t.max_qty;
+  return `${mn}–${mx} chiếc · ${t.percent}%`;
+};
+
+const makeLineId = (() => {
+  let n = 0;
+  return () => `line-${++n}-${Date.now().toString(36)}`;
+})();
 
 export const ContentStudio: React.FC = () => {
   const { t } = useTranslation();
@@ -72,19 +131,26 @@ export const ContentStudio: React.FC = () => {
   const [toast, setToast] = useState<string | null>(null);
   const [drafts, setDrafts] = useState<DraftItem[]>([]);
 
-  // T43-S0 §3 — quote_email uses Rule Engine numbers. Sales enters a
-  // product query + qty, clicks "Compute", and the figures are
-  // captured here. They are then sent to /content/consult along with
-  // the source_query so the backend composes the body deterministically.
-  const [quoteProductQuery, setQuoteProductQuery] = useState('');
-  const [quoteQtyInput, setQuoteQtyInput] = useState<string>('30');
-  const [quoteQtyError, setQuoteQtyError] = useState<string | null>(null);
-  const [quoteComputing, setQuoteComputing] = useState(false);
-  const [quoteFigures, setQuoteFigures] = useState<QuoteFigures | null>(null);
+  // --- Bulk quote state ---
+  const [quoteLines, setQuoteLines] = useState<QuoteLine[]>([
+    { id: makeLineId(), productId: '', productLabel: '', variantSku: '', qty: 30 },
+  ]);
+  const [bulkResult, setBulkResult] = useState<BulkQuoteApi | null>(null);
+  const [bulkComputing, setBulkComputing] = useState(false);
+  const [bulkError, setBulkError] = useState<string | null>(null);
+  const [productList, setProductList] = useState<ProductListItem[]>([]);
+  const [productsLoading, setProductsLoading] = useState(false);
+  const debounceRef = useRef<number | null>(null);
 
   useEffect(() => {
     void loadDrafts();
   }, []);
+
+  useEffect(() => {
+    if (contentType === 'quote_email' && productList.length === 0 && !productsLoading) {
+      void loadProducts();
+    }
+  }, [contentType, productList.length, productsLoading]);
 
   useEffect(() => {
     if (!toast) return;
@@ -102,10 +168,152 @@ export const ContentStudio: React.FC = () => {
     }
   }
 
+  async function loadProducts() {
+    setProductsLoading(true);
+    try {
+      const res = await productPickerAPI.list(200);
+      const items = ((res.data.items as ProductListItem[]) || []).filter(
+        (p) => p.variants && p.variants.length > 0,
+      );
+      setProductList(items);
+    } catch {
+      setProductList([]);
+    } finally {
+      setProductsLoading(false);
+    }
+  }
+
+  // -------- Bulk quote helpers --------
+  const pickerItems: ProductPickerItem[] = useMemo(
+    () =>
+      productList.map((p) => {
+        const v = p.variants[0] || null;
+        const variantLabel = v
+          ? [v.storage, v.color, v.region].filter(Boolean).join(' · ')
+          : '';
+        return {
+          id: p.id,
+          name: p.name,
+          brand: p.brand,
+          model_family: p.model_family,
+          list_price: v ? v.price : undefined,
+          variant_label: variantLabel,
+        };
+      }),
+    [productList],
+  );
+
+  const variantOptionsForLine = useCallback(
+    (line: QuoteLine): Array<{ value: string; label: string; price: number }> => {
+      const p = productList.find((x) => x.id === line.productId);
+      if (!p) return [];
+      return p.variants
+        .filter((v) => v && v.variant_sku)
+        .map((v) => ({
+          value: v.variant_sku,
+          label: [v.storage, v.color, v.region].filter(Boolean).join(' · ') || v.variant_sku,
+          price: v.price,
+        }));
+    },
+    [productList],
+  );
+
+  const addLine = () => {
+    if (quoteLines.length >= MAX_LINES) return;
+    setQuoteLines((prev) => [
+      ...prev,
+      { id: makeLineId(), productId: '', productLabel: '', variantSku: '', qty: 1 },
+    ]);
+  };
+
+  const removeLine = (id: string) => {
+    setQuoteLines((prev) => (prev.length <= 1 ? prev : prev.filter((l) => l.id !== id)));
+  };
+
+  const updateLine = (id: string, patch: Partial<QuoteLine>) => {
+    setQuoteLines((prev) =>
+      prev.map((l) => (l.id === id ? { ...l, ...patch } : l)),
+    );
+  };
+
+  const mergeSameVariant = (lines: QuoteLine[]): QuoteLine[] => {
+    const map = new Map<string, QuoteLine>();
+    for (const l of lines) {
+      if (!l.productId) continue;
+      const key = `${l.productId}::${l.variantSku || '*'}`;
+      const existing = map.get(key);
+      if (existing) {
+        existing.qty = Math.min(100_000, existing.qty + l.qty);
+      } else {
+        map.set(key, { ...l });
+      }
+    }
+    return Array.from(map.values());
+  };
+
+  const validLines = useMemo(
+    () =>
+      mergeSameVariant(
+        quoteLines.filter(
+          (l) =>
+            l.productId &&
+            Number.isFinite(l.qty) &&
+            Number.isInteger(l.qty) &&
+            l.qty >= 1,
+        ),
+      ),
+    [quoteLines],
+  );
+
+  // Debounced auto-compute when lines change.
+  useEffect(() => {
+    if (contentType !== 'quote_email') return;
+    if (debounceRef.current) {
+      window.clearTimeout(debounceRef.current);
+    }
+    if (validLines.length === 0) {
+      setBulkResult(null);
+      setBulkError(null);
+      return;
+    }
+    debounceRef.current = window.setTimeout(() => {
+      void runBulkCompute(validLines);
+    }, 300);
+    return () => {
+      if (debounceRef.current) window.clearTimeout(debounceRef.current);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [JSON.stringify(validLines), contentType]);
+
+  async function runBulkCompute(lines: QuoteLine[]) {
+    setBulkComputing(true);
+    setBulkError(null);
+    try {
+      const res = await quoteAPI.computeBulk({
+        lines: lines.map((l) => ({
+          product_id: l.productId,
+          qty: l.qty,
+          variant_sku: l.variantSku || null,
+        })),
+      });
+      setBulkResult(res.data as BulkQuoteApi);
+    } catch (e: any) {
+      setBulkResult(null);
+      setBulkError(getErrorMessage(e, t('contentStudio.errorGenerate')));
+    } finally {
+      setBulkComputing(false);
+    }
+  }
+
+  // -------- Drafts: generate / save / copy / load --------
   async function handleGenerate() {
     const query = sourceQuery.trim();
     if (!query || query.length < 5) {
       setError(t('contentStudio.minQuery'));
+      return;
+    }
+    if (contentType === 'quote_email' && validLines.length === 0) {
+      setError(t('contentStudio.quoteNeedCompute'));
       return;
     }
     setLoading(true);
@@ -116,20 +324,20 @@ export const ContentStudio: React.FC = () => {
         source_query: query,
         tone,
       };
-      if (contentType === 'quote_email') {
-        if (!quoteFigures) {
-          setLoading(false);
-          setError(t('contentStudio.quoteNeedCompute'));
-          return;
-        }
-        payload.quote_unit_price_before_discount = quoteFigures.unit_price_before_discount;
-        payload.quote_discount_percent = quoteFigures.discount_percent;
-        payload.quote_unit_price_after_discount = quoteFigures.unit_price_after_discount;
-        payload.quote_total_price = quoteFigures.total_price;
-        payload.quote_qty = quoteFigures.qty;
-        payload.quote_selected_tier = quoteFigures.selected_tier ?? undefined;
-        payload.quote_discount_policy_title = quoteFigures.discount_policy_title ?? undefined;
-        payload.quote_warranty_months = quoteFigures.warranty_months ?? undefined;
+      if (contentType === 'quote_email' && bulkResult && bulkResult.lines.length > 0) {
+        // For multi-line, we still let the server compose the body
+        // from the aggregated figures — but in the multi-line case
+        // we send the grand_total + the per-line summary as the
+        // quote_figures payload. The AI only writes intro/outro.
+        const first = bulkResult.lines[0];
+        payload.quote_unit_price_before_discount = first.unit_price_before_discount;
+        payload.quote_discount_percent = first.discount_percent;
+        payload.quote_unit_price_after_discount = first.unit_price_after_discount;
+        payload.quote_total_price = bulkResult.grand_total;
+        payload.quote_qty = bulkResult.lines.reduce((s, l) => s + l.qty, 0);
+        payload.quote_selected_tier = first.discount_tier ?? undefined;
+        payload.quote_discount_policy_title = first.applied_rule ?? undefined;
+        payload.quote_warranty_months = null;
       }
       const res = await contentAPI.consult(payload);
       const data = res.data;
@@ -182,14 +390,10 @@ export const ContentStudio: React.FC = () => {
     setGeneratedSnapshot('');
     setSourceQuery('');
     setError(null);
-    setQuoteFigures(null);
-    setQuoteQtyError(null);
   }
 
   function handleContentTypeChange(next: ContentType) {
     setContentType(next);
-    setQuoteFigures(null);
-    setQuoteQtyError(null);
   }
 
   function handleLoadDraft(d: DraftItem) {
@@ -198,75 +402,7 @@ export const ContentStudio: React.FC = () => {
     setGeneratedSnapshot(d.content_generated);
     setEditableContent(d.content_final || d.content_generated);
     setSourceQuery(d.source_query);
-    if (d.quote_figures) {
-      const f = d.quote_figures as Partial<QuoteFigures>;
-      setQuoteFigures({
-        unit_price_before_discount: Number(f.unit_price_before_discount ?? 0),
-        discount_percent: Number(f.discount_percent ?? 0),
-        unit_price_after_discount: Number(f.unit_price_after_discount ?? 0),
-        total_price: Number(f.total_price ?? 0),
-        qty: Number(f.qty ?? 0),
-        selected_tier: (f.selected_tier as QuoteFigures['selected_tier']) ?? null,
-        discount_policy_title: (f.discount_policy_title as string | null) ?? null,
-        warranty_months: (f.warranty_months as number | null) ?? null,
-      });
-    } else {
-      setQuoteFigures(null);
-    }
     setToast(t('contentStudio.toastLoaded'));
-  }
-
-  async function handleComputeQuote() {
-    const q = quoteProductQuery.trim();
-    const trimmedQty = quoteQtyInput.trim();
-    if (!q) {
-      setQuoteQtyError(t('contentStudio.quoteNeedQuery'));
-      return;
-    }
-    if (!/^\d+$/.test(trimmedQty)) {
-      setQuoteQtyError(t('contentStudio.quoteQtyInvalid'));
-      return;
-    }
-    const qtyNum = parseInt(trimmedQty, 10);
-    if (!Number.isFinite(qtyNum) || qtyNum < 1) {
-      setQuoteQtyError(t('contentStudio.quoteQtyInvalid'));
-      return;
-    }
-    setQuoteQtyError(null);
-    setError(null);
-    setQuoteComputing(true);
-    try {
-      const res = await quoteAPI.compute({ query: q, qty: qtyNum });
-      const data = res.data as {
-        unit_price_before_discount: number;
-        discount_percent: number;
-        unit_price_after_discount: number;
-        total_price: number;
-        qty: number;
-        selected_tier: QuoteFigures['selected_tier'];
-        discount_policy_title: string | null;
-        product: { warranty_months?: number | null };
-      };
-      setQuoteFigures({
-        unit_price_before_discount: Number(data.unit_price_before_discount ?? 0),
-        discount_percent: Number(data.discount_percent ?? 0),
-        unit_price_after_discount: Number(data.unit_price_after_discount ?? 0),
-        total_price: Number(data.total_price ?? 0),
-        qty: Number(data.qty ?? qtyNum),
-        selected_tier: data.selected_tier ?? null,
-        discount_policy_title: data.discount_policy_title ?? null,
-        warranty_months: data.product?.warranty_months ?? null,
-      });
-      if (!sourceQuery.trim()) {
-        setSourceQuery(`Báo giá ${q} × ${qtyNum}`);
-      }
-      setToast(t('contentStudio.quoteToastComputed'));
-    } catch (e) {
-      setQuoteFigures(null);
-      setError(getErrorMessage(e, t('contentStudio.errorGenerate')));
-    } finally {
-      setQuoteComputing(false);
-    }
   }
 
   const wasEdited =
@@ -281,6 +417,9 @@ export const ContentStudio: React.FC = () => {
         ? t('contentStudio.placeholderCskh')
         : t('contentStudio.placeholderReply');
 
+  const quoteLinesValid = validLines.length > 0;
+  const generateDisabled = loading || (contentType === 'quote_email' && !quoteLinesValid);
+
   return (
     <div className="max-w-6xl mx-auto px-4 py-8 space-y-6 flex-1 flex flex-col min-h-0">
       <header className="space-y-1">
@@ -289,9 +428,6 @@ export const ContentStudio: React.FC = () => {
           {t('contentStudio.badge')}
         </div>
         <h1 className="text-3xl font-bold text-white">{t('contentStudio.title')}</h1>
-        <p className="text-sm text-slate-400">
-          {t('contentStudio.subtitle')}
-        </p>
       </header>
 
       {toast && (
@@ -306,7 +442,6 @@ export const ContentStudio: React.FC = () => {
       )}
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        {/* ===== LEFT: input form ===== */}
         <div className="space-y-4 bg-slate-900/40 border border-slate-800 rounded-xl p-5">
           <div>
             <label className="block text-xs uppercase tracking-wide text-slate-400 mb-2">
@@ -363,73 +498,175 @@ export const ContentStudio: React.FC = () => {
               <p className="text-[11px] text-slate-400">
                 {t('contentStudio.quotePanelHelp')}
               </p>
-              <div className="grid grid-cols-1 md:grid-cols-[1fr,120px,auto] gap-2 items-end">
-                <div>
-                  <label className="block text-[10px] uppercase tracking-wide text-slate-400 mb-1">
-                    {t('contentStudio.quoteProductLabel')}
-                  </label>
-                  <input
-                    type="text"
-                    value={quoteProductQuery}
-                    onChange={(e) => setQuoteProductQuery(e.target.value)}
-                    placeholder={t('contentStudio.quoteProductPlaceholder')}
-                    className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-emerald-500"
-                    autoComplete="off"
-                    spellCheck={false}
-                  />
-                </div>
-                <div>
-                  <label className="block text-[10px] uppercase tracking-wide text-slate-400 mb-1">
-                    {t('contentStudio.quoteQtyLabel')}
-                  </label>
-                  <input
-                    type="number"
-                    inputMode="numeric"
-                    min={1}
-                    step={1}
-                    value={quoteQtyInput}
-                    onChange={(e) => {
-                      setQuoteQtyInput(e.target.value);
-                      setQuoteQtyError(null);
-                    }}
-                    className={`w-full bg-slate-950 border rounded-lg px-3 py-1.5 text-sm text-slate-100 focus:outline-none ${
-                      quoteQtyError
-                        ? 'border-rose-500 focus:border-rose-400'
-                        : 'border-slate-700 focus:border-emerald-500'
-                    }`}
-                  />
-                </div>
+              <div className="space-y-2">
+                {quoteLines.map((line, idx) => {
+                  const variants = variantOptionsForLine(line);
+                  return (
+                    <div
+                      key={line.id}
+                      className="grid grid-cols-1 sm:grid-cols-[1fr,1fr,90px,auto] gap-2 items-end"
+                    >
+                      <div>
+                        <label className="block text-[10px] uppercase tracking-wide text-slate-400 mb-1">
+                          Sản phẩm
+                        </label>
+                        {productsLoading ? (
+                          <div className="text-xs text-slate-500 italic px-1 py-2">
+                            {t('contentStudio.quoteProductPlaceholder')}
+                          </div>
+                        ) : (
+                          <ProductPicker
+                            items={pickerItems}
+                            value={line.productId}
+                            onChange={(id) => {
+                              const p = productList.find((x) => x.id === id);
+                              const first = p?.variants[0]?.variant_sku || '';
+                              updateLine(line.id, {
+                                productId: id,
+                                productLabel: p?.name || '',
+                                variantSku: first,
+                              });
+                            }}
+                            placeholder={t('contentStudio.quoteProductPlaceholder')}
+                            emptyText="Chưa có sản phẩm đang bán."
+                            showVariant={false}
+                          />
+                        )}
+                      </div>
+                      <div>
+                        <label className="block text-[10px] uppercase tracking-wide text-slate-400 mb-1">
+                          Biến thể
+                        </label>
+                        <select
+                          value={line.variantSku}
+                          onChange={(e) =>
+                            updateLine(line.id, { variantSku: e.target.value })
+                          }
+                          className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-emerald-500"
+                        >
+                          {variants.length === 0 ? (
+                            <option value="">—</option>
+                          ) : (
+                            variants.map((v) => (
+                              <option key={v.value} value={v.value}>
+                                {v.label} · {formatVnd(v.price)}
+                              </option>
+                            ))
+                          )}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-[10px] uppercase tracking-wide text-slate-400 mb-1">
+                          Số lượng
+                        </label>
+                        <input
+                          type="number"
+                          inputMode="numeric"
+                          min={1}
+                          step={1}
+                          value={Number.isFinite(line.qty) ? line.qty : ''}
+                          onChange={(e) => {
+                            const raw = e.target.value;
+                            if (raw === '' || /^\d+$/.test(raw)) {
+                              updateLine(line.id, {
+                                qty: raw === '' ? 0 : parseInt(raw, 10),
+                              });
+                            }
+                          }}
+                          className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-emerald-500"
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => removeLine(line.id)}
+                        disabled={quoteLines.length <= 1}
+                        className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:bg-slate-900 disabled:text-slate-600 text-slate-300 transition-colors"
+                        title="Xoá dòng"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                      <div className="col-span-full text-[11px] text-slate-500">
+                        Dòng {idx + 1}
+                      </div>
+                    </div>
+                  );
+                })}
                 <button
                   type="button"
-                  onClick={handleComputeQuote}
-                  disabled={quoteComputing}
-                  className="inline-flex items-center justify-center gap-2 px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:bg-emerald-700 text-slate-950 font-semibold text-sm transition-colors"
+                  onClick={addLine}
+                  disabled={quoteLines.length >= MAX_LINES}
+                  className="inline-flex items-center gap-2 text-xs font-medium px-3 py-1.5 rounded-lg border border-slate-700 bg-slate-800/40 hover:border-slate-500 text-slate-200 disabled:opacity-50"
                 >
-                  {quoteComputing ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : (
-                    <Calculator className="w-3.5 h-3.5" />
-                  )}
-                  {t('contentStudio.quoteCompute')}
+                  <Plus className="w-3.5 h-3.5" />
+                  Thêm dòng ({quoteLines.length}/{MAX_LINES})
                 </button>
               </div>
-              {quoteQtyError && (
+
+              {bulkError && (
                 <p role="alert" className="text-[11px] text-rose-300">
-                  {quoteQtyError}
+                  {bulkError}
                 </p>
               )}
-              {quoteFigures && (
-                <div className="grid grid-cols-2 gap-1.5 text-[11px] text-slate-300 font-mono">
-                  <span className="text-slate-500">{t('contentStudio.quoteFigListPrice')}</span>
-                  <span>{quoteFigures.unit_price_before_discount.toLocaleString('vi-VN')}đ</span>
-                  <span className="text-slate-500">{t('contentStudio.quoteFigDiscount')}</span>
-                  <span>{quoteFigures.discount_percent}%</span>
-                  <span className="text-slate-500">{t('contentStudio.quoteFigUnitAfter')}</span>
-                  <span>{quoteFigures.unit_price_after_discount.toLocaleString('vi-VN')}đ</span>
-                  <span className="text-slate-500">{t('contentStudio.quoteFigTotal')}</span>
-                  <span className="text-emerald-300 font-semibold">
-                    {quoteFigures.total_price.toLocaleString('vi-VN')}đ
-                  </span>
+
+              {bulkComputing && (
+                <div className="text-[11px] text-slate-400 inline-flex items-center gap-2">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  Đang tính theo số lượng…
+                </div>
+              )}
+
+              {bulkResult && bulkResult.lines.length > 0 && (
+                <div className="space-y-1 text-[11px] font-mono">
+                  {bulkResult.lines.map((ln) => (
+                    <div
+                      key={ln.line_id}
+                      className="grid grid-cols-[1fr,auto,auto] gap-x-3 gap-y-0.5 text-slate-300 border-t border-slate-800/60 pt-1"
+                    >
+                      <span className="truncate">
+                        {ln.product_name}
+                        {ln.variant_sku ? ` · ${ln.variant_sku}` : ''} × {ln.qty}
+                      </span>
+                      <span className="text-right whitespace-nowrap">
+                        {formatVnd(ln.unit_price_before_discount)}
+                        {ln.discount_percent > 0 ? (
+                          <>
+                            {' '}
+                            <span className="text-amber-300">
+                              {ln.discount_percent}%
+                            </span>
+                          </>
+                        ) : null}
+                      </span>
+                      <span className="text-right text-emerald-300 whitespace-nowrap">
+                        {formatVnd(ln.total_price)}
+                      </span>
+                      <span className="col-span-3 text-[10px] text-slate-500">
+                        {ln.discount_percent > 0
+                          ? tierLabel(ln.discount_tier)
+                          : 'Không áp dụng'}
+                        {ln.combo_applied && (
+                          <>
+                            {' · '}
+                            <span className="text-cyan-300">đã áp combo</span>
+                          </>
+                        )}
+                        {ln.applied_rule === 'highest_wins' && ln.combo_percent != null && (
+                          <>
+                            {' · '}
+                            <span className="text-cyan-300">
+                              combo {ln.combo_percent}% — đã lấy mức cao hơn
+                            </span>
+                          </>
+                        )}
+                      </span>
+                    </div>
+                  ))}
+                  <div className="grid grid-cols-[1fr,auto] gap-x-3 pt-2 border-t border-slate-700">
+                    <span className="text-slate-300 font-semibold">Tổng cộng</span>
+                    <span className="text-right text-emerald-300 font-semibold">
+                      {formatVnd(bulkResult.grand_total)}
+                    </span>
+                  </div>
                 </div>
               )}
             </div>
@@ -452,7 +689,7 @@ export const ContentStudio: React.FC = () => {
             <button
               type="button"
               onClick={handleGenerate}
-              disabled={loading}
+              disabled={generateDisabled}
               className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-cyan-500 hover:bg-cyan-400 disabled:bg-cyan-700 text-slate-950 font-semibold text-sm transition-colors"
             >
               {loading ? (
@@ -478,7 +715,6 @@ export const ContentStudio: React.FC = () => {
           </div>
         </div>
 
-        {/* ===== RIGHT: editable result ===== */}
         <div className="space-y-3 bg-slate-900/40 border border-slate-800 rounded-xl p-5">
           <div className="flex items-center justify-between">
             <label className="block text-xs uppercase tracking-wide text-slate-400">
@@ -525,7 +761,6 @@ export const ContentStudio: React.FC = () => {
         </div>
       </div>
 
-      {/* ===== Drafts list ===== */}
       <section className="space-y-3">
         <h2 className="text-sm font-semibold text-slate-200 uppercase tracking-wide">
           {t('contentStudio.recentTitle')}
