@@ -1,10 +1,11 @@
                                                                                                                                                                                                                                                                                                                                                                                        
 import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { LogOut, Menu, User, KeyRound, AlertCircle, CheckCircle2, Lock, X } from 'lucide-react';
+import { LogOut, Menu, User, KeyRound, AlertCircle, CheckCircle2, Lock } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useTranslation } from '../context/I18nContext';
 import { LanguageSwitcher } from './LanguageSwitcher';
+import { ModalShell } from './ModalShell';
 import { getErrorMessage } from '../services/api';
 
 export const UserMenu: React.FC = () => {
@@ -158,14 +159,6 @@ const ChangePasswordDialog: React.FC<{
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState(false);
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !busy) onClose();
-    };
-    document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
-  }, [busy, onClose]);
-
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
@@ -195,35 +188,13 @@ const ChangePasswordDialog: React.FC<{
   };
 
   return (
-    <div
-      className="fixed inset-0 z-[100] bg-black/60 flex items-center justify-center p-4"
-      role="dialog"
-      aria-modal="true"
-      aria-label={t('changePassword.title')}
+    <ModalShell
+      title={t('changePassword.title')}
+      subtitle={t('changePassword.subtitle')}
+      onClose={onClose}
+      dismissable={!busy}
     >
-      <form
-        onSubmit={handleSubmit}
-        className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-2xl p-6 space-y-4 shadow-2xl"
-      >
-        <div className="flex items-start justify-between">
-          <div>
-            <h2 className="text-lg font-extrabold text-white flex items-center gap-2">
-              <KeyRound className="w-5 h-5 text-cyan-400" />
-              {t('changePassword.title')}
-            </h2>
-            <p className="text-xs text-slate-400 mt-1">{t('changePassword.subtitle')}</p>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            disabled={busy}
-            aria-label={t('common.close')}
-            className="p-1.5 rounded text-slate-400 hover:text-white hover:bg-slate-800"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-
+      <form onSubmit={handleSubmit} className="space-y-4">
         {error && (
           <div className="p-3 bg-rose-500/10 border border-rose-500/30 rounded-xl flex items-center gap-2 text-xs text-rose-400">
             <AlertCircle className="w-4 h-4 shrink-0" />
@@ -301,7 +272,7 @@ const ChangePasswordDialog: React.FC<{
           {busy ? t('changePassword.submitting') : t('changePassword.submit')}
         </button>
       </form>
-    </div>
+    </ModalShell>
   );
 };
 
