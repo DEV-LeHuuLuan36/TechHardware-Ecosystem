@@ -63,6 +63,71 @@ def _safe(value: Any, default: str = "") -> str:
 
 
 # ---------------------------------------------------------------------------
+# Idempotent helpers — categories + knowledge groups
+#
+# Apply must run on an EMPTY database as well as a populated one
+# (mục 1). Both side-effecting upserts are idempotent on slug / name.
+# ---------------------------------------------------------------------------
+async def ensure_category(slug: str, *, display_name: str) -> None:
+    """Upsert a category by slug; carry the display name on insert.
+
+    Categories live in the ``categories`` collection keyed by ``slug``.
+    Re-applying the same DOCX must not change an existing category's
+    ``created_at`` — we therefore put ``created_at`` under
+    ``$setOnInsert`` so the first run wins.
+    """
+    if not slug:
+        return
+    db = get_database()
+    now = _utcnow()
+    await db["categories"].update_one(
+        {"slug": slug},
+        {
+            "$set": {
+                "slug": slug,
+                "name": display_name or slug,
+                "updated_at": now,
+            },
+            "$setOnInsert": {
+                "parent_id": None,
+                "icon": None,
+                "product_count": 0,
+                "created_at": now,
+            },
+        },
+        upsert=True,
+    )
+
+
+async def ensure_knowledge_group(group_id: str, *, name: str) -> None:
+    """Upsert a knowledge group keyed by ``group_id``.
+
+    The apply path tags every guide / policy / other doc with a
+    ``group_id`` (e.g. ``guide:<scope>``); the snapshot pipeline
+    reads from ``knowledge_groups`` so the apply path must create
+    every group it references, idempotently.
+    """
+    if not group_id:
+        return
+    db = get_database()
+    now = _utcnow()
+    await db["knowledge_groups"].update_one(
+        {"_id": group_id},
+        {
+            "$set": {
+                "_id": group_id,
+                "name": name or group_id,
+                "updated_at": now,
+            },
+            "$setOnInsert": {
+                "created_at": now,
+            },
+        },
+        upsert=True,
+    )
+
+
+# ---------------------------------------------------------------------------
 # Products
 # ---------------------------------------------------------------------------
 async def apply_products(
@@ -77,6 +142,18 @@ async def apply_products(
 
     db = get_database()
     products_col = db["products"]
+
+    # Idempotent category creation: every variant carries a category
+    # label (slug or display name) and the apply path must create
+    # those that don't exist yet on an empty DB.
+    referenced_categories = set()
+    for p in products:
+        for v in p.variants:
+            slug = _safe(v.category)
+            if slug:
+                referenced_categories.add(slug)
+    for slug in referenced_categories:
+        await ensure_category(slug, display_name=slug)
 
     # Mark all products currently attached to any session as
     # "out of current version" BEFORE the upsert. Products that
@@ -97,41 +174,48 @@ async def apply_products(
         # each variant kept as an entry in the ``variants`` array.
         # The root SKU must be the product-group key (typically the
         # Mã sản phẩm column) so the same product isn't duplicated
-        # when only the variants change between sessions. Falling
-        # back to the first variant's SKU keeps the legacy "no
-        # product_code" path working for catalogues that don't carry
-        # the column.
+        # when only the variants change between sessions. When the
+        # catalogue omits Mã sản phẩm we fall back to ANY variant's
+        # SKU as the product-group key (mục 1.b: "khớp theo SKU biến
+        # thể đã có trong DB").
         if not product.variants:
             continue
-        canonical = product.variants[0]
-        # The product-group key is the Mã sản phẩm (product_code)
-        # when the catalogue carries it. Falling back to the first
-        # variant's SKU keeps the legacy path working for catalogues
-        # without the column. Either way we upsert one product doc
-        # per group, so a re-apply with the same payload does not
-        # double the row count.
+        canonical_variant = product.variants[0]
         canonical_sku = (
             _safe(product.product_code)
             if product.product_code
-            else _safe(canonical.sku)
+            else _safe(canonical_variant.sku)
         )
         if not canonical_sku:
             continue
-        warranty_type = _warranty_type_from_market(canonical.region)
+        # SKU-based fallback (mục 1.b): if the catalogue omitted
+        # Mã sản phẩm AND we have no row yet under the canonical SKU,
+        # search for any existing product that already owns one of
+        # this group's variant SKUs — that product IS this product's
+        # row, just with a different canonical_sku.
+        existing = await products_col.find_one({"sku": canonical_sku})
+        if existing is None:
+            incoming_skus = {
+                _safe(v.sku) for v in product.variants if _safe(v.sku)
+            }
+            existing = await products_col.find_one({
+                "variants.variant_sku": {"$in": list(incoming_skus)}
+            })
+        warranty_type = _warranty_type_from_market(canonical_variant.region)
         doc = {
             "sku": canonical_sku,
-            "name": _safe(canonical.product_name),
-            "brand": _safe(canonical.brand),
-            "category_id": _safe(canonical.category),
-            "model_family": _safe(product.series or canonical.series),
-            "slug": _slugify(f"{canonical.product_name}-{canonical_sku}"),
-            "price": float(canonical.list_price or 0.0),
+            "name": _safe(canonical_variant.product_name),
+            "brand": _safe(canonical_variant.brand),
+            "category_id": _safe(canonical_variant.category),
+            "model_family": _safe(product.series or canonical_variant.series),
+            "slug": _slugify(f"{canonical_variant.product_name}-{canonical_sku}"),
+            "price": float(canonical_variant.list_price or 0.0),
             "status": (
-                "Active" if (canonical.sale_status or "Đang bán") != "Ngưng bán"
+                "Active" if (canonical_variant.sale_status or "Đang bán") != "Ngưng bán"
                 else "Discontinued"
             ),
             "warranty": {
-                "months": int(canonical.warranty_months or 0) or None,
+                "months": int(canonical_variant.warranty_months or 0) or None,
                 # Derived from the variant's market / region column
                 # (Thị trường). Nhập khẩu / xách tay → NhapKhau,
                 # else ChinhHang. Previously this was hard-coded
@@ -139,7 +223,7 @@ async def apply_products(
                 "type": warranty_type,
             },
             "variants": [_variant_to_dict(v) for v in product.variants],
-            "extra_attrs": dict(canonical.extra_attrs or {}),
+            "extra_attrs": dict(canonical_variant.extra_attrs or {}),
             "current_session_id": session_id,
             # The product was uploaded as part of a DOCX session and
             # approved in the same approval step. Storing the people
@@ -152,7 +236,6 @@ async def apply_products(
             "approved_at": now,
             "updated_at": now,
         }
-        existing = await products_col.find_one({"sku": canonical_sku})
         if existing:
             # Preserve the original _id; drop any existing variants
             # whose variant_sku matches one of the new variants so
@@ -465,6 +548,23 @@ async def apply_knowledge(
     # trail lived only on the session row.
     actor_created_by = uploaded_by or "docx_session"
     actor_approved_by = approved_by or "docx_session"
+
+    # Pre-walk all knowledge items so we can create the
+    # knowledge_groups rows this session references, idempotently.
+    pending_groups: Dict[str, str] = {}
+    for g in guides:
+        gid = f"guide:{_safe(g.scope) or 'Chung'}"
+        pending_groups[gid] = _safe(g.title) or gid
+    for p in policies:
+        if p.is_discount:
+            continue
+        gid = f"policy:{_safe(p.scope) or 'Toàn hệ thống'}"
+        pending_groups[gid] = _safe(p.title) or gid
+    for o in others:
+        gid = "other"
+        pending_groups[gid] = _safe(o.title) or gid
+    for gid, gname in pending_groups.items():
+        await ensure_knowledge_group(gid, name=gname)
 
     async def _ensure_doc(*, title: str, group_id: Optional[str] = None) -> str:
         existing = await documents_col.find_one({"title": title})

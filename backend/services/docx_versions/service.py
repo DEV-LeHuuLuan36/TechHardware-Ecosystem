@@ -573,7 +573,7 @@ class DocxSessionService:
                 "status": STATUS_SUPERSEDED,
                 "superseded_at": _utcnow(),
             })
-            await _supersede_knowledge_for_session(str(prev["_id"]))
+            await _supersede_session_data(str(prev["_id"]))
 
         # Mark this session Current.
         await self.repo.update(session_id, {
@@ -731,9 +731,62 @@ async def _apply_session(
     return {"counts": counts}
 
 
+async def _supersede_session_data(session_id: str) -> None:
+    """Mark every row that belongs to ``session_id`` as Superseded.
+
+    Covers document_versions, discount_policies, discount_tiers,
+    price_lists and combo_rules. We never DELETE — the rows stay in
+    place so the diff screen ("sẽ hết hiệu lực" list) and any audit
+    queries still see them. Only their effective state changes.
+    """
+    try:
+        db = get_database()
+        now = _utcnow()
+        # document_versions (knowledge)
+        await db["document_versions"].update_many(
+            {"docx_session_id": session_id, "status": "Approved"},
+            {"$set": {"status": "Superseded", "superseded_at": now}},
+        )
+        # discount_policies
+        await db["discount_policies"].update_many(
+            {"session_id": session_id, "status": "Approved"},
+            {"$set": {"status": "Superseded", "superseded_at": now}},
+        )
+        # discount_tiers (separate collection; status field is implicit
+        # via the parent policy, but for consistency we tag here as well)
+        await db["discount_tiers"].update_many(
+            {"session_id": session_id},
+            {"$set": {"superseded_at": now}},
+        )
+        # combo_rules
+        await db["combo_rules"].update_many(
+            {"session_id": session_id, "status": "Approved"},
+            {"$set": {"status": "Superseded", "superseded_at": now}},
+        )
+        # price_lists — keep the row, expire the effective window
+        # (effective_to in the past) so the Rule Engine no longer
+        # picks them up at ``as_of=now`` lookups.
+        await db["price_lists"].update_many(
+            {"session_id": session_id, "status": "Approved"},
+            {
+                "$set": {
+                    "status": "Superseded",
+                    "superseded_at": now,
+                    "effective_to": now,
+                },
+            },
+        )
+    except Exception as exc:
+        logger.warning("_supersede_session_data: %s", exc)
+
+
+# Backward-compat alias used by older callers / tests.
 async def _supersede_knowledge_for_session(session_id: str) -> None:
-    """Mark every document_versions row that belongs to ``session_id``
-    as ``Superseded``."""
+    """Legacy single-collection hook — superseded by
+    :func:`_supersede_session_data` which covers all five
+    collections. Kept for any external caller that imports the old
+    name.
+    """
     try:
         db = get_database()
         await db["document_versions"].update_many(
