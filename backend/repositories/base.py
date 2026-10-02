@@ -1,6 +1,71 @@
+"""Base repository helpers used by every collection-backed module.
+
+The `_convert_id` helper preserves ``_id`` as the original ObjectId
+AND adds an ``id`` string field — several endpoints (e.g.
+``api/v1/pricing.py``) walk the raw Mongo cursor for ``_id`` first
+and rely on that key remaining the original value. The ObjectId is
+harmless inside Python; what breaks is ``fastapi.jsonable_encoder``
+when it reaches the response layer, which cannot serialise ObjectId
+in the response body.
+
+``serialize_for_response`` walks the document (and any nested dicts /
+lists) and turns every ObjectId into its string form, drops the raw
+``_id`` (the ``id`` field already carries the same string) and keeps
+the rest of the shape. Endpoints that return raw dicts to the client
+should run their payloads through this helper before returning.
+"""
 from typing import Any, Dict, List, Optional
+from datetime import datetime
 from bson import ObjectId
 from core.database import get_database
+
+
+def _oid_to_str(value: Any) -> Any:
+    """Recursively replace ObjectId with ``str(value)``.
+
+    Other types pass through untouched. This is intentionally
+    permissive — repositories may yield dicts with mixed BSON types
+    (datetime, Decimal128, etc.) and we only need to unblock the
+    ObjectId path that ``jsonable_encoder`` chokes on.
+    """
+    if isinstance(value, ObjectId):
+        return str(value)
+    if isinstance(value, dict):
+        return {k: _oid_to_str(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_oid_to_str(v) for v in value]
+    if isinstance(value, tuple):
+        return [_oid_to_str(v) for v in value]
+    return value
+
+
+def serialize_for_response(value: Any) -> Any:
+    """Drop raw ``_id`` (already mirrored as ``id``) and stringify any
+    remaining ObjectId values, including ones nested in dicts/lists.
+
+    Use this on the final payload before returning from an endpoint
+    that does NOT have a Pydantic response model — i.e. raw ``dict``
+    responses where ``jsonable_encoder`` is what serialises the body.
+    Endpoints with ``response_model=...`` are unaffected because Pydantic
+    does the serialisation and either coerces or raises clearly.
+    """
+    if value is None:
+        return None
+    if isinstance(value, dict):
+        out: Dict[str, Any] = {}
+        for k, v in value.items():
+            if k == "_id":
+                continue
+            out[k] = serialize_for_response(v)
+        return out
+    if isinstance(value, list):
+        return [serialize_for_response(v) for v in value]
+    if isinstance(value, tuple):
+        return [serialize_for_response(v) for v in value]
+    if isinstance(value, ObjectId):
+        return str(value)
+    return value
+
 
 class BaseRepository:
     def __init__(self, collection_name: str):

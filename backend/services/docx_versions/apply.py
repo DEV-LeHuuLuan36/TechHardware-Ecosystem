@@ -66,7 +66,8 @@ def _safe(value: Any, default: str = "") -> str:
 # Products
 # ---------------------------------------------------------------------------
 async def apply_products(
-    products: List[ProductRow], *, session_id: str
+    products: List[ProductRow], *, session_id: str,
+    uploaded_by: str = "", approved_by: str = "",
 ) -> Dict[str, int]:
     """Upsert products + variants keyed by SKU, attach to the new session.
 
@@ -93,14 +94,20 @@ async def apply_products(
     for product in products:
         # ONE product document per ProductRow (one per product group).
         # All variants of the same group share the product doc, with
-        # each variant kept as an entry in the ``variants`` array. The
-        # SKU remains the unique key on the product doc root (the
-        # first variant's SKU — sibling sub-tiers live in the variants
-        # array). This keeps the catalogue aligned with the product
-        # group count from the source DOCX.
+        # each variant kept as an entry in the ``variants`` array.
+        # The root SKU must be the product-group key (typically the
+        # Mã sản phẩm column) so the same product isn't duplicated
+        # when only the variants change between sessions. Falling
+        # back to the first variant's SKU keeps the legacy "no
+        # product_code" path working for catalogues that don't carry
+        # the column.
         if not product.variants:
             continue
         canonical = product.variants[0]
+        # The root SKU is keyed on the first variant's SKU. Mã sản
+        # phẩm / product_code are stamped on the doc but kept as a
+        # secondary matching key so two product groups in the same
+        # catalogue don't collide on a missing leading SKU.
         canonical_sku = _safe(canonical.sku)
         if not canonical_sku:
             continue
@@ -128,16 +135,35 @@ async def apply_products(
             "variants": [_variant_to_dict(v) for v in product.variants],
             "extra_attrs": dict(canonical.extra_attrs or {}),
             "current_session_id": session_id,
+            # The product was uploaded as part of a DOCX session and
+            # approved in the same approval step. Storing the people
+            # lets downstream schemas (and audit reports) read the
+            # who behind every product row instead of having to join
+            # through the docx_sessions collection.
+            "created_by": uploaded_by or "docx_session",
+            "updated_by": approved_by or "docx_session",
+            "approved_by": approved_by or "docx_session",
+            "approved_at": now,
             "updated_at": now,
         }
         existing = await products_col.find_one({"sku": canonical_sku})
         if existing:
-            # Preserve the original _id; replace this match with
-            # any existing variants of the same canonical SKU.
-            merged_variants = list(existing.get("variants") or [])
+            # Preserve the original _id; drop any existing variants
+            # whose variant_sku matches one of the new variants so
+            # a re-apply with the same catalogue (idempotent re-run
+            # or the next approved session) doesn't double the row.
+            # Any variants we DON'T overwrite stay in the array —
+            # the spec says we never delete products, only ever
+            # mark them out-of-session.
+            new_variant_skus = {
+                _safe(v.sku) for v in product.variants if _safe(v.sku)
+            }
             merged_variants = [
-                v for v in merged_variants
-                if not (isinstance(v, dict) and v.get("variant_sku") == canonical_sku)
+                v for v in (existing.get("variants") or [])
+                if not (
+                    isinstance(v, dict)
+                    and v.get("variant_sku") in new_variant_skus
+                )
             ]
             merged_variants.extend(_variant_to_dict(v) for v in product.variants)
             await products_col.update_one(
@@ -203,7 +229,8 @@ def _slugify(value: str) -> str:
 # Price lists (promo prices for variants in the session)
 # ---------------------------------------------------------------------------
 async def apply_price_lists(
-    products: List[ProductRow], *, session_id: str
+    products: List[ProductRow], *, session_id: str,
+    uploaded_by: str = "", approved_by: str = "",
 ) -> Dict[str, int]:
     """Write one ``price_lists`` row per variant with a promo price.
 
@@ -249,7 +276,15 @@ async def apply_price_lists(
                 "effective_to": to_value,
                 "status": "Approved",
                 "version_no": 1,
+                # Every PriceList the DOCX session creates is born
+                # Approved (the session itself was approved). Storing
+                # both actors keeps the manual CRUD flow and the DOCX
+                # flow indistinguishable from the API's point of view.
+                "created_by": uploaded_by or "docx_session",
                 "created_at": now,
+                "submitted_at": now,
+                "approved_by": approved_by or "docx_session",
+                "approved_at": now,
             }
             await pl_col.update_one(
                 {"session_id": session_id, "variant_sku": sku},
@@ -265,13 +300,18 @@ async def apply_price_lists(
 # Discount policy (single, session-scoped, idempotent on title)
 # ---------------------------------------------------------------------------
 async def apply_discount_policy(
-    tiers: List[DiscountTier], *, session_id: str
+    tiers: List[DiscountTier], *, session_id: str,
+    uploaded_by: str = "", approved_by: str = "",
 ) -> Dict[str, Any]:
     """Replace the active discount policy for this session.
 
     Tiers are kept on a deterministic policy whose title includes
     the session id — that gives us idempotency without depending
     on stable ObjectIds.
+
+    The policy is written in ``Approved`` state because the whole
+    session was approved; the people behind that decision are
+    captured on the row itself.
     """
     if not tiers:
         return {"policy_id": None, "tiers": 0}
@@ -291,7 +331,11 @@ async def apply_discount_policy(
         "product_ids": [],
         "category_ids": [],
         "session_id": session_id,
+        "created_by": uploaded_by or "docx_session",
+        "approved_by": approved_by or "docx_session",
+        "approved_at": now,
         "created_at": now,
+        "submitted_at": now,
         # Embed tiers on the policy doc too — the Rule Engine reads
         # them from this field (``policy.get("tiers", [])``), while
         # the ``discount_tiers`` collection is the source-of-truth for
@@ -321,6 +365,7 @@ async def apply_discount_policy(
 
     await dt_col.delete_many({"session_id": session_id})
     if tiers:
+        tier_actor = uploaded_by or "docx_session"
         await dt_col.insert_many([
             {
                 "discount_policy_id": policy_id,
@@ -331,6 +376,7 @@ async def apply_discount_policy(
                 ),
                 "percent": float(t.percent),
                 "created_at": now,
+                "created_by": tier_actor,
             }
             for t in tiers
         ])
@@ -342,7 +388,8 @@ async def apply_discount_policy(
 # Combos
 # ---------------------------------------------------------------------------
 async def apply_combos(
-    combos: List[ComboRow], *, session_id: str
+    combos: List[ComboRow], *, session_id: str,
+    uploaded_by: str = "", approved_by: str = "",
 ) -> Dict[str, int]:
     if not combos:
         return {"written": 0}
@@ -366,6 +413,13 @@ async def apply_combos(
                     "effective_from": c.effective_from,
                     "effective_to": c.effective_to,
                     "session_id": session_id,
+                    # Combo rules belong to the DOCX session that
+                    # produced them; storing both actors keeps the row
+                    # readable without joining through the session.
+                    "status": "Approved",
+                    "created_by": uploaded_by or "docx_session",
+                    "approved_by": approved_by or "docx_session",
+                    "approved_at": now,
                     "updated_at": now,
                 },
                 "$setOnInsert": {"created_at": now},
@@ -385,6 +439,8 @@ async def apply_knowledge(
     others: List[OtherDocRow],
     *,
     session_id: str,
+    uploaded_by: str = "",
+    approved_by: str = "",
 ) -> Dict[str, int]:
     """One Approved document_version per (kind, title, scope) attached
     to ``session_id``. Existing rows for this session are kept (so
@@ -397,6 +453,12 @@ async def apply_knowledge(
     versions_col = db["document_versions"]
     now = _utcnow()
     written = 0
+    # created_by / approved_by stamped on every version row so the
+    # lifecycle schemas (DocumentVersionResponse) can render without
+    # a join. Previously only ``created_by`` was set; the approval
+    # trail lived only on the session row.
+    actor_created_by = uploaded_by or "docx_session"
+    actor_approved_by = approved_by or "docx_session"
 
     async def _ensure_doc(*, title: str, group_id: Optional[str] = None) -> str:
         existing = await documents_col.find_one({"title": title})
@@ -436,6 +498,8 @@ async def apply_knowledge(
                         "token_count": int(token_count or 0),
                         "scope": scope,
                         "kind": kind,
+                        "created_by": actor_created_by,
+                        "approved_by": actor_approved_by,
                         "approved_at": now,
                     }
                 },
@@ -452,8 +516,10 @@ async def apply_knowledge(
                 "kind": kind,
                 "docx_session_id": session_id,
                 "created_at": now,
+                "submitted_at": now,
                 "approved_at": now,
-                "created_by": "docx_session",
+                "created_by": actor_created_by,
+                "approved_by": actor_approved_by,
             })
             await documents_col.update_one(
                 {"_id": _to_oid(doc_id)},

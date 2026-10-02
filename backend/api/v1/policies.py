@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from core.rbac import Role, require_role
 from core.security import get_current_user
+from repositories.base import serialize_for_response
 from repositories.products import product_repo
 from schemas import (
     PriceListCreate,
@@ -371,4 +372,6 @@ async def list_pending(
 ):
     """Combined PendingApproval queue for PriceLists and DiscountPolicies."""
     items = await policy_service.list_pending_for_approval()
-    return items
+    # The service returns raw dicts (one ObjectId per row). Serialise
+    # them here so jsonable_encoder doesn't 500 on `id`/`_id`.
+    return [serialize_for_response(item) for item in items]
