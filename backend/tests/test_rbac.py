@@ -372,3 +372,307 @@ async def test_sales_role_returns_403_on_admin_portal_routes(protected_path):
         f"Sales role was accepted by {protected_path} "
         f"(got {res.status_code}, body: {res.text[:200]})"
     )
+
+
+# ---------------------------------------------------------------------------
+# Admin Portal RBAC matrix (per master spec table)
+#
+# For each protected action below, an allowed role must succeed and a
+# blocked role must get 403. The five actions covered:
+#   1. Upload a DOCX session        (SM + SYS allowed, PA blocked)
+#   2. Approve a DOCX session      (PA + SYS allowed, SM blocked)
+#   3. Approve a price-list policy (SM + SYS allowed, PA blocked)
+#   4. Rebuild the knowledge base   (PA + SYS allowed, SM blocked)
+#   5. Create a user               (SYS only, SM + PA blocked)
+# ---------------------------------------------------------------------------
+import io as _io
+from docx import Document as _Document
+from motor.motor_asyncio import AsyncIOMotorClient as _Aio
+
+
+def _tiny_docx_bytes(products: int = 1) -> bytes:
+    """Minimal valid DOCX accepted by the docx-session reader.
+
+    Mirrors the structure the reader requires: catalogue table with the
+    exact six columns it scans for (``SKU``, ``Tên sản phẩm``, ``Hãng``,
+    ``Danh mục``, ``Giá niêm yết (VND)``, ``Series``) plus a discount
+    policy table in PHẦN 3.
+    """
+    doc = _Document()
+    doc.add_heading("PHẦN 1 – CATALOGUE", level=1)
+    tbl = doc.add_table(rows=1, cols=6)
+    tbl.style = "Table Grid"
+    headers = ["SKU", "Tên sản phẩm", "Hãng", "Danh mục", "Giá niêm yết (VND)", "Series"]
+    for i, h in enumerate(headers):
+        tbl.rows[0].cells[i].text = h
+    for i in range(products):
+        row = tbl.add_row()
+        sku = f"RBAC-SKU-{i+1:03d}"
+        row.cells[0].text = sku
+        row.cells[1].text = f"RBAC test product {i+1}"
+        row.cells[2].text = "Apple"
+        row.cells[3].text = "phone"
+        row.cells[4].text = "25.000.000"
+        row.cells[5].text = "Test Series"
+    doc.add_heading("PHẦN 3 – CHÍNH SÁCH", level=1)
+    doc.add_paragraph("Chiết khấu theo số lượng | Phạm vi: Toàn hệ thống")
+    t = doc.add_table(rows=1, cols=3)
+    t.style = "Table Grid"
+    for i, t_h in enumerate(["Từ (SL)", "Đến (SL)", "Chiết khấu (%)"]):
+        t.rows[0].cells[i].text = t_h
+    for mn, mx, pct in [(1, 9, 0), (10, 19, 5), (20, 49, 9), (50, None, 13)]:
+        r = t.add_row()
+        r.cells[0].text = str(mn)
+        r.cells[1].text = str(mx) if mx is not None else ""
+        r.cells[2].text = str(pct)
+    buf = _io.BytesIO()
+    doc.save(buf)
+    return buf.getvalue()
+
+
+async def _wipe_docx_collections() -> None:
+    client = _Aio(settings.MONGODB_URI, serverSelectionTimeoutMS=5000)
+    db = client[settings.MONGODB_DATABASE]
+    for name in (
+        "docx_sessions", "document_versions", "documents",
+        "products", "price_lists", "discount_policies", "discount_tiers",
+        "combo_rules", "knowledge_snapshots", "audit_logs",
+    ):
+        await db[name].delete_many({})
+    client.close()
+
+
+async def _create_pending_session(client: httpx.AsyncClient, headers: dict) -> str:
+    """Create a pending DOCX session and return its id."""
+    files = {
+        "file": (
+            "rbac.docx",
+            _tiny_docx_bytes(products=1),
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        )
+    }
+    res = await client.post("/api/v1/docx-sessions", files=files, headers=headers)
+    assert res.status_code == 201, res.text
+    body = res.json()
+    assert body.get("ok") is True
+    return body["session"]["id"]
+
+
+# 1) Upload a DOCX session — SM + SYS allowed, PA blocked.
+@pytest.mark.asyncio
+async def test_rbac_docx_session_upload():
+    await _wipe_docx_collections()
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
+        # SM is allowed.
+        sm = (await _login(c, "sales_manager", "SalesMgr@2026"))["access_token"]
+        files = {
+            "file": (
+                "sm.docx",
+                _tiny_docx_bytes(),
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            )
+        }
+        res = await c.post(
+            "/api/v1/docx-sessions", files=files,
+            headers={"Authorization": f"Bearer {sm}"},
+        )
+        assert res.status_code == 201, res.text
+        # Reset before the next sub-test (only one pending allowed).
+        await _wipe_docx_collections()
+        # SYS is allowed.
+        sysadm = (await _login(c, "sysadmin", "SysAdm@2026"))["access_token"]
+        files = {
+            "file": (
+                "sys.docx",
+                _tiny_docx_bytes(),
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            )
+        }
+        res = await c.post(
+            "/api/v1/docx-sessions", files=files,
+            headers={"Authorization": f"Bearer {sysadm}"},
+        )
+        assert res.status_code == 201, res.text
+        # Reset again so the PA attempt doesn't see the SYS one as pending.
+        await _wipe_docx_collections()
+        # PA is blocked.
+        pa = (await _login(c, "product_admin", "ProdAdm@2026"))["access_token"]
+        files = {
+            "file": (
+                "pa.docx",
+                _tiny_docx_bytes(),
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            )
+        }
+        res = await c.post(
+            "/api/v1/docx-sessions", files=files,
+            headers={"Authorization": f"Bearer {pa}"},
+        )
+        assert res.status_code == 403, res.text
+        assert res.json().get("error", {}).get("code") == "INSUFFICIENT_ROLE"
+
+
+# 2) Approve a DOCX session — PA + SYS allowed, SM blocked.
+@pytest.mark.asyncio
+async def test_rbac_docx_session_approve():
+    await _wipe_docx_collections()
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
+        sm = (await _login(c, "sales_manager", "SalesMgr@2026"))
+        sm_token = sm["access_token"]
+        # SM creates a session; PA + SYS will try to approve it.
+        sid = await _create_pending_session(c, {"Authorization": f"Bearer {sm_token}"})
+
+        # SM is blocked from approving.
+        res = await c.post(
+            f"/api/v1/docx-sessions/{sid}/approve",
+            headers={"Authorization": f"Bearer {sm_token}"},
+        )
+        assert res.status_code == 403, res.text
+        assert res.json().get("error", {}).get("code") == "INSUFFICIENT_ROLE"
+
+        # PA is allowed.
+        pa = (await _login(c, "product_admin", "ProdAdm@2026"))["access_token"]
+        res = await c.post(
+            f"/api/v1/docx-sessions/{sid}/approve",
+            headers={"Authorization": f"Bearer {pa}"},
+        )
+        assert res.status_code == 200, res.text
+
+
+# 3) Approve a price-list policy — SM + SYS allowed, PA blocked.
+@pytest.mark.asyncio
+async def test_rbac_price_list_approve():
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
+        # PA creates a draft price list (this requires PA privileges).
+        pa = await _login(c, "product_admin", "ProdAdm@2026")
+        pa_token = pa["access_token"]
+        res = await c.post(
+            "/api/v1/policies/price-lists",
+            json={
+                "title": "RBAC test list",
+                "product_id": "rbac-test-product",
+                "list_price": 1.0,
+                "effective_from": "2026-01-01T00:00:00",
+            },
+            headers={"Authorization": f"Bearer {pa_token}"},
+        )
+        assert res.status_code == 201, res.text
+        policy_id = res.json()["id"]
+        # Submit so it can be approve/rejected.
+        res = await c.post(
+            f"/api/v1/policies/price-lists/{policy_id}/submit",
+            headers={"Authorization": f"Bearer {pa_token}"},
+        )
+        assert res.status_code == 200, res.text
+
+        # SM is allowed to approve (PA is not the creator).
+        sm = await _login(c, "sales_manager", "SalesMgr@2026")
+        sm_token = sm["access_token"]
+        res = await c.post(
+            f"/api/v1/policies/price-lists/{policy_id}/approve",
+            json={"decision": "reject", "note": "RBAC test reject"},
+            headers={"Authorization": f"Bearer {sm_token}"},
+        )
+        assert res.status_code == 200, res.text
+
+        # Re-create as PA, then try PA approval (must be 403 per spec).
+        res = await c.post(
+            "/api/v1/policies/price-lists",
+            json={
+                "title": "RBAC test list 2",
+                "product_id": "rbac-test-product-2",
+                "list_price": 1.0,
+                "effective_from": "2026-01-01T00:00:00",
+            },
+            headers={"Authorization": f"Bearer {pa_token}"},
+        )
+        assert res.status_code == 201, res.text
+        policy_id = res.json()["id"]
+        # Submit so PA can attempt (and fail) the approval step.
+        res = await c.post(
+            f"/api/v1/policies/price-lists/{policy_id}/submit",
+            headers={"Authorization": f"Bearer {pa_token}"},
+        )
+        assert res.status_code == 200, res.text
+        # Even though PA created the policy, the role lacks approval power.
+        res = await c.post(
+            f"/api/v1/policies/price-lists/{policy_id}/approve",
+            json={"decision": "reject", "note": "RBAC test reject"},
+            headers={"Authorization": f"Bearer {pa_token}"},
+        )
+        assert res.status_code == 403, res.text
+        assert res.json().get("error", {}).get("code") == "INSUFFICIENT_ROLE"
+
+
+# 4) Rebuild the knowledge base — PA + SYS allowed, SM blocked.
+@pytest.mark.asyncio
+async def test_rbac_knowledge_rebuild():
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
+        # PA is allowed.
+        pa = await _login(c, "product_admin", "ProdAdm@2026")
+        pa_token = pa["access_token"]
+        res = await c.post(
+            "/api/v1/knowledge-base/rebuild",
+            headers={"Authorization": f"Bearer {pa_token}"},
+        )
+        assert res.status_code == 200, res.text
+        # SM is blocked.
+        sm = await _login(c, "sales_manager", "SalesMgr@2026")
+        sm_token = sm["access_token"]
+        res = await c.post(
+            "/api/v1/knowledge-base/rebuild",
+            headers={"Authorization": f"Bearer {sm_token}"},
+        )
+        assert res.status_code == 403, res.text
+        assert res.json().get("error", {}).get("code") == "INSUFFICIENT_ROLE"
+
+
+# 5) Manage users — SYS only; SM and PA are blocked.
+@pytest.mark.asyncio
+async def test_rbac_user_create():
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
+        payload = {
+            "username": "rbac_user_blocked",
+            "email": "rbac_blocked@x.com",
+            "password": "Pwd123456",
+            "role": "SALES",
+        }
+        # PA blocked.
+        pa = await _login(c, "product_admin", "ProdAdm@2026")
+        res = await c.post(
+            "/api/v1/users/", json=payload,
+            headers={"Authorization": f"Bearer {pa['access_token']}"},
+        )
+        assert res.status_code == 403, res.text
+        assert res.json().get("error", {}).get("code") == "INSUFFICIENT_ROLE"
+        # SM blocked.
+        sm = await _login(c, "sales_manager", "SalesMgr@2026")
+        res = await c.post(
+            "/api/v1/users/", json=payload,
+            headers={"Authorization": f"Bearer {sm['access_token']}"},
+        )
+        assert res.status_code == 403, res.text
+        assert res.json().get("error", {}).get("code") == "INSUFFICIENT_ROLE"
+        # SYS allowed.
+        sysadm = await _login(c, "sysadmin", "SysAdm@2026")
+        res = await c.post(
+            "/api/v1/users/",
+            json={
+                **payload,
+                "username": "rbac_user_allowed",
+                "email": "rbac_allowed@x.com",
+            },
+            headers={"Authorization": f"Bearer {sysadm['access_token']}"},
+        )
+        assert res.status_code == 201, res.text
+        # cleanup
+        client = _Aio(settings.MONGODB_URI, serverSelectionTimeoutMS=5000)
+        await client[settings.MONGODB_DATABASE]["users"].delete_one(
+            {"username": "rbac_user_allowed"}
+        )
+        client.close()

@@ -2,7 +2,9 @@ import React from 'react';
 import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
 import { AdminLayout } from './components/AdminLayout';
 import { ProtectedRoute } from './components/ProtectedRoute';
-import { ADMIN_PORTAL_ROLES, ROLES, Role } from './roles';
+import { ROLES, Role } from './roles';
+import { canViewPage, canDo, Capability } from './permissions';
+import { useAuth } from './context/AuthContext';
 
 // Pages
 import { Login } from './pages/Login';
@@ -16,17 +18,32 @@ import { ApprovalQueue } from './pages/admin/ApprovalQueue';
 import { PolicyManager } from './pages/admin/PolicyManager';
 import { PolicyApproval } from './pages/admin/PolicyApproval';
 import { Ingestion } from './pages/admin/Ingestion';
+import { DocxSessions } from './pages/admin/DocxSessions';
 import { AISettings } from './pages/AISettings';
 import { QualityDashboard } from './pages/QualityDashboard';
 import { Users } from './pages/Users';
 import { ChangePassword } from './pages/ChangePassword';
 
-// RBAC: map each route to its allowed roles.
-// Read-only routes (Dashboard, Knowledge read) are open to every
-// authenticated user. Mutation routes are restricted.
-const ADMIN_ONLY: Role[] = [ROLES.SYSTEM_ADMIN];
-const ADMIN_OR_PRODUCT_ADMIN: Role[] = [ROLES.SYSTEM_ADMIN, ROLES.PRODUCT_ADMIN];
-const SM_OR_ADMIN: Role[] = [ROLES.SALES_MANAGER, ROLES.SYSTEM_ADMIN];
+// Route gate: reads the current user's role and asks the RBAC matrix
+// (permissions.ts) whether the role may view the page / perform the
+// action. Unauthorised visitors get the 403 page rendered by
+// <ProtectedRoute />.
+const Gate: React.FC<{
+  page: string;
+  action?: Capability;
+  children: React.ReactNode;
+}> = ({ page, action, children }) => {
+  const { user } = useAuth();
+  const role: Role | null = (user?.role as Role | undefined) ?? null;
+  const allowed = action
+    ? canDo(role, page, action) && canViewPage(role, page)
+    : canViewPage(role, page);
+  return (
+    <ProtectedRoute allowedRoles={allowed && role ? [role] : []}>
+      <AdminLayout>{children}</AdminLayout>
+    </ProtectedRoute>
+  );
+};
 
 export const App: React.FC = () => {
   return (
@@ -34,47 +51,38 @@ export const App: React.FC = () => {
       <Routes>
         <Route path="/login" element={<Login />} />
 
-        {/* Auth-only, any role */}
+        {/* Auth-only, any Admin Portal role */}
         <Route
           path="/dashboard"
           element={
-            <ProtectedRoute>
-              <AdminLayout>
-                <Dashboard />
-              </AdminLayout>
-            </ProtectedRoute>
+            <Gate page="dashboard">
+              <Dashboard />
+            </Gate>
           }
         />
         <Route
           path="/knowledge"
           element={
-            <ProtectedRoute allowedRoles={ADMIN_PORTAL_ROLES}>
-              <AdminLayout>
-                <Knowledge />
-              </AdminLayout>
-            </ProtectedRoute>
+            <Gate page="knowledge">
+              <Knowledge />
+            </Gate>
           }
         />
 
-        {                                                            }
         <Route
           path="/products"
           element={
-            <ProtectedRoute allowedRoles={ADMIN_PORTAL_ROLES}>
-              <AdminLayout>
-                <Products />
-              </AdminLayout>
-            </ProtectedRoute>
+            <Gate page="products">
+              <Products />
+            </Gate>
           }
         />
         <Route
           path="/categories"
           element={
-            <ProtectedRoute allowedRoles={ADMIN_PORTAL_ROLES}>
-              <AdminLayout>
-                <Categories />
-              </AdminLayout>
-            </ProtectedRoute>
+            <Gate page="categories">
+              <Categories />
+            </Gate>
           }
         />
 
@@ -82,84 +90,78 @@ export const App: React.FC = () => {
         <Route
           path="/documents"
           element={
-            <ProtectedRoute allowedRoles={ADMIN_OR_PRODUCT_ADMIN}>
-              <AdminLayout>
-                <DocumentManager />
-              </AdminLayout>
-            </ProtectedRoute>
+            <Gate page="documents">
+              <DocumentManager />
+            </Gate>
           }
         />
+        {/* Legacy ingestion (Excel/PDF/image) — SYS_ADMIN only. */}
         <Route
           path="/ingestion"
           element={
-            <ProtectedRoute allowedRoles={ADMIN_OR_PRODUCT_ADMIN}>
-              <AdminLayout>
-                <Ingestion />
-              </AdminLayout>
-            </ProtectedRoute>
+            <Gate page="ingestion">
+              <Ingestion />
+            </Gate>
+          }
+        />
+        {/* DOCX session upload + view — PA sees template+current,
+            SM+SYS upload. */}
+        <Route
+          path="/docx-sessions"
+          element={
+            <Gate page="docxSessions">
+              <DocxSessions />
+            </Gate>
           }
         />
         <Route
           path="/documents/queue"
           element={
-            <ProtectedRoute allowedRoles={[ROLES.SALES_MANAGER, ROLES.SYSTEM_ADMIN]}>
-              <AdminLayout>
-                <ApprovalQueue />
-              </AdminLayout>
-            </ProtectedRoute>
+            <Gate page="documentsQueue">
+              <ApprovalQueue />
+            </Gate>
           }
         />
         <Route
           path="/pricing"
           element={
-            <ProtectedRoute allowedRoles={ADMIN_OR_PRODUCT_ADMIN}>
-              <AdminLayout>
-                <PolicyManager />
-              </AdminLayout>
-            </ProtectedRoute>
+            <Gate page="pricing">
+              <PolicyManager />
+            </Gate>
           }
         />
         <Route
           path="/policies/queue"
           element={
-            <ProtectedRoute allowedRoles={[ROLES.SALES_MANAGER, ROLES.SYSTEM_ADMIN]}>
-              <AdminLayout>
-                <PolicyApproval />
-              </AdminLayout>
-            </ProtectedRoute>
+            <Gate page="policyApproval">
+              <PolicyApproval />
+            </Gate>
           }
         />
         {/* System Admin only */}
         <Route
           path="/ai-settings"
           element={
-            <ProtectedRoute allowedRoles={ADMIN_ONLY}>
-              <AdminLayout>
-                <AISettings />
-              </AdminLayout>
-            </ProtectedRoute>
+            <Gate page="aiSettings">
+              <AISettings />
+            </Gate>
           }
         />
         <Route
           path="/users"
           element={
-            <ProtectedRoute allowedRoles={ADMIN_ONLY}>
-              <AdminLayout>
-                <Users />
-              </AdminLayout>
-            </ProtectedRoute>
+            <Gate page="users">
+              <Users />
+            </Gate>
           }
         />
 
-        {                                                                      }
         <Route
           path="/quality"
           element={
-            <ProtectedRoute allowedRoles={SM_OR_ADMIN}>
-              <AdminLayout>
-                <QualityDashboard />
-              </AdminLayout>
-            </ProtectedRoute>
+            <Gate page="quality">
+              <QualityDashboard />
+            </Gate>
           }
         />
 
@@ -167,11 +169,9 @@ export const App: React.FC = () => {
         <Route
           path="/change-password"
           element={
-            <ProtectedRoute>
-              <AdminLayout>
-                <ChangePassword />
-              </AdminLayout>
-            </ProtectedRoute>
+            <Gate page="changePassword">
+              <ChangePassword />
+            </Gate>
           }
         />
 

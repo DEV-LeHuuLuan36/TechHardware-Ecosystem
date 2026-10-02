@@ -16,10 +16,12 @@ import {
   KeyRound,
   ShieldAlert,
   BarChartHorizontal,
+  Upload,
 } from 'lucide-react';
 import { useAuth, Role } from '../context/AuthContext';
 import { ErrorBoundary } from './ErrorBoundary';
 import { useTranslation, useLocaleSwitch } from '../context/I18nContext';
+import { canViewPage } from '../permissions';
 
 interface AdminLayoutProps {
   children: React.ReactNode;
@@ -30,42 +32,35 @@ interface NavItem {
   nameKey: string;
   path: string;
   icon: React.ComponentType<{ className?: string }>;
-  allowedRoles: Role[];
+  /** Page key used in the central RBAC matrix (permissions.ts). */
+  page: string;
+  /** Roles that see this entry even if the RBAC matrix hasn't been
+   *  loaded yet. The actual gate is `canViewPage(user.role, page)`. */
+  alwaysVisible?: boolean;
 }
 
-// RBAC: each nav item is gated by allowedRoles. The SALES user sees
-// only items they can read; SYSTEM_ADMIN sees everything.
+// RBAC: each nav item is gated by `canViewPage(user.role, page)` against
+// the central permissions matrix. SALES users are excluded globally
+// inside <ProtectedRoute /> and never reach this layout.
 const NAV_ITEMS: NavItem[] = [
-  { nameKey: 'layout.navDashboard', path: '/dashboard', icon: LayoutDashboard,
-    allowedRoles: ['SALES', 'PRODUCT_ADMIN', 'SALES_MANAGER', 'SYSTEM_ADMIN'] },
-  { nameKey: 'layout.navProducts', path: '/products', icon: Cpu,
-    allowedRoles: ['SALES', 'PRODUCT_ADMIN', 'SALES_MANAGER', 'SYSTEM_ADMIN'] },
-  { nameKey: 'layout.navCategories', path: '/categories', icon: FolderTree,
-    allowedRoles: ['SALES', 'PRODUCT_ADMIN', 'SALES_MANAGER', 'SYSTEM_ADMIN'] },
-  { nameKey: 'layout.navPricing', path: '/pricing', icon: BadgePercent,
-    allowedRoles: ['PRODUCT_ADMIN', 'SYSTEM_ADMIN'] },
-  { nameKey: 'layout.navPolicyApproval', path: '/policies/queue', icon: ShieldAlert,
-    allowedRoles: ['SALES_MANAGER', 'SYSTEM_ADMIN'] },
-  { nameKey: 'layout.navKnowledge', path: '/knowledge', icon: Database,
-    allowedRoles: ['SALES', 'PRODUCT_ADMIN', 'SALES_MANAGER', 'SYSTEM_ADMIN'] },
-  { nameKey: 'layout.navDocuments', path: '/documents', icon: FileText,
-    allowedRoles: ['PRODUCT_ADMIN', 'SYSTEM_ADMIN'] },
-  { nameKey: 'layout.navIngestion', path: '/ingestion', icon: FileSpreadsheet,
-    allowedRoles: ['PRODUCT_ADMIN', 'SYSTEM_ADMIN'] },
-  { nameKey: 'layout.navApprovalQueue', path: '/documents/queue', icon: ShieldAlert,
-    allowedRoles: ['SALES_MANAGER', 'SYSTEM_ADMIN'] },
-  { nameKey: 'layout.navAiSettings', path: '/ai-settings', icon: Bot,
-    allowedRoles: ['SYSTEM_ADMIN'] },
-  { nameKey: 'layout.navQuality', path: '/quality', icon: BarChartHorizontal,
-    allowedRoles: ['SALES_MANAGER', 'SYSTEM_ADMIN'] },
-  { nameKey: 'layout.navUsers', path: '/users', icon: Users,
-    allowedRoles: ['SYSTEM_ADMIN'] },
+  { nameKey: 'layout.navDashboard', path: '/dashboard', icon: LayoutDashboard, page: 'dashboard' },
+  { nameKey: 'layout.navProducts', path: '/products', icon: Cpu, page: 'products' },
+  { nameKey: 'layout.navCategories', path: '/categories', icon: FolderTree, page: 'categories' },
+  { nameKey: 'layout.navPricing', path: '/pricing', icon: BadgePercent, page: 'pricing' },
+  { nameKey: 'layout.navPolicyApproval', path: '/policies/queue', icon: ShieldAlert, page: 'policyApproval' },
+  { nameKey: 'layout.navKnowledge', path: '/knowledge', icon: Database, page: 'knowledge' },
+  { nameKey: 'layout.navDocuments', path: '/documents', icon: FileText, page: 'documents' },
+  { nameKey: 'layout.navDocxSessions', path: '/docx-sessions', icon: Upload, page: 'docxSessions' },
+  { nameKey: 'layout.navIngestion', path: '/ingestion', icon: FileSpreadsheet, page: 'ingestion' },
+  { nameKey: 'layout.navApprovalQueue', path: '/documents/queue', icon: ShieldAlert, page: 'documentsQueue' },
+  { nameKey: 'layout.navAiSettings', path: '/ai-settings', icon: Bot, page: 'aiSettings' },
+  { nameKey: 'layout.navQuality', path: '/quality', icon: BarChartHorizontal, page: 'quality' },
+  { nameKey: 'layout.navUsers', path: '/users', icon: Users, page: 'users' },
 ];
 
 // A4 — /compatibility removed entirely. The page was hand-curated
 // Vietnamese content (charger wattage, watch band sizes, cable types,
 // warranty types) that duplicated the rules already enforced by the
-                                                                      
 // copy and the live rule set, which is exactly what the master
 // context called out as the reason to delete.
 
@@ -85,9 +80,9 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({ children }) => {
 
   const isActive = (path: string) => location.pathname === path;
 
-  const visibleNav = NAV_ITEMS.filter((item) => hasRole(...item.allowedRoles));
+  const userRole = (user?.role ?? null) as Role | null;
+  const visibleNav = NAV_ITEMS.filter((item) => canViewPage(userRole, item.page));
 
-                                                                    
   // mirrors the canonical ``Role`` enum values from the backend.
   const ROLE_LABEL: Record<Role, string> = {
     SALES: 'SALES',

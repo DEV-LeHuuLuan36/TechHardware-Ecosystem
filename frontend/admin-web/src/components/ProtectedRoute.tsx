@@ -69,6 +69,9 @@ const SalesRoleNotice: React.FC = () => {
           {t('errors.salesUseSalesPortalTitle')}
         </h1>
         <p className="text-sm text-slate-400">{t('errors.salesUseSalesPortalBody')}</p>
+        <p className="text-xs text-slate-500">
+          {t('errors.salesUseSalesPortalChangePasswordHint')}
+        </p>
         <a
           href={SALES_PORTAL_URL}
           target="_blank"

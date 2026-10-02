@@ -237,7 +237,10 @@ async def decide_version(
     doc_id: str,
     version_id: str,
     payload: ApprovalDecision,
-    actor: dict = Depends(require_role(Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
+    # Legacy document approval queue: PRODUCT_ADMIN + SYSTEM_ADMIN.
+    # SALES_MANAGER is NOT permitted to approve these (they only
+    # see status, per the RBAC matrix in master context).
+    actor: dict = Depends(require_role(Role.PRODUCT_ADMIN, Role.SYSTEM_ADMIN)),
 ):
     """Approve or reject a pending version."""
     return DocumentVersionResponse(
@@ -257,7 +260,8 @@ async def expire_version(
     doc_id: str,
     version_id: str,
     payload: ExpireRequest,
-    actor: dict = Depends(require_role(Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
+    # Same matrix as approve above.
+    actor: dict = Depends(require_role(Role.PRODUCT_ADMIN, Role.SYSTEM_ADMIN)),
 ):
     """Expire an Approved version."""
     return DocumentVersionResponse(
