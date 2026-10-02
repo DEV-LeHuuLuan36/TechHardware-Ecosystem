@@ -104,11 +104,17 @@ async def apply_products(
         if not product.variants:
             continue
         canonical = product.variants[0]
-        # The root SKU is keyed on the first variant's SKU. Mã sản
-        # phẩm / product_code are stamped on the doc but kept as a
-        # secondary matching key so two product groups in the same
-        # catalogue don't collide on a missing leading SKU.
-        canonical_sku = _safe(canonical.sku)
+        # The product-group key is the Mã sản phẩm (product_code)
+        # when the catalogue carries it. Falling back to the first
+        # variant's SKU keeps the legacy path working for catalogues
+        # without the column. Either way we upsert one product doc
+        # per group, so a re-apply with the same payload does not
+        # double the row count.
+        canonical_sku = (
+            _safe(product.product_code)
+            if product.product_code
+            else _safe(canonical.sku)
+        )
         if not canonical_sku:
             continue
         warranty_type = _warranty_type_from_market(canonical.region)
