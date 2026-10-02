@@ -1,0 +1,492 @@
+"""Idempotent application of an Approved session to the live DB.
+
+Each ``apply_*`` function takes the relevant slice of
+:class:`CatalogueData` and writes it to the appropriate collections.
+
+Idempotency strategy:
+
+- Products: upsert by ``sku`` (root-level) — variants are matched by
+  ``variant_sku``. A non-empty ``current_session_id`` filter on the
+  product means the row is "in the current version". When the new
+  session is applied we mark every product with
+  ``current_session_id == previous_session_id`` as
+  ``current_session_id == None`` BEFORE the upsert, so products
+  absent from the new session end up out-of-current but still
+  present in the catalogue (mục 4: "không xóa").
+- Price lists: we write one ``price_lists`` row per (product_id,
+  variant_sku) that has a ``promo_price`` within its window. We
+  tag each row with ``session_id`` so it can be traced.
+- Discount policy: we keep a single active policy (the one
+  attached to the current session) and replace its tiers. The
+  policy row's title is deterministic so a re-apply is a no-op.
+- Combos: upsert by (main, accessory) within the session.
+- Knowledge: one ``document_versions`` row per (title, scope)
+  with ``docx_session_id`` set, status ``Approved``. Old session's
+  rows get a ``Superseded`` status update from
+``service._supersede_knowledge_for_session`` after the apply.
+
+No Mongo transactions are used because the demo deployment does
+not run a replica set; the writes are sequenced so a partial
+failure leaves the system in a state that can be re-applied
+without duplication.
+"""
+
+from __future__ import annotations
+
+import logging
+from datetime import datetime
+from typing import Any, Dict, List, Optional
+
+from bson import ObjectId
+from core.database import get_database
+
+from .reader import (
+    CatalogueData,
+    ComboRow,
+    DiscountTier,
+    GuideRow,
+    OtherDocRow,
+    PolicyRow,
+    ProductRow,
+    VariantRow,
+)
+
+logger = logging.getLogger(__name__)
+
+
+def _utcnow() -> datetime:
+    return datetime.utcnow()
+
+
+def _safe(value: Any, default: str = "") -> str:
+    return default if value is None else str(value)
+
+
+# ---------------------------------------------------------------------------
+# Products
+# ---------------------------------------------------------------------------
+async def apply_products(
+    products: List[ProductRow], *, session_id: str
+) -> Dict[str, int]:
+    """Upsert products + variants keyed by SKU, attach to the new session.
+
+    Returns ``{"upserted": N, "variants": M}`` for the report."""
+    if not products:
+        return {"upserted": 0, "variants": 0}
+
+    db = get_database()
+    products_col = db["products"]
+
+    # Mark all products currently attached to any session as
+    # "out of current version" BEFORE the upsert. Products that
+    # the new session re-asserts will be flipped back to
+    # current_session_id == session_id below.
+    await products_col.update_many(
+        {"current_session_id": {"$ne": None}},
+        {"$set": {"current_session_id": None}},
+    )
+
+    upserted = 0
+    variants_total = 0
+    now = _utcnow()
+
+    for product in products:
+        for variant in product.variants:
+            sku = _safe(variant.sku)
+            if not sku:
+                continue
+            doc = {
+                "sku": sku,
+                "name": _safe(variant.product_name),
+                "brand": _safe(variant.brand),
+                "category_id": _safe(variant.category),
+                "model_family": _safe(product.series or variant.series),
+                "slug": _slugify(f"{variant.product_name}-{sku}"),
+                "price": float(variant.list_price or 0.0),
+                "status": (
+                    "Active" if (variant.sale_status or "Đang bán") != "Ngưng bán"
+                    else "Discontinued"
+                ),
+                "warranty": {
+                    "months": int(variant.warranty_months or 0) or None,
+                },
+                "variants": [_variant_to_dict(variant)],
+                "extra_attrs": dict(variant.extra_attrs or {}),
+                "current_session_id": session_id,
+                "updated_at": now,
+            }
+            existing = await products_col.find_one({"sku": sku})
+            if existing:
+                # Preserve the original _id; merge the variant with
+                # any existing variants of the same SKU.
+                merged_variants = list(existing.get("variants") or [])
+                merged_variants = [
+                    v for v in merged_variants
+                    if not (isinstance(v, dict) and v.get("variant_sku") == sku)
+                ]
+                merged_variants.append(_variant_to_dict(variant))
+                await products_col.update_one(
+                    {"_id": existing["_id"]},
+                    {"$set": {**doc, "variants": merged_variants}},
+                )
+            else:
+                await products_col.insert_one(doc)
+            upserted += 1
+            variants_total += 1
+
+    return {"upserted": upserted, "variants": variants_total}
+
+
+def _variant_to_dict(v: VariantRow) -> Dict[str, Any]:
+    return {
+        "variant_sku": _safe(v.sku),
+        "storage": _safe(v.storage) or None,
+        "color": _safe(v.color) or None,
+        "region": _safe(v.region) or None,
+        "price": float(v.list_price or 0.0),
+        "stock_qty": int(v.stock) if v.stock is not None else 0,
+        "specs": {
+            k: v
+            for k, v in {
+                "screen": v.screen,
+                "chip": v.chip,
+                "ram": v.ram,
+                "camera_rear": v.camera_rear,
+                "battery": v.battery,
+                "fast_charging": v.fast_charging,
+                "os": v.os,
+            }.items()
+            if v
+        },
+        "warranty_months": int(v.warranty_months) if v.warranty_months is not None else None,
+    }
+
+
+def _slugify(value: str) -> str:
+    import re
+    value = (value or "").lower()
+    value = re.sub(r"[^a-z0-9]+", "-", value)
+    value = re.sub(r"-+", "-", value).strip("-")
+    return value or "product"
+
+
+# ---------------------------------------------------------------------------
+# Price lists (promo prices for variants in the session)
+# ---------------------------------------------------------------------------
+async def apply_price_lists(
+    products: List[ProductRow], *, session_id: str
+) -> Dict[str, int]:
+    """Write one ``price_lists`` row per variant with a promo price.
+
+    Idempotent: rows are upserted on
+    ``(session_id, variant_sku)`` — re-running yields no duplicates.
+    """
+    db = get_database()
+    pl_col = db["price_lists"]
+    products_col = db["products"]
+    written = 0
+    now = _utcnow()
+
+    for product in products:
+        for variant in product.variants:
+            if variant.promo_price is None:
+                continue
+            sku = _safe(variant.sku)
+            if not sku:
+                continue
+            product_doc = await products_col.find_one({"sku": sku})
+            product_id = (
+                str(product_doc["_id"]) if product_doc else None
+            )
+            from_value = variant.promo_from
+            to_value = variant.promo_to
+            if isinstance(from_value, str):
+                try:
+                    from_value = datetime.fromisoformat(from_value)
+                except Exception:
+                    from_value = None
+            if isinstance(to_value, str):
+                try:
+                    to_value = datetime.fromisoformat(to_value)
+                except Exception:
+                    to_value = None
+            doc = {
+                "session_id": session_id,
+                "variant_sku": sku,
+                "product_id": product_id,
+                "list_price": float(variant.list_price or 0.0),
+                "promo_price": float(variant.promo_price),
+                "effective_from": from_value,
+                "effective_to": to_value,
+                "status": "Approved",
+                "version_no": 1,
+                "created_at": now,
+            }
+            await pl_col.update_one(
+                {"session_id": session_id, "variant_sku": sku},
+                {"$set": doc},
+                upsert=True,
+            )
+            written += 1
+
+    return {"written": written}
+
+
+# ---------------------------------------------------------------------------
+# Discount policy (single, session-scoped, idempotent on title)
+# ---------------------------------------------------------------------------
+async def apply_discount_policy(
+    tiers: List[DiscountTier], *, session_id: str
+) -> Dict[str, Any]:
+    """Replace the active discount policy for this session.
+
+    Tiers are kept on a deterministic policy whose title includes
+    the session id — that gives us idempotency without depending
+    on stable ObjectIds.
+    """
+    if not tiers:
+        return {"policy_id": None, "tiers": 0}
+
+    db = get_database()
+    dp_col = db["discount_policies"]
+    dt_col = db["discount_tiers"]
+    now = _utcnow()
+
+    title = f"Phiên #{session_id[-6:]} – Chiết khấu theo số lượng"
+    policy_doc = {
+        "title": title,
+        "code": f"SESSION-{session_id[-6:].upper()}",
+        "status": "Approved",
+        "effective_from": now,
+        "effective_to": None,
+        "product_ids": [],
+        "category_ids": [],
+        "session_id": session_id,
+        "created_at": now,
+    }
+    existing = await dp_col.find_one({"session_id": session_id})
+    if existing:
+        await dp_col.update_one(
+            {"_id": existing["_id"]},
+            {"$set": policy_doc},
+        )
+        policy_id = existing["_id"]
+    else:
+        result = await dp_col.insert_one(policy_doc)
+        policy_id = result.inserted_id
+
+    await dt_col.delete_many({"session_id": session_id})
+    if tiers:
+        await dt_col.insert_many([
+            {
+                "discount_policy_id": policy_id,
+                "session_id": session_id,
+                "min_qty": int(t.min_qty),
+                "max_qty": (
+                    int(t.max_qty) if t.max_qty is not None else None
+                ),
+                "percent": float(t.percent),
+                "created_at": now,
+            }
+            for t in tiers
+        ])
+
+    return {"policy_id": str(policy_id), "tiers": len(tiers)}
+
+
+# ---------------------------------------------------------------------------
+# Combos
+# ---------------------------------------------------------------------------
+async def apply_combos(
+    combos: List[ComboRow], *, session_id: str
+) -> Dict[str, int]:
+    if not combos:
+        return {"written": 0}
+
+    db = get_database()
+    cr_col = db["combo_rules"]
+    now = _utcnow()
+    written = 0
+    for c in combos:
+        main = _safe(c.main)
+        accessory = _safe(c.accessory)
+        if not main or not accessory:
+            continue
+        await cr_col.update_one(
+            {"session_id": session_id, "main": main, "accessory": accessory},
+            {
+                "$set": {
+                    "main": main,
+                    "accessory": accessory,
+                    "percent": float(c.percent),
+                    "effective_from": c.effective_from,
+                    "effective_to": c.effective_to,
+                    "session_id": session_id,
+                    "updated_at": now,
+                },
+                "$setOnInsert": {"created_at": now},
+            },
+            upsert=True,
+        )
+        written += 1
+    return {"written": written}
+
+
+# ---------------------------------------------------------------------------
+# Knowledge (guides / policies / others -> documents + document_versions)
+# ---------------------------------------------------------------------------
+async def apply_knowledge(
+    guides: List[GuideRow],
+    policies: List[PolicyRow],
+    others: List[OtherDocRow],
+    *,
+    session_id: str,
+) -> Dict[str, int]:
+    """One Approved document_version per (kind, title, scope) attached
+    to ``session_id``. Existing rows for this session are kept (so
+    re-applying a re-approve does not duplicate)."""
+    if not guides and not policies and not others:
+        return {"written": 0}
+
+    db = get_database()
+    documents_col = db["documents"]
+    versions_col = db["document_versions"]
+    now = _utcnow()
+    written = 0
+
+    async def _ensure_doc(*, title: str, group_id: Optional[str] = None) -> str:
+        existing = await documents_col.find_one({"title": title})
+        if existing:
+            return str(existing["_id"])
+        result = await documents_col.insert_one({
+            "title": title,
+            "file_type": "docx",
+            "group_id": group_id,
+            "latest_version_no": 0,
+            "latest_status": "Approved",
+            "created_at": now,
+        })
+        return str(result.inserted_id)
+
+    async def _write_version(
+        *,
+        doc_id: str,
+        kind: str,
+        title: str,
+        scope: str,
+        content: str,
+        token_count: int,
+    ) -> None:
+        existing = await versions_col.find_one({
+            "docx_session_id": session_id,
+            "document_id": doc_id,
+        })
+        if existing is not None:
+            await versions_col.update_one(
+                {"_id": existing["_id"]},
+                {
+                    "$set": {
+                        "status": "Approved",
+                        "title": title,
+                        "content_text": content,
+                        "token_count": int(token_count or 0),
+                        "scope": scope,
+                        "kind": kind,
+                        "approved_at": now,
+                    }
+                },
+            )
+        else:
+            await versions_col.insert_one({
+                "document_id": doc_id,
+                "version_no": 1,
+                "status": "Approved",
+                "title": title,
+                "content_text": content,
+                "token_count": int(token_count or 0),
+                "scope": scope,
+                "kind": kind,
+                "docx_session_id": session_id,
+                "created_at": now,
+                "approved_at": now,
+                "created_by": "docx_session",
+            })
+            await documents_col.update_one(
+                {"_id": _to_oid(doc_id)},
+                {"$set": {"latest_version_no": 1, "latest_status": "Approved"}},
+            )
+
+    for g in guides:
+        title = _safe(g.title) or "Cẩm nang"
+        scope = _safe(g.scope) or "Chung"
+        body = "\n".join(
+            f"{k}: {v}" for k, v in (g.sections or {}).items()
+        )
+        if not body:
+            body = title
+        doc_id = await _ensure_doc(title=title, group_id=f"guide:{scope}")
+        tokens = _approx_tokens(body)
+        await _write_version(
+            doc_id=doc_id,
+            kind="guide",
+            title=title,
+            scope=scope,
+            content=body,
+            token_count=tokens,
+        )
+        written += 1
+
+    for p in policies:
+        if p.is_discount:
+            continue
+        title = _safe(p.title) or "Chính sách"
+        scope = _safe(p.scope) or "Toàn hệ thống"
+        body = p.content or title
+        doc_id = await _ensure_doc(title=title, group_id=f"policy:{scope}")
+        tokens = _approx_tokens(body)
+        await _write_version(
+            doc_id=doc_id,
+            kind="policy",
+            title=title,
+            scope=scope,
+            content=body,
+            token_count=tokens,
+        )
+        written += 1
+
+    for o in others:
+        title = _safe(o.title) or "Tài liệu khác"
+        body = o.content or title
+        doc_id = await _ensure_doc(title=title, group_id="other")
+        tokens = _approx_tokens(body)
+        await _write_version(
+            doc_id=doc_id,
+            kind="other",
+            title=title,
+            scope="Toàn hệ thống",
+            content=body,
+            token_count=tokens,
+        )
+        written += 1
+
+    return {"written": written}
+
+
+def _to_oid(value: Any) -> Any:
+    try:
+        return ObjectId(str(value))
+    except Exception:
+        return value
+
+
+def _approx_tokens(text: str) -> int:
+    """Rough token estimate (chars / 4) for newly-injected knowledge.
+
+    The next knowledge rebuild will backfill the real
+    ``LocalLlamaTokenizer.count`` value when the snapshot is
+    rebuilt. Until then we use a stable lower bound so the
+    total_tokens accounting in the snapshot is never negative.
+    """
+    if not text:
+        return 0
+    return max(1, len(text) // 4)

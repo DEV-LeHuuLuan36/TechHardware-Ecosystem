@@ -94,8 +94,23 @@ async def update_product(product_id: str, product_in: ProductUpdate, user: dict 
 
 @router.delete("/{product_id}")
 async def delete_product(product_id: str, user: dict = Depends(require_admin)):
-    success = await product_repo.delete(product_id)
-    if not success:
-        raise HTTPException(status_code=404, detail="Product not found")
-    ai_service.refresh_context()
-    return {"message": "Product deleted successfully"}
+    """Product deletion is permanently blocked.
+
+    The product catalogue is now driven by an Approved DOCX session;
+    removing products by hand would desynchronise the catalogue from
+    the session. Use the next session to set ``sale_status=Ngưng bán``
+    instead (mục 1.10 of the master doc)."""
+    raise HTTPException(
+        status_code=status.HTTP_409_CONFLICT,
+        detail={
+            "error": {
+                "code": "PRODUCT_DELETE_BLOCKED",
+                "message": (
+                    "Không thể xóa sản phẩm. Hãy đánh dấu "
+                    "'Ngưng bán' trong phiên tài liệu tiếp theo. "
+                    "/ Product deletion is blocked. Mark 'Ngưng bán' in the next DOCX session."
+                ),
+                "detail": {"product_id": product_id},
+            }
+        },
+    )

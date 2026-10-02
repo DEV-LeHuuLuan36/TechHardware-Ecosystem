@@ -23,6 +23,8 @@ from api.v1.documents import router as documents_router
 from api.v1.ai import router as ai_router
 from api.v1.health import router as health_router
 from api.v1.audit_logs import router as audit_logs_router
+from api.v1.docx_sessions import router as docx_sessions_router
+from api.v1.knowledge_base import router as knowledge_base_router
 from api.v1.policies import router as policies_router
 from api.v1.ingestion import router as ingestion_router
 from api.v1.ingestion_policy import router as ingestion_policy_router
@@ -259,6 +261,8 @@ app.include_router(pricing_router, prefix=api_v1_prefix)
 app.include_router(knowledge_router, prefix=api_v1_prefix)
 app.include_router(documents_router, prefix=api_v1_prefix)
 app.include_router(ai_router, prefix=api_v1_prefix)
+app.include_router(docx_sessions_router, prefix=api_v1_prefix)
+app.include_router(knowledge_base_router, prefix=api_v1_prefix)
 app.include_router(audit_logs_router, prefix=api_v1_prefix)
 app.include_router(policies_router, prefix=api_v1_prefix)
 app.include_router(ingestion_router, prefix=api_v1_prefix)
