@@ -629,6 +629,13 @@ export interface DocxPreviewResponse {
     discount_tier_count_delta: number;
     combos_count_delta: number;
   };
+  /** Optional supporting files attached to the session (mục 1a). */
+  attached_documents?: Array<{
+    title: string;
+    filename: string;
+    size_bytes: number;
+    content_text: string;
+  }>;
 }
 
 export interface KBOverviewResponse {
@@ -692,18 +699,20 @@ export interface KBPreviewContextResponse {
 }
 
 export const docxSessionsAPI = {
-  preview: (file: File, sessionName?: string) => {
+  preview: (file: File, sessionName?: string, attached?: File[]) => {
     const fd = new FormData();
     fd.append('file', file);
     if (sessionName) fd.append('session_name', sessionName);
+    (attached || []).forEach((f) => fd.append('attached_documents', f));
     return api.post<DocxPreviewResponse>('/docx-sessions/preview', fd, {
       headers: { 'Content-Type': 'multipart/form-data' },
     });
   },
-  submit: (file: File, sessionName?: string) => {
+  submit: (file: File, sessionName?: string, attached?: File[]) => {
     const fd = new FormData();
     fd.append('file', file);
     if (sessionName) fd.append('session_name', sessionName);
+    (attached || []).forEach((f) => fd.append('attached_documents', f));
     return api.post<{ ok: boolean; session: DocxSessionSummary }>(
       '/docx-sessions',
       fd,

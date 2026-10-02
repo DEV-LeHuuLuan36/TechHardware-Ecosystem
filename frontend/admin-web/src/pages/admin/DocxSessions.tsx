@@ -30,6 +30,7 @@ export const DocxSessions: React.FC = () => {
   const canUpload = canDo(user?.role, 'docxSessions', 'upload');
 
   const [file, setFile] = useState<File | null>(null);
+  const [attachedFiles, setAttachedFiles] = useState<File[]>([]);
   const [sessionName, setSessionName] = useState('');
   const [preview, setPreview] = useState<DocxPreviewResponse | null>(null);
   const [busy, setBusy] = useState(false);
@@ -37,13 +38,22 @@ export const DocxSessions: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const [submittedNo, setSubmittedNo] = useState<number | null>(null);
 
+  const MAX_ATTACH = 10;
+  const MAX_ATTACH_BYTES = 10 * 1024 * 1024;
+  const ALLOWED_EXT = ['.pdf', '.docx', '.txt', '.md'];
+  const tooBig = attachedFiles.some((f) => f.size > MAX_ATTACH_BYTES);
+  const badExt = attachedFiles.some(
+    (f) => !ALLOWED_EXT.some((ext) => f.name.toLowerCase().endsWith(ext))
+  );
+  const attachDisabled = attachedFiles.length > MAX_ATTACH || tooBig || badExt;
+
   const handlePreview = async () => {
     if (!file) return;
     setBusy(true);
     setError(null);
     setSubmittedNo(null);
     try {
-      const { data } = await docxSessionsAPI.preview(file);
+      const { data } = await docxSessionsAPI.preview(file, sessionName || undefined, attachedFiles);
       setPreview(data);
     } catch (e: any) {
       const cat = getErrorCategory(e);
@@ -58,11 +68,12 @@ export const DocxSessions: React.FC = () => {
     setSubmitting(true);
     setError(null);
     try {
-      const { data } = await docxSessionsAPI.submit(file, sessionName || undefined);
+      const { data } = await docxSessionsAPI.submit(file, sessionName || undefined, attachedFiles);
       if (data?.ok && data.session) {
         setSubmittedNo(data.session.session_no || 0);
         setPreview(null);
         setFile(null);
+        setAttachedFiles([]);
         setSessionName('');
       } else {
         setError(getErrorMessage(data, t('docxSessions.submitError')));
@@ -152,8 +163,51 @@ export const DocxSessions: React.FC = () => {
                 file:rounded-md file:border-0 file:text-sm file:font-medium
                 file:bg-cyan-500/15 file:text-cyan-300 hover:file:bg-cyan-500/25"
             />
+            <label className="block text-xs font-medium text-slate-300 mt-3">
+              {t('docxSessions.attachedLabel', { max: String(MAX_ATTACH) })}
+            </label>
+            <input
+              type="file"
+              multiple
+              accept=".pdf,.docx,.txt,.md"
+              onChange={e => {
+                const next = Array.from(e.target.files || []);
+                setAttachedFiles(next);
+                setPreview(null);
+              }}
+              className="block w-full text-sm text-slate-300
+                file:mr-3 file:py-2 file:px-4
+                file:rounded-md file:border-0 file:text-sm file:font-medium
+                file:bg-slate-700 file:text-slate-200 hover:file:bg-slate-600"
+            />
+            {attachedFiles.length > 0 && (
+              <ul className="mt-2 space-y-1 text-[11px] text-slate-400">
+                {attachedFiles.map((f) => (
+                  <li key={f.name} className="flex items-center gap-2">
+                    <FileText size={12} className="text-cyan-400" />
+                    <span className="font-mono">{f.name}</span>
+                    <span>({Math.round(f.size / 1024)} KB)</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {attachedFiles.length > MAX_ATTACH && (
+              <p className="text-rose-400 text-[11px] mt-1">
+                {t('docxSessions.attachedTooMany', { max: String(MAX_ATTACH) })}
+              </p>
+            )}
+            {tooBig && (
+              <p className="text-rose-400 text-[11px] mt-1">
+                {t('docxSessions.attachedTooLarge', { mb: '10' })}
+              </p>
+            )}
+            {badExt && (
+              <p className="text-rose-400 text-[11px] mt-1">
+                {t('docxSessions.attachedBadExt')}
+              </p>
+            )}
             <button
-              disabled={!file || busy}
+              disabled={!file || busy || attachDisabled}
               onClick={handlePreview}
               className="rounded-md bg-cyan-600 hover:bg-cyan-500 disabled:bg-slate-700 text-white text-sm font-medium px-4 py-2 inline-flex items-center gap-2"
             >
@@ -203,6 +257,23 @@ export const DocxSessions: React.FC = () => {
               <ul className="text-xs text-rose-200/80 mt-2 space-y-1 max-h-40 overflow-y-auto">
                 {preview.errors.slice(0, 20).map((e, i) => (
                   <li key={i}>Row {e.row} · {e.column} — {e.message}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {preview.attached_documents && preview.attached_documents.length > 0 && (
+            <div className="rounded-md bg-cyan-500/10 border border-cyan-500/30 p-3 space-y-1">
+              <p className="text-cyan-300 text-sm font-medium">
+                {t('docxSessions.attachedPreview', {
+                  count: String(preview.attached_documents.length),
+                })}
+              </p>
+              <ul className="text-xs text-cyan-200/80 space-y-1 max-h-40 overflow-y-auto">
+                {preview.attached_documents.map((d, i) => (
+                  <li key={i}>
+                    {d.title} <span className="text-slate-500">— {d.filename} ({Math.round((d.size_bytes || 0) / 1024)} KB)</span>
+                  </li>
                 ))}
               </ul>
             </div>

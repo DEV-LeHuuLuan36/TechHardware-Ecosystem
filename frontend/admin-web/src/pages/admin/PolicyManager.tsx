@@ -257,24 +257,12 @@ export const PolicyManager: React.FC = () => {
       {/* === Price Lists tab === */}
       {tab === 'pl' && (
         <div className="space-y-4">
-          {isSystemAdmin ? (
-            <div className="flex justify-end gap-2">
-              <button
-                onClick={() => setShowImport('pl')}
-                className="flex items-center gap-2 px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold rounded-xl border border-slate-700"
-              >
-                <FileUp className="w-4 h-4" />
-                {t('policyManager.importFromFile')}
-              </button>
-              <button onClick={openPL} className="flex items-center gap-2 px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold rounded-xl">
-                <Plus className="w-4 h-4" /> {t('policyManager.createPriceList')}
-              </button>
-            </div>
-          ) : (
-            <div className="text-xs text-slate-500 italic text-right">
-              {t('policyManager.readOnly')}
-            </div>
-          )}
+          <div className="text-xs text-slate-500 italic text-right">
+            {t('policyManager.docxSourcedNote')}{' '}
+            <Link to="/docx-sessions" className="text-cyan-400 hover:text-cyan-300 font-semibold">
+              {t('policyManager.docxSourcedLink')}
+            </Link>
+          </div>
           <Table
             columns={[t('policyManager.colTitle'), t('policyManager.colProductId'), t('policyManager.colPrice'), t('policyManager.colEffective'), t('policyManager.colStatus'), t('policyManager.colCreatedBy'), '']}
             loading={loading}
@@ -310,24 +298,12 @@ export const PolicyManager: React.FC = () => {
       {/* === Discount Policies tab === */}
       {tab === 'dp' && (
         <div className="space-y-4">
-          {isSystemAdmin ? (
-            <div className="flex justify-end gap-2">
-              <button
-                onClick={() => setShowImport('dp')}
-                className="flex items-center gap-2 px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold rounded-xl border border-slate-700"
-              >
-                <FileUp className="w-4 h-4" />
-                {t('policyManager.importFromFile')}
-              </button>
-              <button onClick={openDP} className="flex items-center gap-2 px-4 py-2 bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold rounded-xl">
-                <Plus className="w-4 h-4" /> {t('policyManager.createPolicy')}
-              </button>
-            </div>
-          ) : (
-            <div className="text-xs text-slate-500 italic text-right">
-              {t('policyManager.readOnly')}
-            </div>
-          )}
+          <div className="text-xs text-slate-500 italic text-right">
+            {t('policyManager.docxSourcedNote')}{' '}
+            <Link to="/docx-sessions" className="text-cyan-400 hover:text-cyan-300 font-semibold">
+              {t('policyManager.docxSourcedLink')}
+            </Link>
+          </div>
           <Table
             columns={[t('policyManager.colTitle'), t('policyManager.colScope'), t('policyManager.colTiers'), t('policyManager.colEffective'), t('policyManager.colStatus'), t('policyManager.colCreatedBy'), '']}
             loading={loading}

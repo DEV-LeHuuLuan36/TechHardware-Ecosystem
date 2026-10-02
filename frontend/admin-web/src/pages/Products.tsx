@@ -15,7 +15,7 @@ import {
   getErrorMessage,
 } from '../services/api';
 import { useTranslation } from '../context/I18nContext';
-import { formatVND } from '../utils/format';
+import { formatVND, productImageUrl } from '../utils/format';
 
 // The backend switched from the old PC-component schema
 
@@ -367,15 +367,28 @@ export const Products: React.FC = () => {
     setFormData({ ...formData, images_text: next.join('\n') });
   };
 
+  // Category match — some seeded product rows store ``category_id`` as
+  // the slug (e.g. "accessory"), others store it as the category's
+  // Mongo ObjectId string, and a few use the display name. We try all
+  // three so the dropdown actually filters the catalogue as expected.
   const filteredProducts = useMemo(() => products.filter((p) => {
     const matchSearch =
       p.name?.toLowerCase().includes(search.toLowerCase()) ||
       p.brand?.toLowerCase().includes(search.toLowerCase()) ||
       p.sku?.toLowerCase().includes(search.toLowerCase()) ||
       p.model_family?.toLowerCase().includes(search.toLowerCase());
-    const matchCat = !selectedCategory || p.category_id === selectedCategory;
+    let matchCat = true;
+    if (selectedCategory) {
+      const cat = categories.find((c) => c.id === selectedCategory);
+      const wanted = new Set<string>([selectedCategory]);
+      if (cat) {
+        if (cat.slug) wanted.add(cat.slug);
+        if (cat.name) wanted.add(cat.name);
+      }
+      matchCat = wanted.has(p.category_id);
+    }
     return matchSearch && matchCat;
-  }), [products, search, selectedCategory]);
+  }), [products, search, selectedCategory, categories]);
 
   // After applying filters we paginate client-side. `displayedTotal` is
   // the count the user actually sees — the API `total` is the full
@@ -856,7 +869,7 @@ export const Products: React.FC = () => {
                       className="relative aspect-square bg-slate-950 border border-slate-800 rounded-lg overflow-hidden group"
                     >
                       <img
-                        src={path.startsWith('http') ? path : `/api/v1/uploads/${path.replace(/^uploads\//, '')}`}
+                        src={productImageUrl(path)}
                         alt={`image-${idx}`}
                         className="w-full h-full object-cover"
                       />
@@ -967,7 +980,7 @@ const ProductImageCell: React.FC<{ product: AdminProduct }> = ({ product }) => {
   }
   return (
     <img
-      src={src}
+      src={productImageUrl(src)}
       alt={product.name}
       loading="lazy"
       className="w-10 h-10 rounded bg-slate-950 p-1 border border-slate-800 object-cover"

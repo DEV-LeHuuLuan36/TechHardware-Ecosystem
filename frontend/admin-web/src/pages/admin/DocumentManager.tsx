@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
-  FileText, Upload, Trash2, Send, Eye, GitCompare, X, AlertCircle,
+  FileText, Trash2, Send, Eye, GitCompare, X, AlertCircle,
 } from 'lucide-react';
 import {
   documentsAPI, documentVersionsAPI, knowledgeAPI, getErrorMessage,
@@ -8,6 +8,7 @@ import {
 import { useAuth } from '../../context/AuthContext';
 import { useTranslation } from '../../context/I18nContext';
 import { ROLES } from '../../roles';
+import { Link } from 'react-router-dom';
 import { VersionDiff } from '../../components/VersionDiff';
 
 interface DocumentRow {
@@ -187,64 +188,14 @@ export const DocumentManager: React.FC = () => {
           </h1>
           <p className="text-xs text-slate-400 mt-1">{t('documents.subtitle')}</p>
         </div>
-        {isSystemAdmin ? (
-          <label className="flex items-center gap-2 px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold rounded-xl shadow cursor-pointer transition-colors">
-            <Upload className="w-4 h-4" />
-            <span>{uploading ? t('documents.uploading') : t('documents.upload')}</span>
-            <input
-              type="file" accept=".pdf,.docx,.txt,.md"
-              onChange={handleUpload} disabled={uploading}
-              className="hidden"
-            />
-          </label>
-        ) : (
-          <span className="text-[11px] text-slate-500 italic">
-            {t('documents.adminOnlyUpload')}
-          </span>
-        )}
       </div>
 
-      {!isSystemAdmin && (
-        <div className="p-3 bg-slate-900 border border-slate-800 rounded-xl text-xs text-slate-400">
-          {t('documents.docxSourcedNote')}
-        </div>
-      )}
-
-      {isSystemAdmin && (
-        <div className="p-4 bg-slate-900 border border-slate-800 rounded-xl flex items-center gap-4 text-xs">
-          <span className="font-semibold text-slate-300">{t('documents.groupLabel')}:</span>
-          <select
-            value={selectedGroup}
-            onChange={(e) => setSelectedGroup(e.target.value)}
-            className="bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-white"
-          >
-            <option value="">{t('documents.noGroup')}</option>
-            {groups.map((g) => (
-              <option key={g.id} value={g.id}>{g.name}</option>
-            ))}
-          </select>
-        </div>
-      )}
-
-      {error && (
-        <div className="p-3 bg-rose-500/10 border border-rose-500/30 rounded-xl flex items-center gap-2 text-xs text-rose-400">
-          <AlertCircle className="w-4 h-4 shrink-0" />
-          <span>{error}</span>
-        </div>
-      )}
-
-      <div className="p-4 bg-slate-900 border border-slate-800 rounded-xl flex items-center gap-4 text-xs">
-        <span className="font-semibold text-slate-300">{t('documents.groupLabel')}:</span>
-        <select
-          value={selectedGroup}
-          onChange={(e) => setSelectedGroup(e.target.value)}
-          className="bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-white"
-        >
-          <option value="">{t('documents.noGroup')}</option>
-          {groups.map((g) => (
-            <option key={g.id} value={g.id}>{g.name}</option>
-          ))}
-        </select>
+      <div className="p-3 bg-slate-900 border border-slate-800 rounded-xl text-xs text-slate-400">
+        {t('documents.docxSourcedNote')}{' '}
+        <Link to="/docx-sessions" className="text-cyan-400 hover:text-cyan-300 font-semibold">
+          {t('documents.docxSourcedLink')}
+        </Link>
+        .
       </div>
 
       <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden shadow-xl">
@@ -314,17 +265,6 @@ export const DocumentManager: React.FC = () => {
               <h2 className="font-extrabold text-white text-lg">{selectedDoc.title}</h2>
               <p className="text-[10px] text-slate-500 mt-0.5">Document ID: {selectedDoc.id}</p>
             </div>
-            {isSystemAdmin && (
-              <label className="flex items-center gap-2 px-3 py-1.5 bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold rounded-lg cursor-pointer">
-                <Upload className="w-3.5 h-3.5" />
-                <span>{uploading ? t('documents.uploading') : t('documents.uploadVersion')}</span>
-                <input
-                  type="file" accept=".pdf,.docx,.txt,.md"
-                  onChange={handleUploadNewVersion} disabled={uploading}
-                  className="hidden"
-                />
-              </label>
-            )}
           </div>
 
           {versions.length >= 2 && (

@@ -17,7 +17,6 @@ import { DocumentManager } from './pages/admin/DocumentManager';
 import { ApprovalQueue } from './pages/admin/ApprovalQueue';
 import { PolicyManager } from './pages/admin/PolicyManager';
 import { PolicyApproval } from './pages/admin/PolicyApproval';
-import { Ingestion } from './pages/admin/Ingestion';
 import { DocxSessions } from './pages/admin/DocxSessions';
 import { AISettings } from './pages/AISettings';
 import { QualityDashboard } from './pages/QualityDashboard';
@@ -92,15 +91,6 @@ export const App: React.FC = () => {
           element={
             <Gate page="documents">
               <DocumentManager />
-            </Gate>
-          }
-        />
-        {/* Legacy ingestion (Excel/PDF/image) — SYS_ADMIN only. */}
-        <Route
-          path="/ingestion"
-          element={
-            <Gate page="ingestion">
-              <Ingestion />
             </Gate>
           }
         />
