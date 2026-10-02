@@ -8,7 +8,7 @@ import logging
 
 from core.config import settings
 from core.database import connect_to_mongo, close_mongo_connection
-from core.runtime_guard import install_runtime_guards
+from core.runtime_guard import install_runtime_guards, install_error_envelope_guard
 
 # Import all API routers
 from api.v1.auth import router as auth_router
@@ -144,6 +144,14 @@ app = FastAPI(
 # installed BEFORE any router so they can short-circuit before routing
 # cost is paid.
 install_runtime_guards(app)
+# Catch uncaught exceptions INSIDE CORSMiddleware so a 500 always
+# reaches the FE with the Access-Control-Allow-Origin header the
+# browser needs. ``install_error_envelope_guard`` is called here
+# (before ``app.add_middleware(CORSMiddleware, ...)`` below) so
+# Starlette's middleware stack wraps it on the OUTSIDE — i.e. it
+# runs *inside* CORS, exactly where the request body's response
+# gets the right headers.
+install_error_envelope_guard(app)
 
 # ---------------------------------------------------------------------------
 # global error format.
@@ -231,13 +239,28 @@ async def _generic_handler(_request: Request, exc: Exception) -> JSONResponse:
     We DO NOT echo ``str(exc)`` to the client — that can leak SQL or
     stack-trace fragments. The full traceback is logged on the server;
     the client gets an opaque message + status 500.
+
+    A short ``request_id`` is attached so support can match a user
+    report against a server-side trace. The id is generated locally
+    (UUID hex prefix) — the same shape ``ErrorEnvelopeMiddleware``
+    uses for uncaught exceptions raised outside the handler chain.
     """
-    _log.exception("Unhandled exception in request handler")
-    return _error_payload(
-        code="INTERNAL_ERROR",
-        message="Internal server error",
-        detail=None,
-        http_status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+    import uuid as _uuid
+    request_id = _uuid.uuid4().hex[:12]
+    _log.exception(
+        "Unhandled exception in request handler (request_id=%s)",
+        request_id,
+    )
+    return JSONResponse(
+        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        content={
+            "error": {
+                "code": "INTERNAL_ERROR",
+                "message": "Internal server error",
+                "detail": None,
+                "request_id": request_id,
+            }
+        },
     )
 
 # CORS Configuration

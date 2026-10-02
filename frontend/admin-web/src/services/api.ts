@@ -639,7 +639,7 @@ export interface KBOverviewResponse {
   }>;
   documents_by_kind: { guide?: number; policy?: number; other?: number; [k: string]: number | undefined };
   included_policy_count: number;
-  products_by_category: Record<string, number>;
+  products_by_category: Record<string, { name: string; count: number }>;
   products_in_current_session: number;
   products_out_of_current_session: number;
   excluded_documents: Array<{
@@ -647,6 +647,10 @@ export interface KBOverviewResponse {
     title: string;
     status: string;
     session_id: string;
+    kind: string;
+    scope: string;
+    version_no: number;
+    reason: string;
   }>;
   counts: Record<string, number>;
 }
