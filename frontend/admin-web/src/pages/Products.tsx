@@ -3,7 +3,6 @@ import {
   Plus,
   Search,
   Edit2,
-  Trash2,
   X,
   Cpu,
   AlertCircle,
@@ -216,16 +215,10 @@ export const Products: React.FC = () => {
     setIsModalOpen(true);
   };
 
-  const handleDelete = async (id: string) => {
-    if (!window.confirm(t('products.deleteConfirm'))) return;
-    try {
-      await productsAPI.delete(id);
-      loadData();
-    } catch (err) {
-      console.error('Delete error', err);
-      alert(t('products.deleteFailed'));
-    }
-  };
+  // Delete intentionally not exposed in the UI: catalogue rows are
+  // managed via DOCX sessions (Ingestion → Nạp phiên tài liệu). The
+  // backend /products DELETE endpoint stays in place for admin
+  // tooling but the operator never reaches it from this page.
 
   const parseSpecs = (raw: string): ProductSpec[] => {
     const out: ProductSpec[] = [];
@@ -376,6 +369,8 @@ export const Products: React.FC = () => {
                 <th className="p-4 font-semibold">{t('products.colBrand')}</th>
                 <th className="p-4 font-semibold">{t('products.colPrice')}</th>
                 <th className="p-4 font-semibold">{t('products.colStock')}</th>
+                <th className="p-4 font-semibold">{t('products.colSaleStatus')}</th>
+                <th className="p-4 font-semibold">{t('products.colStockStatus')}</th>
                 <th className="p-4 font-semibold">{t('products.colVariants')}</th>
                 <th className="p-4 font-semibold">{t('products.colWarranty')}</th>
                 <th className="p-4 font-semibold text-right">{t('products.actions')}</th>
@@ -384,13 +379,13 @@ export const Products: React.FC = () => {
             <tbody className="divide-y divide-slate-800/60 text-slate-300">
               {loading ? (
                 <tr>
-                  <td colSpan={7} className="p-8 text-center text-slate-400">
+                  <td colSpan={9} className="p-8 text-center text-slate-400">
                     {t('products.loading')}
                   </td>
                 </tr>
               ) : filteredProducts.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="p-8 text-center text-slate-500">
+                  <td colSpan={9} className="p-8 text-center text-slate-500">
                     {t('products.empty')}
                   </td>
                 </tr>
@@ -443,6 +438,32 @@ export const Products: React.FC = () => {
                         </span>
                       </td>
                       <td className="p-4">
+                        <span
+                          className={`inline-flex px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                            p.status === 'Active'
+                              ? 'bg-cyan-500/10 text-cyan-300 border border-cyan-500/30'
+                              : 'bg-slate-700/40 text-slate-400 border border-slate-600'
+                          }`}
+                        >
+                          {p.status === 'Active'
+                            ? t('products.statusActive')
+                            : t('products.statusDiscontinued')}
+                        </span>
+                      </td>
+                      <td className="p-4">
+                        <span
+                          className={`inline-flex px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                            stock > 0
+                              ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/30'
+                              : 'bg-rose-500/10 text-rose-400 border border-rose-500/30'
+                          }`}
+                        >
+                          {stock > 0
+                            ? t('products.stockStatusInStock')
+                            : t('products.stockStatusOutOfStock')}
+                        </span>
+                      </td>
+                      <td className="p-4">
                         <div className="flex flex-wrap gap-1">
                           {p.variants?.slice(0, 3).map((v) => (
                             <span
@@ -474,22 +495,13 @@ export const Products: React.FC = () => {
                         )}
                       </td>
                       <td className="p-4 text-right">
-                        <div className="flex items-center justify-end gap-2">
-                          <button
-                            onClick={() => handleOpenEdit(p)}
-                            className="p-1.5 rounded-lg text-slate-400 hover:text-cyan-400 hover:bg-slate-800 transition-colors"
-                            title={t('products.editTitle')}
-                          >
-                            <Edit2 className="w-4 h-4" />
-                          </button>
-                          <button
-                            onClick={() => handleDelete(p.id)}
-                            className="p-1.5 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-slate-800 transition-colors"
-                            title={t('products.deleteTitle')}
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        </div>
+                        <button
+                          onClick={() => handleOpenEdit(p)}
+                          className="p-1.5 rounded-lg text-slate-400 hover:text-cyan-400 hover:bg-slate-800 transition-colors"
+                          title={t('products.editTitle')}
+                        >
+                          <Edit2 className="w-4 h-4" />
+                        </button>
                       </td>
                     </tr>
                   );

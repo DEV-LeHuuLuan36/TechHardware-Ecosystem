@@ -577,3 +577,150 @@ export const dashboardAPI = {
     });
   },
 };
+
+// ---------------------------------------------------------------------------
+// DOCX session upload / approval / knowledge base screen
+// ---------------------------------------------------------------------------
+export interface DocxSessionSummary {
+  id: string;
+  session_no: number;
+  session_name: string;
+  status: string;
+  uploaded_by: string;
+  uploaded_by_role: string;
+  uploaded_at: string | null;
+  approved_by?: string | null;
+  approved_at?: string | null;
+  rejected_by?: string | null;
+  rejection_reason?: string | null;
+  snapshot_version: number;
+  counts: Record<string, number>;
+  filename: string;
+}
+
+export interface DocxPreviewResponse {
+  ok: boolean;
+  filename: string;
+  size_bytes: number;
+  sha256: string;
+  counts: {
+    products: number;
+    product_groups: number;
+    guides: number;
+    policies: number;
+    discount_tiers: number;
+    combos: number;
+    others: number;
+    images: number;
+  };
+  errors: Array<{ row: string; column: string; message: string }>;
+  warnings: string[];
+  diff_vs_current: {
+    product_count_delta: number;
+    guides_count_delta: number;
+    policies_count_delta: number;
+    discount_tier_count_delta: number;
+    combos_count_delta: number;
+  };
+}
+
+export interface KBOverviewResponse {
+  current_session: DocxSessionSummary | null;
+  pending_session: DocxSessionSummary | null;
+  snapshot_version: number;
+  snapshot_built_at: string | null;
+  total_tokens: number;
+  included_documents: Array<{
+    version_id: string;
+    doc_id: string;
+    version_no: number;
+    title: string;
+    token_count: number;
+  }>;
+  documents_by_kind: { guide?: number; policy?: number; other?: number; [k: string]: number | undefined };
+  included_policy_count: number;
+  products_by_category: Record<string, number>;
+  products_in_current_session: number;
+  products_out_of_current_session: number;
+  excluded_documents: Array<{
+    version_id: string;
+    title: string;
+    status: string;
+    session_id: string;
+  }>;
+  counts: Record<string, number>;
+}
+
+export interface KBCapacityResponse {
+  total_tokens: number;
+  configured_context_limit: number;
+  model_max_tokens: number;
+  b_eff: number;
+  r_reserve: number;
+  ollama_model: string;
+  usage_percent: number;
+  warning: boolean;
+  predicted_mode: string;
+}
+
+export interface KBPreviewSegment {
+  source_type: string;
+  source_id: string;
+  version_no: number;
+  original_order_index: number;
+  token_count: number;
+  title: string;
+}
+
+export interface KBPreviewContextResponse {
+  snapshot_version: number;
+  mode: string;
+  token_budget: number;
+  tokens_used: number;
+  segments: KBPreviewSegment[];
+}
+
+export const docxSessionsAPI = {
+  preview: (file: File, sessionName?: string) => {
+    const fd = new FormData();
+    fd.append('file', file);
+    if (sessionName) fd.append('session_name', sessionName);
+    return api.post<DocxPreviewResponse>('/docx-sessions/preview', fd, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    });
+  },
+  submit: (file: File, sessionName?: string) => {
+    const fd = new FormData();
+    fd.append('file', file);
+    if (sessionName) fd.append('session_name', sessionName);
+    return api.post<{ ok: boolean; session: DocxSessionSummary }>(
+      '/docx-sessions',
+      fd,
+      { headers: { 'Content-Type': 'multipart/form-data' } },
+    );
+  },
+  list: () => api.get<DocxSessionSummary[]>('/docx-sessions'),
+  current: () => api.get<DocxSessionSummary>('/docx-sessions/current'),
+  pending: () => api.get<DocxSessionSummary>('/docx-sessions/pending'),
+  approve: (id: string) => api.post<DocxSessionSummary>(`/docx-sessions/${id}/approve`),
+  reject: (id: string, reason: string) =>
+    api.post<DocxSessionSummary>(`/docx-sessions/${id}/reject`, { reason }),
+  downloadUrl: (id: string) =>
+    `${API_BASE_URL}/api/v1/docx-sessions/${id}/download`,
+  downloadCurrentUrl: () =>
+    `${API_BASE_URL}/api/v1/docx-sessions/current/download`,
+  templateUrl: () => `${API_BASE_URL}/api/v1/docx-sessions/template`,
+};
+
+export const knowledgeBaseAPI = {
+  overview: () => api.get<KBOverviewResponse>('/knowledge-base/overview'),
+  capacity: () => api.get<KBCapacityResponse>('/knowledge-base/capacity'),
+  rebuild: () => api.post<{ snapshot_version: number; total_tokens: number }>(
+    '/knowledge-base/rebuild',
+  ),
+  previewContext: (query: string, qty = 1) =>
+    api.post<KBPreviewContextResponse>('/knowledge-base/preview-context', {
+      query,
+      qty,
+    }),
+};

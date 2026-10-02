@@ -1,8 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import {
   CheckCircle2, XCircle, ShieldAlert, AlertCircle, Loader2,
+  ChevronDown, ChevronUp,
 } from 'lucide-react';
-import { documentsAPI, documentVersionsAPI, getErrorMessage } from '../../services/api';
+import {
+  documentsAPI, documentVersionsAPI, docxSessionsAPI,
+  getErrorMessage, type DocxSessionSummary,
+} from '../../services/api';
 import { useAuth } from '../../context/AuthContext';
 import { useTranslation } from '../../context/I18nContext';
 
@@ -22,6 +26,10 @@ export const ApprovalQueue: React.FC = () => {
   const { user: actor } = useAuth();
   const { t } = useTranslation();
   const [items, setItems] = useState<PendingItem[]>([]);
+  const [pendingSession, setPendingSession] = useState<DocxSessionSummary | null>(null);
+  const [sessionExpanded, setSessionExpanded] = useState(false);
+  const [sessionBusy, setSessionBusy] = useState(false);
+  const [sessionError, setSessionError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -64,6 +72,19 @@ export const ApprovalQueue: React.FC = () => {
         new Date(a.submitted_at).getTime() - new Date(b.submitted_at).getTime()
       );
       setItems(collected);
+
+      // Pending DOCX session (separate card).
+      try {
+        const sessRes = await docxSessionsAPI.pending();
+        setPendingSession(sessRes.data || null);
+      } catch (err: any) {
+        // 404 means "no pending" — that's a normal state, not a UI error.
+        if (err?.response?.status !== 404) {
+          console.error('Failed to load pending session', err);
+        }
+        setPendingSession(null);
+      }
+      setSessionError(null);
     } catch (err: any) {
       console.error('Failed to load approval queue', err);
       setError(getErrorMessage(err, t('approvalQueue.loadError')));
@@ -103,6 +124,29 @@ export const ApprovalQueue: React.FC = () => {
     }
   };
 
+  const decideSession = async (decision: 'approve' | 'reject', reason: string) => {
+    if (!pendingSession) return;
+    if (decision === 'reject' && !reason.trim()) {
+      setSessionError(t('approvalQueue.rejectNoteRequired'));
+      return;
+    }
+    setSessionBusy(true);
+    setSessionError(null);
+    try {
+      if (decision === 'approve') {
+        await docxSessionsAPI.approve(pendingSession.id);
+      } else {
+        await docxSessionsAPI.reject(pendingSession.id, reason.trim());
+      }
+      setSessionExpanded(false);
+      await loadPending();
+    } catch (err: any) {
+      setSessionError(getErrorMessage(err, t('approvalQueue.decisionError')));
+    } finally {
+      setSessionBusy(false);
+    }
+  };
+
   const expireApproved = async (item: PendingItem) => {
     const reason = window.prompt(t('approvalQueue.expirePrompt'));
     try {
@@ -129,6 +173,19 @@ export const ApprovalQueue: React.FC = () => {
           <AlertCircle className="w-4 h-4 shrink-0" />
           <span>{error}</span>
         </div>
+      )}
+
+      {pendingSession && (
+        <PendingSessionCard
+          session={pendingSession}
+          selfUsername={actor?.username}
+          expanded={sessionExpanded}
+          onToggleExpand={() => setSessionExpanded(v => !v)}
+          onApprove={() => decideSession('approve', '')}
+          onReject={(reason) => decideSession('reject', reason)}
+          busy={sessionBusy}
+          error={sessionError}
+        />
       )}
 
       <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden shadow-xl">
@@ -261,5 +318,181 @@ export const ApprovalQueue: React.FC = () => {
     </div>
   );
 };
+
+// ---------------------------------------------------------------------------
+// Pending DOCX session card
+// ---------------------------------------------------------------------------
+const PendingSessionCard: React.FC<{
+  session: DocxSessionSummary;
+  selfUsername?: string;
+  expanded: boolean;
+  onToggleExpand: () => void;
+  onApprove: () => void;
+  onReject: (reason: string) => void;
+  busy: boolean;
+  error: string | null;
+}> = ({ session, selfUsername, expanded, onToggleExpand, onApprove, onReject, busy, error }) => {
+  const { t } = useTranslation();
+  const isSelf = session.uploaded_by === selfUsername;
+  const [showReject, setShowReject] = useState(false);
+  const [reason, setReason] = useState('');
+
+  const counts = session.counts || {};
+  const fmt = (key: string, fallback: number) => counts[key] ?? fallback;
+
+  return (
+    <div className="bg-slate-900 border border-amber-500/30 rounded-2xl shadow-xl overflow-hidden">
+      <div className="p-5 flex flex-wrap items-start gap-4">
+        <div className="flex-1 min-w-[260px]">
+          <div className="flex items-center gap-2">
+            <span className="text-xs font-bold uppercase tracking-wider text-amber-300">
+              {t('approvalQueue.title')}
+            </span>
+            <span className="text-xs font-mono text-slate-400">#{session.session_no}</span>
+          </div>
+          <h2 className="text-lg font-bold text-white mt-1">
+            {session.session_name || session.filename}
+          </h2>
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mt-3 text-xs">
+            <SessionStat label={t('approvalQueueSession.uploadedBy')} value={session.uploaded_by || '—'} />
+            <SessionStat
+              label={t('approvalQueueSession.uploadedAt')}
+              value={session.uploaded_at ? new Date(session.uploaded_at).toLocaleString() : '—'}
+            />
+            <SessionStat label={t('docxSessions.countsProductGroups')} value={String(fmt('product_groups', 0))} />
+            <SessionStat label={t('docxSessions.countsVariants')} value={String(fmt('products', 0))} />
+          </div>
+          {isSelf && (
+            <div className="mt-2 text-xs text-rose-300 flex items-center gap-1.5">
+              <ShieldAlert className="w-3.5 h-3.5" /> {t('approvalQueueSession.selfBlocked')}
+            </div>
+          )}
+        </div>
+
+        <div className="flex flex-col items-end gap-2">
+          <button
+            type="button"
+            onClick={onToggleExpand}
+            className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700"
+          >
+            {expanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+            {expanded ? t('approvalQueueSession.diffCollapse') : t('approvalQueueSession.diffExpand')}
+          </button>
+          <div className="flex gap-2">
+            <button
+              onClick={onApprove}
+              disabled={busy || isSelf}
+              className="px-3 py-1.5 text-xs font-bold rounded-lg border flex items-center gap-1 bg-emerald-500/20 text-emerald-300 border-emerald-500/30 hover:bg-emerald-500/30 disabled:opacity-50 disabled:cursor-not-allowed"
+              title={isSelf ? t('approvalQueueSession.selfBlocked') : t('approvalQueue.approve')}
+            >
+              <CheckCircle2 className="w-4 h-4" /> {t('approvalQueue.approve')}
+            </button>
+            <button
+              onClick={() => setShowReject(v => !v)}
+              disabled={busy}
+              className="px-3 py-1.5 text-xs font-bold rounded-lg border bg-rose-500/20 text-rose-300 border-rose-500/30 hover:bg-rose-500/30 disabled:opacity-50"
+            >
+              <XCircle className="w-4 h-4 inline mr-1" /> {t('approvalQueue.reject')}
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {expanded && (
+        <div className="border-t border-slate-800 p-5 space-y-3 bg-slate-950/40">
+          <p className="text-xs font-semibold text-slate-300">
+            {t('docxSessions.diffLabel')}
+          </p>
+          <div className="grid grid-cols-2 md:grid-cols-3 gap-2 text-xs">
+            <SessionStat
+              label={t('docxSessions.countsProductGroups')}
+              value={t('approvalQueueSession.diffProducts', {
+                add: String(fmt('product_groups', 0)),
+                remove: '0',
+              })}
+            />
+            <SessionStat
+              label={t('docxSessions.countsVariants')}
+              value={t('approvalQueueSession.diffVariants', {
+                add: String(fmt('products', 0)),
+                remove: '0',
+              })}
+            />
+            <SessionStat
+              label={t('docxSessions.countsGuides')}
+              value={t('approvalQueueSession.diffGuides', {
+                add: String(fmt('guides', 0)),
+                remove: '0',
+              })}
+            />
+            <SessionStat
+              label={t('docxSessions.countsPolicies')}
+              value={t('approvalQueueSession.diffPolicies', {
+                add: String(fmt('policies', 0)),
+                remove: '0',
+              })}
+            />
+            <SessionStat
+              label={t('docxSessions.countsTiers')}
+              value={t('approvalQueueSession.diffTiers', {
+                add: String(fmt('discount_tiers', 0)),
+                remove: '0',
+              })}
+            />
+            <SessionStat
+              label={t('docxSessions.countsCombos')}
+              value={t('approvalQueueSession.diffCombos', {
+                add: String(fmt('combos', 0)),
+                remove: '0',
+              })}
+            />
+          </div>
+        </div>
+      )}
+
+      {showReject && (
+        <div className="border-t border-slate-800 p-5 space-y-2 bg-slate-950/40">
+          <label className="text-xs font-semibold text-slate-300">
+            {t('approvalQueue.rejectModalReason', { no: String(session.session_no) })}
+          </label>
+          <textarea
+            value={reason}
+            onChange={e => setReason(e.target.value)}
+            rows={2}
+            className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white text-xs focus:outline-none focus:ring-1 focus:ring-rose-500"
+          />
+          <div className="flex justify-end gap-2">
+            <button
+              onClick={() => { setShowReject(false); setReason(''); }}
+              className="px-3 py-1.5 rounded-lg bg-slate-800 text-slate-300 text-xs font-bold border border-slate-700"
+            >
+              {t('common.cancel')}
+            </button>
+            <button
+              onClick={() => { onReject(reason); setShowReject(false); }}
+              disabled={busy || !reason.trim()}
+              className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 disabled:bg-slate-800 text-white text-xs font-bold"
+            >
+              {t('approvalQueue.confirmReject')}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {error && (
+        <div className="border-t border-rose-500/30 p-3 bg-rose-500/10 text-xs text-rose-300">
+          {error}
+        </div>
+      )}
+    </div>
+  );
+};
+
+const SessionStat: React.FC<{ label: string; value: string }> = ({ label, value }) => (
+  <div className="rounded bg-slate-900 border border-slate-800 p-2">
+    <div className="text-[10px] uppercase text-slate-400 tracking-wide">{label}</div>
+    <div className="text-xs text-slate-100 mt-0.5 break-words">{value}</div>
+  </div>
+);
 
 export default ApprovalQueue;
