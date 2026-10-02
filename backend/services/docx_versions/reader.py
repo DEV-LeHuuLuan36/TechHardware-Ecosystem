@@ -271,7 +271,7 @@ class ReaderDocCatalogue:
             warnings.extend(txt_warnings)
         else:
             catalogue_result = self._parse_catalogue_table(
-                catalogue_table, header_row_idx=catalogue_header_pos
+                catalogue_table, header_row_idx=catalogue_header_pos, doc=doc
             )
             errors.extend(catalogue_result.errors)
             warnings.extend(catalogue_result.warnings)
@@ -357,7 +357,7 @@ class ReaderDocCatalogue:
             return None, -1
         return best[0], best[1]
 
-    def _parse_catalogue_table(self, table: Any, *, header_row_idx: int) -> CatalogueParseResult:
+    def _parse_catalogue_table(self, table: Any, *, header_row_idx: int, doc: Any) -> CatalogueParseResult:
         """Turn the catalogue table into ProductRow list + diagnostics."""
         result = CatalogueParseResult()
 
@@ -448,6 +448,40 @@ class ReaderDocCatalogue:
         # Group into products by product_code (or (name, brand)).
         products = self._group_variants(result.variants, result.warnings)
         result.products = products
+
+        # Detect empty knowledge entries — a heading with no body. These
+        # aren't fatal: the operator may have left a placeholder. We
+        # surface them as warnings so the preview banner can display
+        # them, and the apply step will skip the write. The reader
+        # already parsed the textual parts, so we just walk whatever
+        # the parser collected.
+        textual = self._parse_textual_parts(doc, table)
+        guides, policies, discount_tiers, combos, others, _txt_warnings = textual
+        for g in guides:
+            if not any((v or "").strip() for v in (g.sections or {}).values()):
+                result.warnings.append(
+                    f"Cẩm nang '{g.title}' có tiêu đề nhưng không có nội dung — sẽ bỏ qua khi xuất."
+                )
+        for p in policies:
+            if p.is_discount:
+                continue
+            if not (p.content or "").strip():
+                result.warnings.append(
+                    f"Chính sách '{p.title}' có tiêu đề nhưng không có nội dung — sẽ bỏ qua khi xuất."
+                )
+        for o in others:
+            if not (o.content or "").strip():
+                result.warnings.append(
+                    f"Tài liệu '{o.title}' có tiêu đề nhưng không có nội dung — sẽ bỏ qua khi xuất."
+                )
+        # Stash the textual parts on the result so the apply step can
+        # use them without re-parsing the document.
+        if not hasattr(result, "guides") or result.guides is None:
+            result.guides = guides
+        if not hasattr(result, "policies") or result.policies is None:
+            result.policies = policies
+        if not hasattr(result, "others") or result.others is None:
+            result.others = others
 
         return result
 

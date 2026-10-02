@@ -232,12 +232,16 @@ async def test_approve_session_on_empty_db_creates_everything(
     assert cat is not None, "apply must auto-create the 'phone' category"
     assert cat.get("name"), "category must carry a display name"
 
-    # knowledge_groups: one guide ('Test Series') + one 'other' bucket
+    # knowledge_groups: single canonical group owns every guide / policy /
+    # other doc (mục 6.b — operator must not see dozens of stray groups
+    # in the Knowledge base view).
     kg_names = sorted([
         g.get("name", "") async for g in db_conn["knowledge_groups"].find()
     ])
-    assert any("Test Series" in n for n in kg_names), kg_names
-    assert any("Ghi chú" in n for n in kg_names), kg_names
+    assert any("Thiết bị công nghệ" in n for n in kg_names), kg_names
+    # All documents must point at the same canonical group id; no stray
+    # groups are allowed to be left over from previous applies.
+    assert len(kg_names) == 1, kg_names
 
     # products + discount tiers + combo + knowledge (docs/versions)
     n_products = await db_conn["products"].count_documents({})
@@ -249,8 +253,11 @@ async def test_approve_session_on_empty_db_creates_everything(
     n_versions = await db_conn["document_versions"].count_documents(
         {"docx_session_id": sid, "status": "Approved"}
     )
-    # DOCX produces 1 guide + 1 'other' doc = at least 2 versions.
-    assert n_versions >= 2, n_versions
+    # The test DOCX has one guide with body text + one "Tài liệu khác" entry
+    # whose title is the only line (no body). Per mục 8.a the apply step
+    # skips empty docs and surfaces them as warnings instead of writing
+    # a document_version row, so the count is exactly 1 here.
+    assert n_versions == 1, n_versions
 
 
 # ---------------------------------------------------------------------------

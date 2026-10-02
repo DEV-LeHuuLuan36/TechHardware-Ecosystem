@@ -256,10 +256,16 @@ class ExporterDocCatalogue:
     # Section: PHẦN 2 — CẨM NANG
     # ------------------------------------------------------------------
     def _write_guides(self, doc: Document, data: CatalogueData) -> None:
-        if not data.guides:
+        # Only emit non-empty entries — the reader flags empties so the
+        # operator can fix them upstream; the export must not embed an
+        # empty section that would break the round-trip.
+        emit = [g for g in (data.guides or []) if any(
+            (v or "").strip() for v in (g.sections or {}).values()
+        )]
+        if not emit:
             return
         doc.add_heading("PHẦN 2 – CẨM NANG", level=1)
-        for g in sorted(data.guides, key=lambda x: x.title):
+        for g in sorted(emit, key=lambda x: x.title):
             doc.add_paragraph(f"Cẩm nang: {g.title}")
             body = g.sections.get("body", "")
             if body:
@@ -276,7 +282,7 @@ class ExporterDocCatalogue:
             return
         doc.add_heading("PHẦN 3 – CHÍNH SÁCH", level=1)
         # Plain policies first.
-        plain_policies = [p for p in data.policies if not p.is_discount]
+        plain_policies = [p for p in data.policies if not p.is_discount and (p.content or "").strip()]
         for p in sorted(plain_policies, key=lambda x: x.title):
             doc.add_paragraph(f"Chính sách: {p.title} | Phạm vi: {p.scope}")
             if p.content:
@@ -328,10 +334,11 @@ class ExporterDocCatalogue:
     # Section: PHẦN 4 — TÀI LIỆU KHÁC
     # ------------------------------------------------------------------
     def _write_others(self, doc: Document, data: CatalogueData) -> None:
-        if not data.others:
+        emit = [o for o in (data.others or []) if (o.content or "").strip()]
+        if not emit:
             return
         doc.add_heading("PHẦN 4 – TÀI LIỆU KHÁC", level=1)
-        for o in data.others:
+        for o in emit:
             doc.add_paragraph(f"Tài liệu: {o.title}")
             if o.content:
                 for line in o.content.split("\n"):

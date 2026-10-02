@@ -34,8 +34,9 @@ without duplication.
 from __future__ import annotations
 
 import logging
+import unicodedata
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from bson import ObjectId
 from core.database import get_database
@@ -68,55 +69,121 @@ def _safe(value: Any, default: str = "") -> str:
 # Apply must run on an EMPTY database as well as a populated one
 # (mục 1). Both side-effecting upserts are idempotent on slug / name.
 # ---------------------------------------------------------------------------
-async def ensure_category(slug: str, *, display_name: str) -> None:
-    """Upsert a category by slug; carry the display name on insert.
+# Canonical knowledge group. Every guide / policy / other document
+# is attached to this single group so the snapshot pipeline doesn't
+# fragment (one group per scope was an early mistake — the spec
+# explicitly says "knowledge is a single domain").
+KNOWLEDGE_GROUP_ID = "hardware-sales-knowledge"
 
-    Categories live in the ``categories`` collection keyed by ``slug``.
+
+def _norm(value: Any) -> str:
+    """Lowercase, strip diacritics, collapse whitespace. Used to
+    compare category names that may carry accents (``Điện thoại``)
+    or none (``dien thoai``) against stored category labels."""
+    if value is None:
+        return ""
+    text = unicodedata.normalize("NFKD", str(value))
+    text = "".join(c for c in text if not unicodedata.combining(c))
+    return " ".join(text.lower().split())
+
+
+def _resolve_category_id(reference: str) -> Optional[str]:
+    """Look up an existing category by slug or by normalized name.
+
+    Returns the matching category id, or ``None`` if neither matched.
+    Backed by a case- and diacritic-insensitive name comparison so the
+    DOCX reader and the apply path can pass either form."""
+    if not reference:
+        return None
+    db = get_database()
+    norm = _norm(reference)
+    # Exact slug match (canonical path).
+    hit = db["categories"].find_one({"slug": reference})
+    if hit:
+        return str(hit["_id"])
+    # Fall back to name lookup (case- and diacritic-insensitive).
+    cursor = db["categories"].find({}, {"name": 1, "slug": 1})
+    for cat in cursor:
+        if _norm(cat.get("name")) == norm or _norm(cat.get("slug")) == norm:
+            return str(cat["_id"])
+    return None
+
+
+async def ensure_category(reference: str, *, display_name: Optional[str] = None) -> Optional[str]:
+    """
+    Upsert a category; match by ``slug`` OR by normalized ``name``.
+
+    The DOCX reader may legitimately emit either form (the spreadsheet
+    writer uses a slug, the catalogue table writes the display label
+    verbatim). To prevent duplicate categories when re-applying a session
+    or when the operator renames a category, we resolve the existing
+    row first and only insert when no match exists. Returns the resolved
+    ``id`` so the apply step can attach products without a second
+    query.
+
     Re-applying the same DOCX must not change an existing category's
     ``created_at`` — we therefore put ``created_at`` under
     ``$setOnInsert`` so the first run wins.
     """
-    if not slug:
-        return
+    if not reference:
+        return None
     db = get_database()
+    # Try resolving by slug first, then by name (with accent/case
+    # insensitive comparison).
+    existing = await db["categories"].find_one({"slug": reference})
+    if existing is None:
+        norm = _norm(reference)
+        cursor = db["categories"].find({}, {"name": 1, "slug": 1})
+        async for cat in cursor:
+            if _norm(cat.get("name")) == norm or _norm(cat.get("slug")) == norm:
+                existing = cat
+                break
+
     now = _utcnow()
-    await db["categories"].update_one(
-        {"slug": slug},
-        {
-            "$set": {
-                "slug": slug,
-                "name": display_name or slug,
-                "updated_at": now,
-            },
-            "$setOnInsert": {
-                "parent_id": None,
-                "icon": None,
-                "product_count": 0,
-                "created_at": now,
-            },
-        },
-        upsert=True,
-    )
+    if existing is not None:
+        # Touch the display name + updated_at only when the operator
+        # actually changed the label (don't churn timestamps on every
+        # apply).
+        updates: Dict[str, Any] = {"updated_at": now}
+        if display_name and display_name != existing.get("name"):
+            updates["name"] = display_name
+        await db["categories"].update_one({"_id": existing["_id"]}, {"$set": updates})
+        return str(existing["_id"])
+
+    # No match — insert with the reference as both slug AND name so
+    # the next apply can resolve it via the slug branch.
+    await db["categories"].insert_one({
+        "slug": reference,
+        "name": display_name or reference,
+        "parent_id": None,
+        "icon": None,
+        "product_count": 0,
+        "created_at": now,
+        "updated_at": now,
+    })
+    # Return the freshly-inserted id.
+    fresh = await db["categories"].find_one({"slug": reference})
+    return str(fresh["_id"]) if fresh else None
 
 
-async def ensure_knowledge_group(group_id: str, *, name: str) -> None:
-    """Upsert a knowledge group keyed by ``group_id``.
+async def ensure_knowledge_group() -> None:
+    """Make sure the single canonical knowledge group exists.
 
-    The apply path tags every guide / policy / other doc with a
-    ``group_id`` (e.g. ``guide:<scope>``); the snapshot pipeline
-    reads from ``knowledge_groups`` so the apply path must create
-    every group it references, idempotently.
+    The apply path previously created one group per scope which
+    fragmented the snapshot. We now own exactly one group, named
+    ``hardware-sales-knowledge``, and every document gets attached
+    to that single id.
     """
-    if not group_id:
-        return
     db = get_database()
     now = _utcnow()
     await db["knowledge_groups"].update_one(
-        {"_id": group_id},
+        {"_id": KNOWLEDGE_GROUP_ID},
         {
             "$set": {
-                "_id": group_id,
-                "name": name or group_id,
+                "_id": KNOWLEDGE_GROUP_ID,
+                "name": "Thiết bị công nghệ nguyên bộ",
+                "slug": "hardware-sales-knowledge",
+                "description": "Single canonical knowledge domain — every guide, policy and other doc from a DOCX session lands here.",
                 "updated_at": now,
             },
             "$setOnInsert": {
@@ -145,15 +212,18 @@ async def apply_products(
 
     # Idempotent category creation: every variant carries a category
     # label (slug or display name) and the apply path must create
-    # those that don't exist yet on an empty DB.
-    referenced_categories = set()
+    # those that don't exist yet on an empty DB. The resolver matches
+    # by slug OR by accent-insensitive name so the same category is not
+    # recreated under a new id when the operator renamed it.
+    referenced_categories: Dict[str, str] = {}  # original_label -> resolved_id
     for p in products:
         for v in p.variants:
-            slug = _safe(v.category)
-            if slug:
-                referenced_categories.add(slug)
-    for slug in referenced_categories:
-        await ensure_category(slug, display_name=slug)
+            ref = _safe(v.category)
+            if not ref or ref in referenced_categories:
+                continue
+            resolved = await ensure_category(ref)
+            if resolved:
+                referenced_categories[ref] = resolved
 
     # Mark all products currently attached to any session as
     # "out of current version" BEFORE the upsert. Products that
@@ -206,7 +276,8 @@ async def apply_products(
             "sku": canonical_sku,
             "name": _safe(canonical_variant.product_name),
             "brand": _safe(canonical_variant.brand),
-            "category_id": _safe(canonical_variant.category),
+            "category_id": referenced_categories.get(_safe(canonical_variant.category))
+                or _safe(canonical_variant.category),
             "model_family": _safe(product.series or canonical_variant.series),
             "slug": _slugify(f"{canonical_variant.product_name}-{canonical_sku}"),
             "price": float(canonical_variant.list_price or 0.0),
@@ -549,31 +620,30 @@ async def apply_knowledge(
     actor_created_by = uploaded_by or "docx_session"
     actor_approved_by = approved_by or "docx_session"
 
-    # Pre-walk all knowledge items so we can create the
-    # knowledge_groups rows this session references, idempotently.
-    pending_groups: Dict[str, str] = {}
-    for g in guides:
-        gid = f"guide:{_safe(g.scope) or 'Chung'}"
-        pending_groups[gid] = _safe(g.title) or gid
-    for p in policies:
-        if p.is_discount:
-            continue
-        gid = f"policy:{_safe(p.scope) or 'Toàn hệ thống'}"
-        pending_groups[gid] = _safe(p.title) or gid
-    for o in others:
-        gid = "other"
-        pending_groups[gid] = _safe(o.title) or gid
-    for gid, gname in pending_groups.items():
-        await ensure_knowledge_group(gid, name=gname)
+    # Single canonical knowledge group — owned at the database level (one
+    # / knowledge_targets row with id == KNOWLEDGE_GROUP_ID). Every doc
+    # below gets attached to that same group so the operator's "Knowledge
+    # base" view doesn't show dozens of stray ``guide:Chung`` /
+    # ``policy:Toàn hệ thống`` / ``synthetic_dos_rag_12.md`` rows.
+    await ensure_knowledge_group()
 
-    async def _ensure_doc(*, title: str, group_id: Optional[str] = None) -> str:
+    async def _ensure_doc(*, title: str, kind: str) -> str:
         existing = await documents_col.find_one({"title": title})
         if existing:
+            # Re-attach to the canonical group even if a previous apply
+            # accidentally landed this document on a stray group (the
+            # old per-scope scheme).
+            if existing.get("group_id") != KNOWLEDGE_GROUP_ID:
+                await documents_col.update_one(
+                    {"_id": existing["_id"]},
+                    {"$set": {"group_id": KNOWLEDGE_GROUP_ID}},
+                )
             return str(existing["_id"])
         result = await documents_col.insert_one({
             "title": title,
             "file_type": "docx",
-            "group_id": group_id,
+            "group_id": KNOWLEDGE_GROUP_ID,
+            "kind": kind,
             "latest_version_no": 0,
             "latest_status": "Approved",
             "created_at": now,
@@ -632,15 +702,25 @@ async def apply_knowledge(
                 {"$set": {"latest_version_no": 1, "latest_status": "Approved"}},
             )
 
+    empty_warnings: List[str] = []
+
     for g in guides:
         title = _safe(g.title) or "Cẩm nang"
         scope = _safe(g.scope) or "Chung"
         body = "\n".join(
             f"{k}: {v}" for k, v in (g.sections or {}).items()
         )
-        if not body:
-            body = title
-        doc_id = await _ensure_doc(title=title, group_id=f"guide:{scope}")
+        # An entry whose title exists but whose body is also missing is
+        # flagged for the preview banner and skipped from the export. We
+        # intentionally keep the doc row in documents/ so a follow-up
+        # editor can populate it; only the docx_versions write below is
+        # gated on `body`.
+        if not body.strip():
+            empty_warnings.append(
+                f"Cẩm nang '{title}' không có nội dung — bỏ qua khi xuất."
+            )
+            continue
+        doc_id = await _ensure_doc(title=title, kind="guide")
         tokens = _approx_tokens(body)
         await _write_version(
             doc_id=doc_id,
@@ -657,8 +737,13 @@ async def apply_knowledge(
             continue
         title = _safe(p.title) or "Chính sách"
         scope = _safe(p.scope) or "Toàn hệ thống"
-        body = p.content or title
-        doc_id = await _ensure_doc(title=title, group_id=f"policy:{scope}")
+        body = (p.content or "").strip()
+        if not body:
+            empty_warnings.append(
+                f"Chính sách '{title}' không có nội dung — bỏ qua khi xuất."
+            )
+            continue
+        doc_id = await _ensure_doc(title=title, kind="policy")
         tokens = _approx_tokens(body)
         await _write_version(
             doc_id=doc_id,
@@ -672,8 +757,13 @@ async def apply_knowledge(
 
     for o in others:
         title = _safe(o.title) or "Tài liệu khác"
-        body = o.content or title
-        doc_id = await _ensure_doc(title=title, group_id="other")
+        body = (o.content or "").strip()
+        if not body:
+            empty_warnings.append(
+                f"Tài liệu '{title}' không có nội dung — bỏ qua khi xuất."
+            )
+            continue
+        doc_id = await _ensure_doc(title=title, kind="other")
         tokens = _approx_tokens(body)
         await _write_version(
             doc_id=doc_id,
@@ -685,7 +775,7 @@ async def apply_knowledge(
         )
         written += 1
 
-    return {"written": written}
+    return {"written": written, "warnings": empty_warnings}
 
 
 def _to_oid(value: Any) -> Any:

@@ -71,6 +71,13 @@ class DocumentResponse(DocumentBase):
     created_at: datetime
     latest_version_no: int = 0
     latest_status: str = "Draft"
+    # Per-version metadata that the operator UI surfaces in the
+    # documents list (kind/scope/session). Older rows may not carry
+    # these so the FE falls back to "Khác" / blank.
+    kind: str | None = None
+    scope: str | None = None
+    docx_session_id: str | None = None
+    docx_session_no: int | None = None
 
 
 class DocumentVersionResponse(BaseModel):

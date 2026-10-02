@@ -1,10 +1,11 @@
 from fastapi import FastAPI, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, FileResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from contextlib import asynccontextmanager
 import logging
+import os
 
 from core.config import settings
 from core.database import connect_to_mongo, close_mongo_connection
@@ -310,3 +311,47 @@ async def root():
         "docs_url": "/docs",
         "status": "operational",
     }
+
+
+# Public, unauthenticated static mount for product images so the admin
+# table <img> tags (and the embedded thumbnails) can be fetched without
+# injecting an Authorization header. The mount is restricted to files
+# under uploads/products/<sku>/<hash>.<ext> — anything else returns the
+# Normalina 404 fallback instead of leaking the directory listing.
+_UPLOAD_DIR = settings.UPLOAD_DIR
+_PRODUCT_IMAGES_DIR = os.path.join(_UPLOAD_DIR, "products")
+os.makedirs(_PRODUCT_IMAGES_DIR, exist_ok=True)
+
+
+@app.get("/api/v1/uploads/products/{sku}/{filename}")
+async def public_product_image(sku: str, filename: str):
+    """Serve product images without auth.
+
+    The DOCX reader (image_handler.save_image) writes images under
+    ``<UPLOAD_DIR>/products/<sku>/<sha16>.<ext>`` with a 256×256
+    ``_thumb`` copy alongside. We accept either file. Only the
+    ``image_handler``-emitted extensions are allowed — anything else
+    returns 404 so the public mount can't be used as a generic directory
+    reader.
+    """
+    import re as _re
+
+    if not _re.match(r"^[A-Za-z0-9_.-]{1,128}$", sku):
+        return JSONResponse({"error": {"code": "NOT_FOUND", "message": "Image not found"}}, status_code=404)
+    if not _re.match(r"^[A-Za-z0-9_.-]{1,128}$", filename):
+        return JSONResponse({"error": {"code": "NOT_FOUND", "message": "Image not found"}}, status_code=404)
+    allowed_ext = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp"}
+    ext = os.path.splitext(filename)[1].lower()
+    if ext not in allowed_ext:
+        return JSONResponse({"error": {"code": "NOT_FOUND", "message": "Image not found"}}, status_code=404)
+    path = os.path.join(_PRODUCT_IMAGES_DIR, sku, filename)
+    path = os.path.normpath(path)
+    if not path.startswith(os.path.normpath(_PRODUCT_IMAGES_DIR)):
+        return JSONResponse({"error": {"code": "NOT_FOUND", "message": "Image not found"}}, status_code=404)
+    if not os.path.isfile(path):
+        return JSONResponse({"error": {"code": "NOT_FOUND", "message": "Image not found"}}, status_code=404)
+    media_type_map = {
+        ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
+        ".gif": "image/gif", ".webp": "image/webp", ".bmp": "image/bmp",
+    }
+    return FileResponse(path, media_type=media_type_map.get(ext, "application/octet-stream"))

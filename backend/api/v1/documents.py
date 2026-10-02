@@ -57,6 +57,42 @@ async def list_documents(
         docs = await document_repo.get_by_group(group_id)
     else:
         docs = await document_repo.list_all()
+    # Augment every document with the metadata of its latest version so
+    # the FE table can render the type / scope / session columns without
+    # a per-row version call.
+    from core.database import get_database
+    db = get_database()
+    if db is not None and docs:
+        doc_ids = [d["id"] for d in docs]
+        # One bulk query for the latest version per document.
+        pipeline = [
+            {"$match": {"document_id": {"$in": doc_ids}}},
+            {"$sort": {"version_no": -1}},
+            {"$group": {
+                "_id": "$document_id",
+                "kind": {"$first": "$kind"},
+                "scope": {"$first": "$scope"},
+                "docx_session_id": {"$first": "$docx_session_id"},
+            }},
+        ]
+        latest_by_doc = {}
+        async for row in db["document_versions"].aggregate(pipeline):
+            sid = row.get("docx_session_id")
+            session_no = None
+            if sid:
+                sess = await db["docx_sessions"].find_one(
+                    {"_id": sid}, {"session_no": 1}
+                )
+                session_no = (sess or {}).get("session_no")
+            latest_by_doc[row["_id"]] = {
+                "kind": row.get("kind") or "other",
+                "scope": row.get("scope"),
+                "docx_session_id": sid,
+                "docx_session_no": session_no,
+            }
+        for d in docs:
+            extra = latest_by_doc.get(d["id"], {})
+            d.update(extra)
     return [DocumentResponse(**d) for d in docs]
 
 
