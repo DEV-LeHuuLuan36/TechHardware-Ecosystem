@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import unicodedata
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
@@ -239,6 +240,86 @@ def _process_attached_documents(
             "size_bytes": size,
         })
     return rows, errors
+
+
+def _docx_has_phan1(path: str) -> bool:
+    """Return True if the DOCX at ``path`` contains a paragraph whose
+    text is ``PHẦN 1 – CATALOGUE`` (accent- and case-insensitive).
+
+    Cheap heuristic: we read ``word/document.xml`` from the ZIP
+    central directory, decode it as UTF-8, and look for the title.
+    Anything that goes wrong (truncated file, password-protected,
+    not actually a ZIP) is treated as "not a session file" so the
+    UI surfaces the right label.
+    """
+    import re
+    import zipfile
+    try:
+        with zipfile.ZipFile(path) as zf:
+            try:
+                xml = zf.read("word/document.xml").decode("utf-8", errors="ignore")
+            except KeyError:
+                return False
+    except (zipfile.BadZipFile, OSError):
+        return False
+    norm = unicodedata.normalize("NFKD", "PHẦN 1 – CATALOGUE")
+    norm = "".join(c for c in norm if not unicodedata.combining(c)).lower()
+    text = unicodedata.normalize("NFKD", xml)
+    text = "".join(c for c in text if not unicodedata.combining(c)).lower()
+    # The title appears as ``<w:t>...</w:t>`` runs; collapse tags.
+    plain = re.sub(r"<[^>]+>", " ", text)
+    plain = re.sub(r"\s+", " ", plain)
+    return norm in plain
+
+
+@router.post("/classify-files")
+async def classify_files(
+    files: list[UploadFile] = File(default_factory=list),
+    _actor: dict = Depends(require_role(Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
+) -> Dict[str, Any]:
+    """Return one label per uploaded file: "session" or "attachment".
+
+    The session file is the DOCX whose body contains the
+    "PHẦN 1 – CATALOGUE" heading (mục 3). Non-DOCX files and DOCX
+    files without that heading are attachments. The endpoint never
+    fails: any unparseable file is reported as
+    ``{"role": "attachment", "error": "..."}`` so the FE can flag it.
+    """
+    out: list[Dict[str, Any]] = []
+    for upload in files:
+        original = upload.filename or "tai_lieu"
+        ext = os.path.splitext(original)[1].lower()
+        saved = ""
+        size = 0
+        try:
+            saved, size = _save_tmp(upload)
+        except Exception as exc:
+            out.append({
+                "filename": original,
+                "size_bytes": 0,
+                "role": "attachment",
+                "error": f"không lưu được tệp / could not save ({exc})",
+            })
+            continue
+        if ext != ".docx":
+            out.append({"filename": original, "size_bytes": size, "role": "attachment"})
+            continue
+        try:
+            is_session = _docx_has_phan1(saved)
+        except Exception as exc:
+            out.append({
+                "filename": original,
+                "size_bytes": size,
+                "role": "attachment",
+                "error": f"không phân tích được DOCX / could not analyse ({exc})",
+            })
+            continue
+        out.append({
+            "filename": original,
+            "size_bytes": size,
+            "role": "session" if is_session else "attachment",
+        })
+    return {"files": out}
 
 
 # ---------------------------------------------------------------------------

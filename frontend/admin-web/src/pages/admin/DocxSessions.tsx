@@ -1,14 +1,16 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   Upload,
   FileText,
   AlertCircle,
   CheckCircle2,
   RefreshCw,
+  X,
 } from 'lucide-react';
 import {
   docxSessionsAPI,
   DocxPreviewResponse,
+  DocxClassifyFile,
   downloadFile,
   getErrorMessage,
   getErrorCategory,
@@ -20,61 +22,137 @@ import { canDo } from '../../permissions';
 
 /** DOCX session upload page.
  *
+ * Single file picker (mục 3):
+ * - one button accepts multiple files (DOCX / PDF / TXT / MD);
+ * - server classifies each file as "session" (DOCX whose body
+ *   contains "PHẦN 1 – CATALOGUE") or "attachment";
+ * - the FE renders a badge per file, lets the user remove individual
+ *   entries, and blocks the submit until exactly one session file is
+ *   present.
+ *
+ * Roles:
  * - SALES_MANAGER + SYSTEM_ADMIN: full upload + submit + preview.
  * - PRODUCT_ADMIN: read-only (template + current session download).
- *   Upload/preview/submit controls are hidden.
  */
 export const DocxSessions: React.FC = () => {
   const { t } = useTranslation();
   const { user } = useAuth();
   const canUpload = canDo(user?.role, 'docxSessions', 'upload');
 
-  const [file, setFile] = useState<File | null>(null);
-  const [attachedFiles, setAttachedFiles] = useState<File[]>([]);
   const [sessionName, setSessionName] = useState('');
+  const [files, setFiles] = useState<File[]>([]);
+  const [classify, setClassify] = useState<DocxClassifyFile[] | null>(null);
+  const [classifying, setClassifying] = useState(false);
+  const [classifyError, setClassifyError] = useState<string | null>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+
   const [preview, setPreview] = useState<DocxPreviewResponse | null>(null);
   const [busy, setBusy] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [submittedNo, setSubmittedNo] = useState<number | null>(null);
 
-  const MAX_ATTACH = 10;
-  const MAX_ATTACH_BYTES = 10 * 1024 * 1024;
+  const MAX_FILES = 11; // 1 session + up to 10 attachments (mục 3 keeps the old cap)
+  const MAX_BYTES = 10 * 1024 * 1024;
   const ALLOWED_EXT = ['.pdf', '.docx', '.txt', '.md'];
-  const tooBig = attachedFiles.some((f) => f.size > MAX_ATTACH_BYTES);
-  const badExt = attachedFiles.some(
-    (f) => !ALLOWED_EXT.some((ext) => f.name.toLowerCase().endsWith(ext))
+
+  const sessionEntry = classify?.find((c) => c.role === 'session') ?? null;
+  const attachEntries = classify?.filter((c) => c.role !== 'session') ?? [];
+
+  const handlePick = async (picked: File[]) => {
+    setPreview(null);
+    setError(null);
+    setSubmittedNo(null);
+    setClassifyError(null);
+    setClassify(null);
+    const merged = [...files, ...picked];
+    setFiles(merged);
+    if (merged.length === 0) return;
+    setClassifying(true);
+    try {
+      const { data } = await docxSessionsAPI.classifyFiles(merged);
+      setClassify(data.files);
+    } catch (e: any) {
+      setClassifyError(getErrorMessage(e, t('docxSessions.submitError')));
+    } finally {
+      setClassifying(false);
+    }
+  };
+
+  const removeFile = (name: string) => {
+    setFiles((prev) => prev.filter((f) => f.name !== name));
+    setClassify((prev) => (prev ? prev.filter((c) => c.filename !== name) : prev));
+    setPreview(null);
+  };
+
+  const sessionFile = sessionEntry ? files.find((f) => f.name === sessionEntry.filename) : null;
+  const attachmentFiles = attachEntries
+    .map((entry) => files.find((f) => f.name === entry.filename))
+    .filter((f): f is File => Boolean(f));
+
+  // Block reasons surfaced in the UI (mục 3 server messages).
+  const blockReason: string | null = (() => {
+    if (!classify) return null;
+    const sessions = classify.filter((c) => c.role === 'session');
+    if (sessions.length === 0) {
+      return t('docxSessions.filePickerNoSession');
+    }
+    if (sessions.length > 1) {
+      return t('docxSessions.filePickerTooManySessions');
+    }
+    return null;
+  })();
+
+  const tooMany = files.length > MAX_FILES;
+  const tooBig = files.some((f) => f.size > MAX_BYTES);
+  const badExt = files.some(
+    (f) => !ALLOWED_EXT.some((ext) => f.name.toLowerCase().endsWith(ext)),
   );
-  const attachDisabled = attachedFiles.length > MAX_ATTACH || tooBig || badExt;
+  const attachCount = attachmentFiles.length;
+  const tooManyAttach = attachCount > 10;
+  const submitBlocked = Boolean(blockReason) || tooMany || tooBig || badExt || tooManyAttach;
 
   const handlePreview = async () => {
-    if (!file) return;
+    if (!sessionFile) return;
     setBusy(true);
     setError(null);
     setSubmittedNo(null);
     try {
-      const { data } = await docxSessionsAPI.preview(file, sessionName || undefined, attachedFiles);
+      const { data } = await docxSessionsAPI.preview(
+        sessionFile,
+        sessionName || undefined,
+        attachmentFiles,
+      );
       setPreview(data);
     } catch (e: any) {
       const cat = getErrorCategory(e);
-      setError(getErrorCategoryLabel(cat, t) + ' — ' + getErrorMessage(e, t('docxSessions.submitError')));
+      setError(
+        getErrorCategoryLabel(cat, t) +
+          ' — ' +
+          getErrorMessage(e, t('docxSessions.submitError')),
+      );
     } finally {
       setBusy(false);
     }
   };
 
   const handleSubmit = async () => {
-    if (!file) return;
+    if (!sessionFile) return;
     setSubmitting(true);
     setError(null);
     try {
-      const { data } = await docxSessionsAPI.submit(file, sessionName || undefined, attachedFiles);
+      const { data } = await docxSessionsAPI.submit(
+        sessionFile,
+        sessionName || undefined,
+        attachmentFiles,
+      );
       if (data?.ok && data.session) {
         setSubmittedNo(data.session.session_no || 0);
         setPreview(null);
-        setFile(null);
-        setAttachedFiles([]);
+        setFiles([]);
+        setClassify(null);
         setSessionName('');
+        if (inputRef.current) inputRef.current.value = '';
       } else {
         setError(getErrorMessage(data, t('docxSessions.submitError')));
       }
@@ -106,6 +184,11 @@ export const DocxSessions: React.FC = () => {
       setError(result.message);
     }
   };
+
+  const statusLine = t('docxSessions.filePickerStatusLine', {
+    session: sessionEntry ? sessionEntry.filename : t('docxSessions.filePickerNoSession'),
+    attach: String(attachCount),
+  });
 
   return (
     <div className="space-y-4">
@@ -143,57 +226,112 @@ export const DocxSessions: React.FC = () => {
             <input
               type="text"
               value={sessionName}
-              onChange={e => setSessionName(e.target.value)}
+              onChange={(e) => setSessionName(e.target.value)}
               placeholder={t('docxSessions.sessionNamePlaceholder')}
               className="w-full bg-slate-800 text-slate-200 text-sm rounded px-3 py-2 border border-slate-600 focus:border-cyan-400 focus:outline-none"
             />
-            <label className="block text-xs font-medium text-slate-300 mt-2">
-              {t('docxSessions.chooseFile')}
-            </label>
-            <input
-              type="file"
-              accept=".docx"
-              onChange={e => {
-                setFile(e.target.files?.[0] ?? null);
-                setPreview(null);
-                setSubmittedNo(null);
-              }}
-              className="block w-full text-sm text-slate-300
-                file:mr-3 file:py-2 file:px-4
-                file:rounded-md file:border-0 file:text-sm file:font-medium
-                file:bg-cyan-500/15 file:text-cyan-300 hover:file:bg-cyan-500/25"
-            />
             <label className="block text-xs font-medium text-slate-300 mt-3">
-              {t('docxSessions.attachedLabel', { max: String(MAX_ATTACH) })}
+              {t('docxSessions.filePickerLabel')}
             </label>
-            <input
-              type="file"
-              multiple
-              accept=".pdf,.docx,.txt,.md"
-              onChange={e => {
-                const next = Array.from(e.target.files || []);
-                setAttachedFiles(next);
-                setPreview(null);
-              }}
-              className="block w-full text-sm text-slate-300
-                file:mr-3 file:py-2 file:px-4
-                file:rounded-md file:border-0 file:text-sm file:font-medium
-                file:bg-slate-700 file:text-slate-200 hover:file:bg-slate-600"
-            />
-            {attachedFiles.length > 0 && (
-              <ul className="mt-2 space-y-1 text-[11px] text-slate-400">
-                {attachedFiles.map((f) => (
-                  <li key={f.name} className="flex items-center gap-2">
-                    <FileText size={12} className="text-cyan-400" />
-                    <span className="font-mono">{f.name}</span>
-                    <span>({Math.round(f.size / 1024)} KB)</span>
-                  </li>
-                ))}
+            <p className="text-[11px] text-slate-500 mt-1">
+              {t('docxSessions.filePickerHint')}
+            </p>
+            {/* Custom button + hidden input. The button label is in
+                VI/EN via i18n; the browser-default "Choose File /
+                No file chosen" string never appears because the input
+                is hidden. */}
+            <div className="flex items-center gap-3 mt-2">
+              <button
+                type="button"
+                onClick={() => inputRef.current?.click()}
+                className="inline-flex items-center gap-2 px-3 py-2 rounded-md bg-cyan-500/15 hover:bg-cyan-500/25 text-xs font-medium text-cyan-200 border border-cyan-500/40"
+              >
+                <FileText size={14} /> {t('docxSessions.filePickerButton')}
+              </button>
+              <span className="text-[11px] text-slate-400">
+                {t('docxSessions.filePickerSelected', { n: String(files.length) })}
+              </span>
+              <input
+                ref={inputRef}
+                type="file"
+                multiple
+                accept=".docx,.pdf,.txt,.md"
+                className="hidden"
+                onChange={(e) => {
+                  const next = Array.from(e.target.files || []);
+                  if (next.length) handlePick(next);
+                  e.target.value = '';
+                }}
+              />
+            </div>
+
+            {classifying && (
+              <p className="text-[11px] text-slate-400 mt-2">
+                {t('docxSessions.filePickerPendingDetect')}
+              </p>
+            )}
+            {classifyError && (
+              <p className="text-rose-400 text-[11px] mt-1">{classifyError}</p>
+            )}
+            {classify && classify.length > 0 && (
+              <ul className="mt-2 space-y-1 text-[11px] text-slate-300">
+                {classify.map((entry) => {
+                  const isSession = entry.role === 'session';
+                  return (
+                    <li
+                      key={entry.filename}
+                      className="flex items-center gap-2 bg-slate-900/60 border border-slate-700 rounded px-2 py-1"
+                    >
+                      <FileText size={12} className="text-cyan-400 shrink-0" />
+                      <span className="font-mono truncate" title={entry.filename}>
+                        {entry.filename}
+                      </span>
+                      <span className="text-slate-500 shrink-0">
+                        ({Math.round(entry.size_bytes / 1024)} KB)
+                      </span>
+                      <span
+                        className={
+                          'text-[10px] font-bold px-1.5 py-0.5 rounded border shrink-0 ' +
+                          (isSession
+                            ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                            : 'bg-slate-700/40 text-slate-300 border-slate-600')
+                        }
+                      >
+                        {isSession
+                          ? t('docxSessions.filePickerSessionBadge')
+                          : t('docxSessions.filePickerAttachBadge')}
+                      </span>
+                      {entry.error && (
+                        <span className="text-rose-400 text-[10px] shrink-0">
+                          ({entry.error})
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => removeFile(entry.filename)}
+                        className="ml-auto inline-flex items-center gap-1 text-[10px] text-slate-400 hover:text-rose-300"
+                      >
+                        <X size={12} /> {t('docxSessions.filePickerRemove')}
+                      </button>
+                    </li>
+                  );
+                })}
               </ul>
             )}
-            {attachedFiles.length > MAX_ATTACH && (
+            {classify && (
+              <p className="text-[11px] text-slate-400 mt-2">{statusLine}</p>
+            )}
+            {blockReason && (
+              <p className="text-rose-400 text-[11px] mt-1">{blockReason}</p>
+            )}
+            {tooMany && (
               <p className="text-rose-400 text-[11px] mt-1">
-                {t('docxSessions.attachedTooMany', { max: String(MAX_ATTACH) })}
+                {t('docxSessions.attachedTooMany', { max: String(10) })}
+              </p>
+            )}
+            {tooManyAttach && (
+              <p className="text-rose-400 text-[11px] mt-1">
+                {t('docxSessions.attachedTooMany', { max: String(10) })}
               </p>
             )}
             {tooBig && (
@@ -207,7 +345,7 @@ export const DocxSessions: React.FC = () => {
               </p>
             )}
             <button
-              disabled={!file || busy || attachDisabled}
+              disabled={submitBlocked || busy || !sessionFile}
               onClick={handlePreview}
               className="rounded-md bg-cyan-600 hover:bg-cyan-500 disabled:bg-slate-700 text-white text-sm font-medium px-4 py-2 inline-flex items-center gap-2"
             >
@@ -234,10 +372,10 @@ export const DocxSessions: React.FC = () => {
       {preview && (
         <div className="rounded-lg bg-slate-900/40 border border-slate-700 p-4 space-y-3">
           <h3 className="text-sm font-semibold text-slate-100">
-            {preview.filename} · {preview.counts.product_groups} {t('docxSessions.countsProductGroups')}
+            {preview.filename} · {preview.counts.product_groups}{' '}
+            {t('docxSessions.countsProductGroups')}
           </h3>
 
-          {/* Counts grid */}
           <div className="grid grid-cols-2 md:grid-cols-4 gap-2 text-xs">
             <DocxStat label={t('docxSessions.countsProductGroups')} value={preview.counts.product_groups} />
             <DocxStat label={t('docxSessions.countsVariants')} value={preview.counts.products} />
@@ -256,7 +394,9 @@ export const DocxSessions: React.FC = () => {
               </p>
               <ul className="text-xs text-rose-200/80 mt-2 space-y-1 max-h-40 overflow-y-auto">
                 {preview.errors.slice(0, 20).map((e, i) => (
-                  <li key={i}>Row {e.row} · {e.column} — {e.message}</li>
+                  <li key={i}>
+                    Row {e.row} · {e.column} — {e.message}
+                  </li>
                 ))}
               </ul>
             </div>
@@ -272,7 +412,10 @@ export const DocxSessions: React.FC = () => {
               <ul className="text-xs text-cyan-200/80 space-y-1 max-h-40 overflow-y-auto">
                 {preview.attached_documents.map((d, i) => (
                   <li key={i}>
-                    {d.title} <span className="text-slate-500">— {d.filename} ({Math.round((d.size_bytes || 0) / 1024)} KB)</span>
+                    {d.title}{' '}
+                    <span className="text-slate-500">
+                      — {d.filename} ({Math.round((d.size_bytes || 0) / 1024)} KB)
+                    </span>
                   </li>
                 ))}
               </ul>
@@ -292,7 +435,6 @@ export const DocxSessions: React.FC = () => {
             </div>
           )}
 
-          {/* Diff block */}
           <div className="rounded-md bg-slate-950/60 border border-slate-700 p-3 space-y-2">
             <p className="text-xs font-semibold text-slate-300">
               {t('docxSessions.diffLabel')}
@@ -346,7 +488,7 @@ export const DocxSessions: React.FC = () => {
         </div>
       )}
 
-      {!preview && !error && !file && (
+      {!preview && !error && files.length === 0 && (
         <p className="text-xs text-slate-500">{t('docxSessions.previewIdle')}</p>
       )}
     </div>
@@ -377,7 +519,9 @@ const DiffStat: React.FC<{
       <div className="text-xs font-mono text-slate-200 mt-1">
         {sign(add)} / {sign(remove)}
       </div>
-      <div className="text-[10px] text-slate-500">{t(fmtKey, { add: String(add), remove: String(remove) })}</div>
+      <div className="text-[10px] text-slate-500">
+        {t(fmtKey, { add: String(add), remove: String(remove) })}
+      </div>
     </div>
   );
 };

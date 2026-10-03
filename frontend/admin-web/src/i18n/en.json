@@ -610,7 +610,19 @@
     "diffGuides": "+{{add}} / -{{remove}} guides",
     "diffPolicies": "+{{add}} / -{{remove}} policies",
     "diffTiers": "+{{add}} / -{{remove}} tiers",
-    "diffCombos": "+{{add}} / -{{remove}} combos"
+    "diffCombos": "+{{add}} / -{{remove}} combos",
+    "filePickerLabel": "Pick files (the DOCX file is the session; other files are attachments)",
+    "filePickerHint": "A DOCX whose body contains \"PHẦN 1 – CATALOGUE\" is treated as the session file by the server; PDF/TXT/MD and the remaining DOCX files are attachments.",
+    "filePickerButton": "Choose files",
+    "filePickerSelected": "{n} files selected",
+    "filePickerSessionBadge": "Session file",
+    "filePickerAttachBadge": "Attachment",
+    "filePickerRemove": "Remove",
+    "filePickerNoSession": "No session file (DOCX with PHẦN 1 – CATALOGUE)",
+    "filePickerTooManySessions": "Pick only one session file",
+    "filePickerStatusLine": "Session: {session} · Attachments: {attach}",
+    "filePickerPendingDetect": "Detecting session file…",
+    "filePickerDetectError": "Could not analyse {name}: {reason}"
   },
   "approvalQueueSession": {
     "empty": "No pending sessions.",

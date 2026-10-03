@@ -698,7 +698,23 @@ export interface KBPreviewContextResponse {
   segments: KBPreviewSegment[];
 }
 
+export interface DocxClassifyFile {
+  filename: string;
+  size_bytes: number;
+  role: 'session' | 'attachment';
+  error?: string;
+}
+
 export const docxSessionsAPI = {
+  classifyFiles: (files: File[]) => {
+    const fd = new FormData();
+    files.forEach((f) => fd.append('files', f));
+    return api.post<{ files: DocxClassifyFile[] }>(
+      '/docx-sessions/classify-files',
+      fd,
+      { headers: { 'Content-Type': 'multipart/form-data' } },
+    );
+  },
   preview: (file: File, sessionName?: string, attached?: File[]) => {
     const fd = new FormData();
     fd.append('file', file);

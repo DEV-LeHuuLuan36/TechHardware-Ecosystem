@@ -63,6 +63,10 @@ export const PolicyManager: React.FC = () => {
   const [discountPolicies, setDiscountPolicies] = useState<DiscountPolicy[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  // Per-block error banners (mục 1d). When one block fails the other
+  // still renders, with the failure surfaced next to its block.
+  const [priceListsError, setPriceListsError] = useState<string | null>(null);
+  const [discountPoliciesError, setDiscountPoliciesError] = useState<string | null>(null);
 
   // PriceList modal
   const [showPL, setShowPL] = useState(false);
@@ -88,18 +92,30 @@ export const PolicyManager: React.FC = () => {
 
   const load = async () => {
     setLoading(true);
-    try {
-      const [pl, dp] = await Promise.all([
-        policiesAPI.listPriceLists(),
-        policiesAPI.listDiscountPolicies(),
-      ]);
-      setPriceLists(pl.data ?? []);
-      setDiscountPolicies(dp.data ?? []);
-    } catch (e: any) {
-      setError(getErrorMessage(e, t('policyManager.loadError')));
-    } finally {
-      setLoading(false);
+    setPriceListsError(null);
+    setDiscountPoliciesError(null);
+    setError(null);
+    // Load the two blocks INDEPENDENTLY so a failure on one does not
+    // blank out the other (mục 1d). Each Promise.allSettled carries
+    // its own error string; the unified banner stays for fatal
+    // failures (auth, network down).
+    const [plRes, dpRes] = await Promise.allSettled([
+      policiesAPI.listPriceLists(),
+      policiesAPI.listDiscountPolicies(),
+    ]);
+    if (plRes.status === 'fulfilled') {
+      setPriceLists(plRes.value.data ?? []);
+    } else {
+      setPriceLists([]);
+      setPriceListsError(getErrorMessage(plRes.reason, t('policyManager.loadError')));
     }
+    if (dpRes.status === 'fulfilled') {
+      setDiscountPolicies(dpRes.value.data ?? []);
+    } else {
+      setDiscountPolicies([]);
+      setDiscountPoliciesError(getErrorMessage(dpRes.reason, t('policyManager.loadError')));
+    }
+    setLoading(false);
   };
 
   useEffect(() => { load(); }, []);
@@ -263,6 +279,12 @@ export const PolicyManager: React.FC = () => {
               {t('policyManager.docxSourcedLink')}
             </Link>
           </div>
+          {priceListsError && (
+            <div className="p-3 bg-rose-500/10 border border-rose-500/30 rounded-xl flex items-center gap-2 text-xs text-rose-400">
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              <span>{priceListsError}</span>
+            </div>
+          )}
           <Table
             columns={[t('policyManager.colTitle'), t('policyManager.colProductId'), t('policyManager.colPrice'), t('policyManager.colEffective'), t('policyManager.colStatus'), t('policyManager.colCreatedBy'), '']}
             loading={loading}
@@ -304,6 +326,12 @@ export const PolicyManager: React.FC = () => {
               {t('policyManager.docxSourcedLink')}
             </Link>
           </div>
+          {discountPoliciesError && (
+            <div className="p-3 bg-rose-500/10 border border-rose-500/30 rounded-xl flex items-center gap-2 text-xs text-rose-400">
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              <span>{discountPoliciesError}</span>
+            </div>
+          )}
           <Table
             columns={[t('policyManager.colTitle'), t('policyManager.colScope'), t('policyManager.colTiers'), t('policyManager.colEffective'), t('policyManager.colStatus'), t('policyManager.colCreatedBy'), '']}
             loading={loading}

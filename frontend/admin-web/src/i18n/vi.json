@@ -610,7 +610,19 @@
     "diffGuides": "+{{add}} / -{{remove}} cẩm nang",
     "diffPolicies": "+{{add}} / -{{remove}} chính sách",
     "diffTiers": "+{{add}} / -{{remove}} bậc chiết khấu",
-    "diffCombos": "+{{add}} / -{{remove}} combo"
+    "diffCombos": "+{{add}} / -{{remove}} combo",
+    "filePickerLabel": "Chọn file (DOCX là file phiên, các file còn lại là tài liệu đính kèm)",
+    "filePickerHint": "File DOCX có tiêu đề \"PHẦN 1 – CATALOGUE\" được máy chủ nhận làm file phiên; các file PDF/TXT/MD và DOCX còn lại là tài liệu đính kèm.",
+    "filePickerButton": "Chọn file",
+    "filePickerSelected": "Đã chọn {n} file",
+    "filePickerSessionBadge": "File phiên",
+    "filePickerAttachBadge": "Tài liệu đính kèm",
+    "filePickerRemove": "Bỏ file",
+    "filePickerNoSession": "Chưa có file phiên (file DOCX có PHẦN 1 – CATALOGUE)",
+    "filePickerTooManySessions": "Chỉ chọn một file phiên",
+    "filePickerStatusLine": "File phiên: {session} · Tài liệu đính kèm: {attach}",
+    "filePickerPendingDetect": "Đang phát hiện file phiên…",
+    "filePickerDetectError": "Không phân tích được {name}: {reason}"
   },
   "approvalQueueSession": {
     "empty": "Không có phiên nào chờ duyệt.",
