@@ -107,6 +107,41 @@ PowerShell: backend (`:8000`), Admin Portal (`:5174`), Sales Portal
 Sau ~10 giây mở `http://localhost:5174` và đăng nhập bằng một trong 4
 tài khoản ở file `docs/TAI_KHOAN.md` (gitignored, không commit).
 
+### 3a-2. Bật / tắt từng thành phần (mới)
+
+Nếu muốn quản lý thủ công hoặc tự động hoá, dùng cặp script
+`scripts/start-all.ps1` + `scripts/stop-all.ps1`:
+
+```powershell
+# Bật Ollama, MongoDB, backend 8000, admin-web 5174, sales-web 5173,
+# cloudflared (tunnel ipksa). Mỗi thành phần một tab Windows Terminal;
+# cổng đang mở thì bỏ qua.
+.\scripts\start-all.ps1
+
+# Không bật tunnel (chạy local-only)
+.\scripts\start-all.ps1 -NoTunnel
+
+# Không bật 2 web portal
+.\scripts\start-all.ps1 -NoWeb
+
+# Chỉ in lệnh sẽ chạy, không bật gì cả
+.\scripts\start-all.ps1 -DryRun
+
+# Tắt backend, hai web, tunnel (không đụng Ollama / MongoDB)
+.\scripts\stop-all.ps1
+
+# Tắt cả stack, kể cả Ollama và MongoDB
+.\scripts\stop-all.ps1 -All
+
+# Xem sẽ tắt cái gì trước khi tắt
+.\scripts\stop-all.ps1 -DryRun
+```
+
+Các tiến trình do `start-all.ps1` sinh ra được lưu PID ở
+`$env:TEMP\ipksa-run\pids.json`; `stop-all.ps1` ưu tiên đọc file này,
+nếu thiếu sẽ tự dò theo cổng. Không đụng đến các tiến trình Node
+khác đang chạy trên máy.
+
 ### 3b. Tokenizer ngoại tuyến
 
 Nếu môi trường không có internet, copy `backend/assets/llama31_tokenizer.json`
