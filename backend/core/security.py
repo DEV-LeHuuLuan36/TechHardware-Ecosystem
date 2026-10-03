@@ -8,6 +8,79 @@ from core.config import settings
 
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 
+
+# ---------------------------------------------------------------------------
+# Input normalisation (T45 §3).
+#
+# People type usernames with stray whitespace all the time — leading
+# or trailing spaces, NBSP from copy-paste, the zero-width space that
+# some IME inserts, BOM. We strip ALL of those from the username so
+# ``sales`` and ``  sales  `` and ``sales\u00a0`` all log in as the
+# same account.
+#
+# Passwords are stricter: we ONLY strip those characters from the
+# start and end of the input, never the middle. A password that
+# contains internal whitespace is meaningful ("correct horse battery
+# staple" style) and must not be silently rewritten.
+# ---------------------------------------------------------------------------
+_USERNAME_TRIM_CHARS = " \t\n\r\v\f\u00a0\u200b\u200c\u200d\u2060\ufeff"
+
+
+def normalize_username(value: Optional[str]) -> str:
+    """Strip ALL zero-width/whitespace characters from the username and
+    lower-case it. Returns ``""`` for a None/empty input so callers can
+    use the result for both empty-checks and lookups.
+    """
+    if value is None:
+        return ""
+    s = str(value)
+    s = s.translate({ord(c): None for c in _USERNAME_TRIM_CHARS})
+    return s.casefold()
+
+
+def normalize_password(value: Optional[str]) -> str:
+    """Strip zero-width/whitespace characters from BOTH ends of the
+    password only. The middle is left alone.
+    """
+    if value is None:
+        return ""
+    return str(value).strip(_USERNAME_TRIM_CHARS)
+
+
+_USERNAME_BAD_CHARS = frozenset(_USERNAME_TRIM_CHARS)
+
+
+def validate_username(value: str) -> None:
+    """Raise :class:`ValueError` if ``value`` is not a valid username.
+
+    Rules:
+      * non-empty after normalization;
+      * no whitespace or zero-width chars at any position;
+      * length between 3 and 64 (matches ``UserCreateByAdmin.username``).
+    """
+    if value is None:
+        raise ValueError("username_required")
+    s = str(value)
+    if not s:
+        raise ValueError("username_required")
+    if any(c in _USERNAME_BAD_CHARS for c in s):
+        raise ValueError("username_contains_whitespace")
+    if len(s) < 3 or len(s) > 64:
+        raise ValueError("username_length_out_of_range")
+
+
+def validate_password_shape(value: str) -> None:
+    """Raise :class:`ValueError` if the password has leading or
+    trailing whitespace. Internal whitespace is allowed.
+    """
+    if value is None or not str(value):
+        raise ValueError("password_required")
+    if value != value.strip(_USERNAME_TRIM_CHARS):
+        raise ValueError("password_leading_or_trailing_whitespace")
+    if len(value) < 8:
+        raise ValueError("password_too_short")
+
+
 security = HTTPBearer()
 
 

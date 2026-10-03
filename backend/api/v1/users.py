@@ -3,7 +3,14 @@ from typing import List
 from datetime import datetime
 
 from core.database import get_database
-from core.security import get_current_user, get_password_hash
+from core.security import (
+    get_current_user,
+    get_password_hash,
+    normalize_password,
+    normalize_username,
+    validate_password_shape,
+    validate_username,
+)
 from core.rbac import Role, require_role
 from schemas import UserResponse, UserCreateByAdmin, UserUpdateRole
 from bson import ObjectId
@@ -36,9 +43,25 @@ async def create_user(payload: UserCreateByAdmin):
             detail=f"Invalid role {payload.role!r}. Allowed: {sorted(valid_roles)}",
         )
 
+    # Normalise + validate the username before we touch the DB. The
+    # admin form already enforces min_length=3, but a malicious
+    # client could send anything in JSON. Validate the raw input
+    # first so a leading/trailing-whitespace password is rejected
+    # with a clear error instead of being silently rewritten.
+    try:
+        validate_username(payload.username)
+        validate_password_shape(payload.password)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        )
+    normalised_username = normalize_username(payload.username)
+    password = normalize_password(payload.password)
+
     db = get_database()
     existing = await db["users"].find_one({
-        "$or": [{"username": payload.username}, {"email": payload.email}]
+        "$or": [{"username": normalised_username}, {"email": payload.email}]
     })
     if existing:
         raise HTTPException(
@@ -47,10 +70,10 @@ async def create_user(payload: UserCreateByAdmin):
         )
 
     user_dict = {
-        "username": payload.username,
+        "username": normalised_username,
         "email": payload.email,
-        "full_name": payload.full_name or payload.username,
-        "hashed_password": get_password_hash(payload.password),
+        "full_name": payload.full_name or normalised_username,
+        "hashed_password": get_password_hash(password),
         "role": payload.role,
         "is_admin": payload.role == Role.SYSTEM_ADMIN.value,
         "is_active": payload.is_active,

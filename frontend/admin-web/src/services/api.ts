@@ -214,11 +214,35 @@ export function getErrorCategoryLabel(
   }
 }
 
+// ---------------------------------------------------------------------------
+// Input normalisation (T45 §3).
+//
+// Mirrors backend/core/security.py:normalize_username / normalize_password.
+// ---------------------------------------------------------------------------
+const _USERNAME_TRIM_RE = /[\s\u00a0\u200b\u200c\u200d\u2060\ufeff]/g;
+
+export function normalizeUsername(value: string | null | undefined): string {
+  if (!value) return '';
+  return String(value).replace(_USERNAME_TRIM_RE, '').toLowerCase();
+}
+
+export function normalizePassword(value: string | null | undefined): string {
+  if (!value) return '';
+  return String(value).replace(/^[\s\u00a0\u200b\u200c\u200d\u2060\ufeff]+|[\s\u00a0\u200b\u200c\u200d\u2060\ufeff]+$/g, '');
+}
+
 export const authAPI = {
-  login: (data: { username: string; password: string }) => api.post('/auth/login', data),
+  login: (data: { username: string; password: string }) =>
+    api.post('/auth/login', {
+      username: normalizeUsername(data.username),
+      password: normalizePassword(data.password),
+    }),
   getMe: () => api.get('/auth/me'),
   changePassword: (data: { current_password: string; new_password: string }) =>
-    api.post('/auth/change-password', data),
+    api.post('/auth/change-password', {
+      current_password: normalizePassword(data.current_password),
+      new_password: normalizePassword(data.new_password),
+    }),
 };
 
 export const productsAPI = {

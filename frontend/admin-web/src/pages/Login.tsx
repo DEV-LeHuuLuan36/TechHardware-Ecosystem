@@ -1,9 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import { Navigate, useLocation } from 'react-router-dom';
-import { Cpu, Lock, User, AlertCircle, CheckCircle2 } from 'lucide-react';
+import { Cpu, Lock, User, AlertCircle } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useTranslation } from '../context/I18nContext';
-import { getErrorMessage } from '../services/api';
+import { getErrorMessage, normalizeUsername } from '../services/api';
 
 export const Login: React.FC = () => {
   const { login, isAuthenticated, logout } = useAuth();
@@ -40,7 +40,7 @@ export const Login: React.FC = () => {
     setSalesNotice(false);
 
     try {
-      await login(username, password);
+      await login(normalizeUsername(username), password);
     } catch (err: any) {
       console.error('Login error:', err);
       const code = err?.code || err?.response?.data?.error?.code;
@@ -102,9 +102,13 @@ export const Login: React.FC = () => {
                 required
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
+                onBlur={() => setUsername((u) => normalizeUsername(u))}
                 className="w-full pl-9 pr-3 py-2.5 bg-slate-950 border border-slate-700 rounded-xl text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
                 placeholder={t('login.usernamePlaceholder')}
                 autoComplete="username"
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
               />
               <User className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
             </div>
@@ -126,33 +130,6 @@ export const Login: React.FC = () => {
             </div>
           </div>
 
-          {                                                                                                                                                                                   }
-          {import.meta.env.VITE_ENV !== 'prod' && (
-            <div className="p-3 bg-blue-950/40 border border-blue-800/40 rounded-xl text-[11px] text-blue-300 space-y-1.5">
-              <div className="font-bold flex items-center gap-1 text-cyan-400">
-                <CheckCircle2 className="w-3.5 h-3.5" /> {t('login.demoTitle')}
-              </div>
-              <div className="grid grid-cols-2 gap-x-3 gap-y-1 font-mono">
-                <div>
-                  <span className="text-slate-400">{t('login.demoSalesRole')}:</span>{' '}
-                  <code className="text-white">{t('login.demoSalesCode')}</code>
-                </div>
-                <div>
-                  <span className="text-slate-400">{t('login.demoProductAdminRole')}:</span>{' '}
-                  <code className="text-white">{t('login.demoProductAdminCode')}</code>
-                </div>
-                <div>
-                  <span className="text-slate-400">{t('login.demoManagerRole')}:</span>{' '}
-                  <code className="text-white">{t('login.demoManagerCode')}</code>
-                </div>
-                <div>
-                  <span className="text-slate-400">{t('login.demoSysAdminRole')}:</span>{' '}
-                  <code className="text-white">{t('login.demoSysAdminCode')}</code>
-                </div>
-              </div>
-            </div>
-          )}
-
           <button
             type="submit"
             disabled={loading}
@@ -161,10 +138,6 @@ export const Login: React.FC = () => {
             {loading ? t('login.submitting') : t('login.submit')}
           </button>
         </form>
-
-        <div className="text-center pt-2 border-t border-slate-800 text-slate-500 text-[11px]">
-          {t('login.footerTag')}
-        </div>
       </div>
     </div>
   );
