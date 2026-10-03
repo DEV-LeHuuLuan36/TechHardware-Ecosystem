@@ -47,3 +47,34 @@ body {
 ::-webkit-scrollbar-thumb:hover {
   background: var(--th-border-strong);
 }
+
+/* Browser autofill overrides — keep the dark theme intact when Chrome
+ * restores a saved credential. The !important is required because the
+ * user-agent stylesheet uses it too. */
+input:-webkit-autofill,
+input:-webkit-autofill:hover,
+input:-webkit-autofill:focus,
+input:-webkit-autofill:active,
+textarea:-webkit-autofill,
+textarea:-webkit-autofill:hover,
+textarea:-webkit-autofill:focus,
+textarea:-webkit-autofill:active,
+select:-webkit-autofill,
+select:-webkit-autofill:hover,
+select:-webkit-autofill:focus,
+select:-webkit-autofill:active,
+input:autofill,
+input:autofill:hover,
+input:autofill:focus,
+textarea:autofill,
+textarea:autofill:hover,
+textarea:autofill:focus,
+select:autofill,
+select:autofill:hover,
+select:autofill:focus {
+  -webkit-box-shadow: 0 0 0px 1000px var(--th-surface-2, #1e293b) inset !important;
+  box-shadow: 0 0 0px 1000px var(--th-surface-2, #1e293b) inset !important;
+  -webkit-text-fill-color: var(--th-text, #f1f5f9) !important;
+  caret-color: var(--th-text, #f1f5f9) !important;
+  transition: background-color 99999s ease-in-out 0s, color 99999s ease-in-out 0s;
+}

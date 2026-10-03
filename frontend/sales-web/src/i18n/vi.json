@@ -26,10 +26,10 @@
     "brand": "TechStore"
   },
   "role": {
-    "SALES": "Nhân viên bán hàng",
-    "PRODUCT_ADMIN": "Quản trị sản phẩm",
-    "SALES_MANAGER": "Quản lý bán hàng",
-    "SYSTEM_ADMIN": "Quản trị hệ thống",
+    "SALES": "Nhân viên kinh doanh",
+    "PRODUCT_ADMIN": "Quản lý sản phẩm",
+    "SALES_MANAGER": "Quản lý kinh doanh",
+    "SYSTEM_ADMIN": "Quản trị viên",
     "self": "BẠN"
   },
   "header": {

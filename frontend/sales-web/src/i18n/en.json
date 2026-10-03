@@ -26,10 +26,10 @@
     "brand": "TechStore"
   },
   "role": {
-    "SALES": "Sales Representative",
-    "PRODUCT_ADMIN": "Product Administrator",
-    "SALES_MANAGER": "Sales Manager",
-    "SYSTEM_ADMIN": "System Administrator",
+    "SALES": "Sales staff",
+    "PRODUCT_ADMIN": "Product manager",
+    "SALES_MANAGER": "Sales manager",
+    "SYSTEM_ADMIN": "Administrator",
     "self": "YOU"
   },
   "header": {

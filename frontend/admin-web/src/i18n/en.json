@@ -28,17 +28,17 @@
     "languageSwitchAriaToVi": "Chuyển sang tiếng Việt"
   },
   "role": {
-    "SALES": "Sales",
-    "PRODUCT_ADMIN": "Product Admin",
-    "SALES_MANAGER": "Sales Manager",
-    "SYSTEM_ADMIN": "Superuser",
+    "SALES": "Sales staff",
+    "PRODUCT_ADMIN": "Product manager",
+    "SALES_MANAGER": "Sales manager",
+    "SYSTEM_ADMIN": "Administrator",
     "self": "YOU"
   },
   "roles": {
-    "SALES": "Sales",
-    "PRODUCT_ADMIN": "Product Admin",
-    "SALES_MANAGER": "Sales Manager",
-    "SYSTEM_ADMIN": "Superuser",
+    "SALES": "Sales staff",
+    "PRODUCT_ADMIN": "Product manager",
+    "SALES_MANAGER": "Sales manager",
+    "SYSTEM_ADMIN": "Administrator",
     "self": "YOU"
   },
   "layout": {
@@ -234,7 +234,7 @@
   },
   "users": {
     "title": "Users & RBAC",
-    "subtitle": "Manage 4 roles: SALES - PRODUCT_ADMIN - SALES_MANAGER - SYSTEM_ADMIN",
+    "subtitle": "Manage 4 roles: Sales staff - Product manager - Sales manager - Administrator",
     "addNew": "Add account",
     "closeForm": "Close",
     "formHeading": "Create new account (UC-A04)",
@@ -315,6 +315,8 @@
     "modeBadge": "Mode: {mode}",
     "submit": "Run Test",
     "submitting": "Running on Llama 3.1...",
+    "stop": "Stop",
+    "running": "Sending to the Ollama model…",
     "resultHeading": "Response",
     "fallbackError": "Connection error to AI backend service or Ollama model not ready.",
     "methodValue": "In-Context Long-Prompting (No Vector DB)",
@@ -341,6 +343,7 @@
     "title": "Assistant Quality Dashboard",
     "subtitle": "Track how effective the AI is at supporting Sales",
     "exportCsv": "Export CSV",
+    "exportExcel": "Export Excel",
     "refresh": "Refresh",
     "fromLabel": "From date",
     "toLabel": "To date",

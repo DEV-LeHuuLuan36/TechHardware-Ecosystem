@@ -83,12 +83,13 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({ children }) => {
   const userRole = (user?.role ?? null) as Role | null;
   const visibleNav = NAV_ITEMS.filter((item) => canViewPage(userRole, item.page));
 
-  // mirrors the canonical ``Role`` enum values from the backend.
+  // Role display names come from i18n (vi.json / en.json) so both portals
+// agree on the canonical Vietnamese labels.
   const ROLE_LABEL: Record<Role, string> = {
-    SALES: 'SALES',
-    PRODUCT_ADMIN: 'PRODUCT ADMIN',
-    SALES_MANAGER: 'SALES MANAGER',
-    SYSTEM_ADMIN: 'SUPERUSER',
+    SALES: t('role.SALES'),
+    PRODUCT_ADMIN: t('role.PRODUCT_ADMIN'),
+    SALES_MANAGER: t('role.SALES_MANAGER'),
+    SYSTEM_ADMIN: t('role.SYSTEM_ADMIN'),
   };
   const ROLE_COLOR: Record<Role, string> = {
     SALES: 'text-blue-400',

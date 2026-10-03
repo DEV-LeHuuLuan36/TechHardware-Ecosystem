@@ -28,14 +28,14 @@
     "languageSwitchAriaToVi": "Chuyển sang tiếng Việt"
   },
   "role": {
-    "SALES": "Sales",
+    "SALES": "Nhân viên kinh doanh",
     "PRODUCT_ADMIN": "Quản lý sản phẩm",
     "SALES_MANAGER": "Quản lý kinh doanh",
     "SYSTEM_ADMIN": "Quản trị viên",
     "self": "BẠN"
   },
   "roles": {
-    "SALES": "Sales",
+    "SALES": "Nhân viên kinh doanh",
     "PRODUCT_ADMIN": "Quản lý sản phẩm",
     "SALES_MANAGER": "Quản lý kinh doanh",
     "SYSTEM_ADMIN": "Quản trị viên",
@@ -234,7 +234,7 @@
   },
   "users": {
     "title": "Người dùng & RBAC",
-    "subtitle": "Quản lý 4 vai trò: SALES - PRODUCT_ADMIN - SALES_MANAGER - SYSTEM_ADMIN",
+    "subtitle": "Quản lý 4 vai trò: Nhân viên kinh doanh - Quản lý sản phẩm - Quản lý kinh doanh - Quản trị viên",
     "addNew": "Thêm tài khoản",
     "closeForm": "Đóng",
     "formHeading": "Tạo tài khoản mới (UC-A04)",
@@ -315,6 +315,8 @@
     "modeBadge": "Chế độ: {mode}",
     "submit": "Thực thi kiểm tra",
     "submitting": "Đang thực thi với Llama 3.1...",
+    "stop": "Dừng",
+    "running": "Đang gửi tới mô hình Ollama…",
     "resultHeading": "Kết quả phản hồi",
     "fallbackError": "Lỗi kết nối tới AI backend service hoặc mô hình Ollama chưa sẵn sàng.",
     "methodValue": "In-Context Long-Prompting (Không Vector DB)",
@@ -341,6 +343,7 @@
     "title": "Dashboard Chất Lượng Trợ Lý",
     "subtitle": "Theo dõi hiệu quả AI trong hỗ trợ tư vấn Sales",
     "exportCsv": "Xuất CSV",
+    "exportExcel": "Xuất Excel",
     "refresh": "Làm mới",
     "fromLabel": "Từ ngày",
     "toLabel": "Đến ngày",
