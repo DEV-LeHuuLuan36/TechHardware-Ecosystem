@@ -196,13 +196,13 @@ export function QualityDashboard(_props: Props) {
 
   const handleApply = () => { fetchData(); };
 
-  const handleExportCsv = async () => {
+  const handleExportExcel = async () => {
     try {
-      const resp = await dashboardAPI.exportCsv({ from_date: fromDate, to_date: toDate, include_test: includeTest });
+      const resp = await dashboardAPI.exportExcel({ from_date: fromDate, to_date: toDate, include_test: includeTest });
       const url = window.URL.createObjectURL(new Blob([resp.data]));
       const a = document.createElement('a');
       a.href = url;
-      a.download = 'quality_dashboard.csv';
+      a.download = 'quality_dashboard.xlsx';
       a.click();
       window.URL.revokeObjectURL(url);
     } catch {
@@ -226,12 +226,12 @@ export function QualityDashboard(_props: Props) {
         </div>
         <div className="flex items-center gap-2">
           <button
-            onClick={handleExportCsv}
+            onClick={handleExportExcel}
             disabled={!data}
             className="flex items-center gap-2 px-4 py-2 rounded-lg bg-blue-700 hover:bg-blue-600 disabled:opacity-40 text-white text-sm font-semibold transition-colors"
           >
             <Download className="w-4 h-4" />
-            {t('quality.exportCsv')}
+            {t('quality.exportExcel')}
           </button>
           <button
             onClick={fetchData}
