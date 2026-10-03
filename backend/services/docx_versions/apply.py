@@ -46,6 +46,7 @@ from .reader import (
     ComboRow,
     DiscountTier,
     GuideRow,
+    ImageAssignment,
     OtherDocRow,
     PolicyRow,
     ProductRow,
@@ -61,6 +62,79 @@ def _utcnow() -> datetime:
 
 def _safe(value: Any, default: str = "") -> str:
     return default if value is None else str(value)
+
+
+# ---------------------------------------------------------------------------
+# Image persistence
+# ---------------------------------------------------------------------------
+#
+# Each image attached to a SKU is written to ``uploads/images/<sku>.<ext>``
+# and the public URL (``/uploads/images/<sku>.<ext>``) is stored on the
+# variant row. The first variant's image is also copied to the
+# product-level ``thumbnail`` field so the catalogue grid can show a
+# representative picture without an extra lookup. Re-running the apply
+# on the same session is idempotent: identical bytes overwrite the file
+# (same path) and the same URL is written back to the row.
+
+import hashlib
+import os
+import re
+from pathlib import Path  # noqa: E402  (kept grouped with image helper)
+
+
+def _image_dir() -> Path:
+    from core.config import settings
+    base = Path(settings.UPLOAD_DIR) / "images"
+    base.mkdir(parents=True, exist_ok=True)
+    return base
+
+
+def _image_ext(img: ImageAssignment) -> str:
+    """Best-effort extension based on the recorded mime type or alt."""
+    mt = (img.mime_type or "").lower()
+    if "jpeg" in mt or "jpg" in mt:
+        return "jpg"
+    if "png" in mt:
+        return "png"
+    if "webp" in mt:
+        return "webp"
+    if "gif" in mt:
+        return "gif"
+    raw = (img.raw_alt or img.sku or "").lower()
+    for ext in ("jpg", "jpeg", "png", "webp", "gif"):
+        if f".{ext}" in raw:
+            return "jpg" if ext == "jpeg" else ext
+    return "jpg"
+
+
+def _sanitise_sku(sku: str) -> str:
+    """Make sure the SKU is filesystem-safe."""
+    return re.sub(r"[^A-Za-z0-9_.-]", "_", sku or "unknown")
+
+
+async def _persist_image(img: ImageAssignment) -> Optional[str]:
+    """Write the image to disk and return its public URL.
+
+    Returns None when the image has no SKU to bind to or no bytes to
+    write. Re-running is safe: same path → same URL."""
+    if not img or not img.image_bytes or not img.sku:
+        return None
+    sku = _sanitise_sku(img.sku)
+    ext = _image_ext(img)
+    digest = hashlib.md5(img.image_bytes).hexdigest()[:8]
+    fname = f"{sku}_{digest}.{ext}"
+    target = _image_dir() / fname
+    target.write_bytes(img.image_bytes)
+    return f"/uploads/images/{fname}"
+
+
+def _images_by_sku(images: List[ImageAssignment]) -> Dict[str, List[ImageAssignment]]:
+    out: Dict[str, List[ImageAssignment]] = {}
+    for img in images or []:
+        if not img.sku:
+            continue
+        out.setdefault(img.sku, []).append(img)
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -199,11 +273,38 @@ async def ensure_knowledge_group() -> None:
 # ---------------------------------------------------------------------------
 async def apply_products(
     products: List[ProductRow], *, session_id: str,
+    images: Optional[List[ImageAssignment]] = None,
     uploaded_by: str = "", approved_by: str = "",
 ) -> Dict[str, int]:
     """Upsert products + variants keyed by SKU, attach to the new session.
 
-    Returns ``{"upserted": N, "variants": M}`` for the report."""
+    When ``images`` is provided, each SKU-bound image is written to
+    ``uploads/images/`` and its public URL is stored on the matching
+    variant. The first variant's image is also copied to the product's
+    ``thumbnail`` field so the catalogue grid always has a
+    representative picture.
+
+    Returns ``{"upserted": N, "variants": M, "images_persisted": K}``.
+    """
+    if not products:
+        return {"upserted": 0, "variants": 0, "images_persisted": 0}
+
+    db = get_database()
+    products_col = db["products"]
+
+    # Build the per-SKU image map up front. ``_persist_image`` writes
+    # each file to disk and returns the public URL we will stamp on
+    # the variant row. We do this in a separate pass so a single
+    # malformed image does not break the entire apply.
+    images_index = _images_by_sku(images or [])
+    persisted_urls: Dict[str, str] = {}
+    for sku, items in images_index.items():
+        for img in items:
+            url = await _persist_image(img)
+            if url:
+                persisted_urls.setdefault(sku, url)
+                break  # first image per SKU is the one we expose
+    images_persisted = len(persisted_urls)
     if not products:
         return {"upserted": 0, "variants": 0}
 
@@ -293,7 +394,11 @@ async def apply_products(
                 # ChinhHang which mis-flagged imported SKUs.
                 "type": warranty_type,
             },
-            "variants": [_variant_to_dict(v) for v in product.variants],
+            "variants": [
+                _variant_to_dict(v, image_url=persisted_urls.get(_safe(v.sku)))
+                for v in product.variants
+            ],
+            "thumbnail": persisted_urls.get(canonical_sku),
             "extra_attrs": dict(canonical_variant.extra_attrs or {}),
             "current_session_id": session_id,
             # The product was uploaded as part of a DOCX session and
@@ -325,7 +430,10 @@ async def apply_products(
                     and v.get("variant_sku") in new_variant_skus
                 )
             ]
-            merged_variants.extend(_variant_to_dict(v) for v in product.variants)
+            merged_variants.extend(
+                _variant_to_dict(v, image_url=persisted_urls.get(_safe(v.sku)))
+                for v in product.variants
+            )
             await products_col.update_one(
                 {"_id": existing["_id"]},
                 {"$set": {**doc, "variants": merged_variants}},
@@ -335,7 +443,11 @@ async def apply_products(
         upserted += 1
         variants_total += len(product.variants)
 
-    return {"upserted": upserted, "variants": variants_total}
+    return {
+        "upserted": upserted,
+        "variants": variants_total,
+        "images_persisted": images_persisted,
+    }
 
 
 def _warranty_type_from_market(region: Optional[str]) -> str:
@@ -352,8 +464,8 @@ def _warranty_type_from_market(region: Optional[str]) -> str:
     return "ChinhHang"
 
 
-def _variant_to_dict(v: VariantRow) -> Dict[str, Any]:
-    return {
+def _variant_to_dict(v: VariantRow, *, image_url: Optional[str] = None) -> Dict[str, Any]:
+    out: Dict[str, Any] = {
         "variant_sku": _safe(v.sku),
         "storage": _safe(v.storage) or None,
         "color": _safe(v.color) or None,
@@ -375,6 +487,9 @@ def _variant_to_dict(v: VariantRow) -> Dict[str, Any]:
         },
         "warranty_months": int(v.warranty_months) if v.warranty_months is not None else None,
     }
+    if image_url:
+        out["image_url"] = image_url
+    return out
 
 
 def _slugify(value: str) -> str:

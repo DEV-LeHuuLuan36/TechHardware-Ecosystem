@@ -702,11 +702,15 @@ async def _apply_session(
     approved_by = str(actor.get("username") or "docx_session")
 
     product_result = await apply_products(
-        data.products, session_id=session_id,
-        uploaded_by=uploaded_by, approved_by=approved_by,
+        data.products,
+        session_id=session_id,
+        images=data.images,
+        uploaded_by=uploaded_by,
+        approved_by=approved_by,
     )
     counts["products_upserted"] = product_result.get("upserted", 0)
     counts["variants_upserted"] = product_result.get("variants", 0)
+    counts["images_persisted"] = product_result.get("images_persisted", 0)
 
     pl_result = await apply_price_lists(
         data.products, session_id=session_id,
