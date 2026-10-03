@@ -106,10 +106,12 @@ export const Products: React.FC = () => {
   const { t } = useTranslation();
   const [products, setProducts] = useState<AdminProduct[]>([]);
   const [totalProducts, setTotalProducts] = useState(0);
+  const [currentSessionId, setCurrentSessionId] = useState<string | null>(null);
   const [categories, setCategories] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('');
+  const [sessionFilter, setSessionFilter] = useState<'current' | 'out_of_session' | 'all'>('current');
   const [page, setPage] = useState(1);
   const PAGE_SIZE = 24;
 
@@ -154,11 +156,17 @@ export const Products: React.FC = () => {
       // and request the configured page size; `total` is the canonical
       // count across the whole catalogue (independent of category filter
       // because we only filter client-side for instant feedback).
-      const res = await productsAPI.list({ limit: 100, skip: 0 });
+      const res = await productsAPI.list({
+        limit: 100,
+        skip: 0,
+        session_filter: sessionFilter,
+      });
       const items = (res.data as any)?.items ?? [];
       const total = (res.data as any)?.total ?? items.length;
+      const session = (res.data as any)?.current_session_id ?? null;
       setProducts(items as AdminProduct[]);
       setTotalProducts(total);
+      setCurrentSessionId(session);
       const catRes = await categoriesAPI.list();
       setCategories(catRes.data || []);
     } catch (err) {
@@ -170,7 +178,9 @@ export const Products: React.FC = () => {
 
   useEffect(() => {
     loadData();
-  }, []);
+    // Re-load whenever the session filter changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sessionFilter]);
 
   const handleOpenAdd = () => {
     setEditingId(null);
@@ -450,6 +460,16 @@ export const Products: React.FC = () => {
               </option>
             ))}
           </select>
+          <select
+            value={sessionFilter}
+            onChange={(e) => setSessionFilter(e.target.value as 'current' | 'out_of_session' | 'all')}
+            title={t('products.sessionFilterLabel')}
+            className="bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-slate-300 focus:outline-none"
+          >
+            <option value="current">{t('products.sessionFilterCurrent')}</option>
+            <option value="out_of_session">{t('products.sessionFilterOut')}</option>
+            <option value="all">{t('products.sessionFilterAll')}</option>
+          </select>
           <span className="text-xs text-slate-400">
             {displayedTotal} {t('products.foundSuffix')}
           </span>
@@ -533,14 +553,14 @@ export const Products: React.FC = () => {
                       <td className="p-4">
                         <span
                           className={`inline-flex px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                            p.status === 'Active'
+                            (p as any).current_session_id && currentSessionId && (p as any).current_session_id === currentSessionId
                               ? 'bg-cyan-500/10 text-cyan-300 border border-cyan-500/30'
-                              : 'bg-slate-700/40 text-slate-400 border border-slate-600'
+                              : 'bg-amber-500/10 text-amber-300 border border-amber-500/30'
                           }`}
                         >
-                          {p.status === 'Active'
+                          {(p as any).current_session_id && currentSessionId && (p as any).current_session_id === currentSessionId
                             ? t('products.statusActive')
-                            : t('products.statusDiscontinued')}
+                            : t('products.statusOutOfSession', 'Không thuộc phiên hiện tại')}
                         </span>
                       </td>
                       <td className="p-4">

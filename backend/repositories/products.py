@@ -16,6 +16,8 @@ class ProductRepository(BaseRepository):
         search: Optional[str] = None,
         in_stock_only: bool = False,
         model_family: Optional[str] = None,
+        session_id: Optional[str] = None,
+        session_filter: Optional[str] = None,
         skip: int = 0,
         limit: int = 50,
         sort_by: str = "created_at",
@@ -70,6 +72,33 @@ class ProductRepository(BaseRepository):
 
         if model_family:
             query["model_family"] = {"$regex": f"^{model_family}$", "$options": "i"}
+
+        if session_filter in ("current", "out_of_session"):
+            from core.database import get_database
+            db = get_database()
+            current_session_id = session_id
+            if not current_session_id:
+                try:
+                    cur = await db["docx_sessions"].find_one({"status": "Current"})
+                    current_session_id = str(cur.get("_id")) if cur else None
+                except Exception:
+                    current_session_id = None
+            if current_session_id:
+                if session_filter == "current":
+                    query["current_session_id"] = current_session_id
+                else:  # out_of_session: either no field or different id
+                    query["$or"] = [
+                        {"current_session_id": {"$exists": False}},
+                        {"current_session_id": None},
+                        {"current_session_id": {"$ne": current_session_id}},
+                    ]
+            else:
+                # No current session — "current" filter returns nothing
+                # and "out_of_session" returns everything that is not
+                # associated with a future session (none).
+                if session_filter == "current":
+                    query["current_session_id"] = None  # impossible to match
+                # else: leave query as-is (no extra filter)
 
         if search:
             query["$or"] = [

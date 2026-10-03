@@ -101,6 +101,11 @@
     "addNew": "Add product",
     "searchPlaceholder": "Search SKU, name, brand...",
     "allCategories": "All categories",
+    "sessionFilterLabel": "Data session",
+    "sessionFilterCurrent": "Current session",
+    "sessionFilterOut": "Out of current session",
+    "sessionFilterAll": "All",
+    "statusOutOfSession": "Out of current session",
     "foundSuffix": "results",
     "loading": "Loading...",
     "empty": "No products yet.",
@@ -320,7 +325,11 @@
     "resultHeading": "Response",
     "fallbackError": "Connection error to AI backend service or Ollama model not ready.",
     "methodValue": "In-Context Long-Prompting (No Vector DB)",
-    "guardrailsValue": "Strict Anti-Hallucination Guardrails"
+    "guardrailsValue": "Strict Anti-Hallucination Guardrails",
+    "suggestionsLabel": "Suggested prompts ({mode})",
+    "suggestionsRefresh": "Refresh suggestions",
+    "suggestionsEmpty": "No products in the current session yet.",
+    "stoppedNotice": "Stopped"
   },
   "errors": {
     "forbiddenTitle": "403 - Access denied",

@@ -17,6 +17,12 @@ async def list_products(
     search: Optional[str] = Query(None),
     in_stock_only: bool = Query(False),
     model_family: Optional[str] = Query(None),
+    session_id: Optional[str] = Query(None, description="Override the current session id (admin tooling)."),
+    session_filter: Optional[str] = Query(
+        None,
+        description="current | out_of_session | all. Empty = all (legacy).",
+        pattern="^(current|out_of_session|all)?$",
+    ),
     skip: int = Query(0, ge=0),
     limit: int = Query(24, ge=1, le=100),
     sort_by: str = Query("created_at"),
@@ -31,16 +37,28 @@ async def list_products(
         search=search,
         in_stock_only=in_stock_only,
         model_family=model_family,
+        session_id=session_id,
+        session_filter=session_filter,
         skip=skip,
         limit=limit,
         sort_by=sort_by,
         descending=descending
     )
+    from core.database import get_database
+    db = get_database()
+    current_session_id: Optional[str] = None
+    if db is not None:
+        try:
+            cur = await db["docx_sessions"].find_one({"status": "Current"})
+            current_session_id = str(cur.get("_id")) if cur else None
+        except Exception:
+            current_session_id = None
     return {
         "items": [ProductResponse(**item) for item in items],
         "total": total,
         "skip": skip,
-        "limit": limit
+        "limit": limit,
+        "current_session_id": current_session_id,
     }
 
 @router.get("/featured", response_model=List[ProductResponse])

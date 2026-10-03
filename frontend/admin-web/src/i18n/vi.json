@@ -101,6 +101,11 @@
     "addNew": "Thêm sản phẩm",
     "searchPlaceholder": "Tìm SKU, tên, brand...",
     "allCategories": "Tất cả danh mục",
+    "sessionFilterLabel": "Phiên dữ liệu",
+    "sessionFilterCurrent": "Phiên hiện tại",
+    "sessionFilterOut": "Không còn trong phiên",
+    "sessionFilterAll": "Tất cả",
+    "statusOutOfSession": "Không thuộc phiên hiện tại",
     "foundSuffix": "kết quả",
     "loading": "Đang tải...",
     "empty": "Chưa có sản phẩm nào.",
@@ -320,7 +325,11 @@
     "resultHeading": "Kết quả phản hồi",
     "fallbackError": "Lỗi kết nối tới AI backend service hoặc mô hình Ollama chưa sẵn sàng.",
     "methodValue": "In-Context Long-Prompting (Không Vector DB)",
-    "guardrailsValue": "Strict Anti-Hallucination Guardrails"
+    "guardrailsValue": "Strict Anti-Hallucination Guardrails",
+    "suggestionsLabel": "Gợi ý câu hỏi ({mode})",
+    "suggestionsRefresh": "Làm mới gợi ý",
+    "suggestionsEmpty": "Chưa có sản phẩm trong phiên hiện tại.",
+    "stoppedNotice": "Đã dừng"
   },
   "errors": {
     "forbiddenTitle": "403 - Không có quyền truy cập",
