@@ -210,6 +210,78 @@ _SESSION_HEADER_RE = re.compile(
 
 
 # ---------------------------------------------------------------------------
+# Placeholder / "example" detector (mục 2.c)
+#
+# The empty template (and many operator drafts) keep "VD -" / "VD –"
+# markers so the structure is visible. We block those uploads: the
+# template must be scrubbed before it can be applied.
+# ---------------------------------------------------------------------------
+_EXAMPLE_VD_TOKEN = re.compile(r"^\s*VD[\s\-–—]+", re.IGNORECASE)
+
+
+def _starts_with_vd(value: str) -> bool:
+    return bool(value and _EXAMPLE_VD_TOKEN.match(value))
+
+
+def _detect_example_placeholders(data: "CatalogueData") -> list[RowError]:
+    """Return one RowError per placeholder still in the catalogue.
+
+    The check covers every column the operator is expected to scrub:
+    catalogue SKU codes, guide titles, policy titles, combo mains,
+    and "Tài liệu" titles.
+    """
+    out: list[RowError] = []
+    # Catalogue SKUs. We only flag the root ProductRow.sku / variant
+    # SKU; product codes and series are not flagged because they are
+    # not visible labels.
+    for idx, product in enumerate(data.products, start=1):
+        if _starts_with_vd(product.product_code or ""):
+            out.append(RowError(
+                "PHẦN 1 – CATALOGUE", idx, "Mã sản phẩm",
+                "File còn nội dung ví dụ (Mã sản phẩm bắt đầu bằng \"VD -\" / "
+                "Example content left in file (\"Mã sản phẩm\" starts with \"VD -\")",
+            ))
+        for v in product.variants:
+            if _starts_with_vd(v.sku or ""):
+                out.append(RowError(
+                    "PHẦN 1 – CATALOGUE", idx, "SKU",
+                    "File còn nội dung ví dụ (SKU bắt đầu bằng \"VD-\" / "
+                    "Example content left in file (SKU starts with \"VD-\")",
+                ))
+                break  # one error per row is enough
+    # Guides (cẩm nang), policies, others.
+    for idx, guide in enumerate(data.guides, start=1):
+        if _starts_with_vd(guide.title or ""):
+            out.append(RowError(
+                "PHẦN 2 – CẨM NANG", idx, "Tên cẩm nang",
+                "File còn nội dung ví dụ (Cẩm nang bắt đầu bằng \"VD –\" / "
+                "Example content left in file (Cẩm nang starts with \"VD –\")",
+            ))
+    for idx, policy in enumerate(data.policies, start=1):
+        if _starts_with_vd(policy.title or ""):
+            out.append(RowError(
+                "PHẦN 3 – CHÍNH SÁCH", idx, "Tên chính sách",
+                "File còn nội dung ví dụ (Chính sách bắt đầu bằng \"VD –\" / "
+                "Example content left in file (Chính sách starts with \"VD –\")",
+            ))
+    for idx, combo in enumerate(data.combos, start=1):
+        if _starts_with_vd(combo.main or ""):
+            out.append(RowError(
+                "PHẦN 3 – CHÍNH SÁCH", idx, "Sản phẩm chính (combo)",
+                "File còn nội dung ví dụ (Combo bắt đầu bằng \"VD-\" / "
+                "Example content left in file (Combo starts with \"VD-\")",
+            ))
+    for idx, other in enumerate(data.others, start=1):
+        if _starts_with_vd(other.title or ""):
+            out.append(RowError(
+                "PHẦN 4 – TÀI LIỆU KHÁC", idx, "Tên tài liệu",
+                "File còn nội dung ví dụ (Tài liệu bắt đầu bằng \"VD –\" / "
+                "Example content left in file (Tài liệu starts with \"VD –\")",
+            ))
+    return out
+
+
+# ---------------------------------------------------------------------------
 # Reader
 # ---------------------------------------------------------------------------
 
@@ -298,6 +370,10 @@ class ReaderDocCatalogue:
             images=images,
             **session_meta,
         )
+        # Block the upload if the file still carries placeholder
+        # content (mục 2.c). The operator must scrub every "VD-" /
+        # "VD –" marker before re-uploading.
+        errors.extend(_detect_example_placeholders(data))
         return ReaderResult(data=data, errors=errors, warnings=warnings)
 
     # ------------------------------------------------------------------
