@@ -396,6 +396,14 @@ async def apply_price_lists(
 
     Idempotent: rows are upserted on
     ``(session_id, variant_sku)`` — re-running yields no duplicates.
+
+    The row carries the same fields the manual CRUD flow writes
+    (``title``, ``product_id``, ``list_price``, ``effective_from``,
+    ``effective_to``, ``notes``, ...) so the API can serialise it via
+    :class:`PriceListResponse` without falling back to ``Optional``
+    fields to mask missing data. ``product_id`` is resolved by the
+    variant's ``variant_sku`` against the products collection (the
+    root-level ``sku`` is the product-group key, not the variant).
     """
     db = get_database()
     pl_col = db["price_lists"]
@@ -410,10 +418,40 @@ async def apply_price_lists(
             sku = _safe(variant.sku)
             if not sku:
                 continue
-            product_doc = await products_col.find_one({"sku": sku})
+            # Resolve the product by the variant_sku path. The root
+            # ``sku`` is the product-group key, while ``variants`` is
+            # the array of variant SKUs; ``find_one({"sku": variant_sku})``
+            # never matches in practice. Fall back to the same
+            # product_code key as ``apply_products`` for safety.
+            product_doc = await products_col.find_one(
+                {"variants.variant_sku": sku}
+            )
+            if product_doc is None:
+                fallback_key = (
+                    _safe(product.product_code)
+                    if product.product_code
+                    else _safe(product.variants[0].sku if product.variants else "")
+                )
+                product_doc = await products_col.find_one(
+                    {"sku": fallback_key}
+                ) if fallback_key else None
             product_id = (
                 str(product_doc["_id"]) if product_doc else None
             )
+            product_name = (
+                str(product_doc.get("name") or variant.product_name or "")
+                if product_doc else _safe(variant.product_name)
+            )
+            # Prefer the variant's storage from the live product doc;
+            # fall back to whatever the row itself carries.
+            storage_part = ""
+            if product_doc is not None:
+                for v in product_doc.get("variants") or []:
+                    if isinstance(v, dict) and v.get("variant_sku") == sku:
+                        storage_part = (v.get("storage") or "").strip()
+                        break
+            if not storage_part:
+                storage_part = (variant.storage or "").strip()
             from_value = variant.promo_from
             to_value = variant.promo_to
             if isinstance(from_value, str):
@@ -426,7 +464,17 @@ async def apply_price_lists(
                     to_value = datetime.fromisoformat(to_value)
                 except Exception:
                     to_value = None
+            # Skip the storage suffix when the product name already
+            # ends with the same GB token (e.g. "iPhone 17 Pro 256GB"
+            # → don't repeat "256GB").
+            if storage_part and product_name.upper().endswith(storage_part.upper()):
+                title = f"Khuy\u1ebfn m\u00e3i \u2013 {product_name}".strip()
+            elif storage_part:
+                title = f"Khuy\u1ebfn m\u00e3i \u2013 {product_name} {storage_part}".strip()
+            else:
+                title = f"Khuy\u1ebfn m\u00e3i \u2013 {product_name}".strip()
             doc = {
+                "title": title,
                 "session_id": session_id,
                 "variant_sku": sku,
                 "product_id": product_id,

@@ -116,6 +116,10 @@ class PricingResult:
                              
     price_list_id: Optional[str] = None
     price_list_version_no: Optional[int] = None
+    # True when the price came from the PriceList's ``promo_price``
+    # field rather than its base ``list_price``. Exposed so the FE
+    # can tag the row as "khuyến mãi" when rendering.
+    price_list_promo: bool = False
     discount_policy_id: Optional[str] = None
     discount_policy_title: Optional[str] = None
     discount_policy_version_no: Optional[int] = None
@@ -303,14 +307,26 @@ async def compute_pricing(
     # ------------------------------------------------------------------
     pl = await price_list_repo.get_active(product_id=product_id, as_of=now)
     if pl:
-                                                                             
-        pl_price = pl.get("list_price")
-        if pl_price is not None:
+        # Prefer an active ``promo_price`` over the base ``list_price``
+        # when the row carries both — the PriceList row written by a
+        # DOCX session always stores both, and the spec (mục 1e) asks
+        # the Rule Engine to charge the promo when the window is open.
+        promo_price = pl.get("promo_price")
+        if promo_price is not None:
             try:
-                list_price = float(pl_price)
+                list_price = float(promo_price)
                 result.list_price = list_price
+                result.price_list_promo = True
             except (TypeError, ValueError):
                 pass
+        else:
+            pl_price = pl.get("list_price")
+            if pl_price is not None:
+                try:
+                    list_price = float(pl_price)
+                    result.list_price = list_price
+                except (TypeError, ValueError):
+                    pass
         result.price_list_id = str(pl.get("id") or pl.get("_id") or "") or None
         result.price_list_version_no = pl.get("version_no")
         result.raw_price_list = pl
