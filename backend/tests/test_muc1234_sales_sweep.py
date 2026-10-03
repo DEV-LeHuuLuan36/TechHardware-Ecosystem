@@ -32,6 +32,13 @@ from core.config import settings
 from core.database import connect_to_mongo, close_mongo_connection
 from services.assistant_suggestions import build_suggestions
 
+# Per-test isolated MongoDB: this module wipes a long list of
+# collections in its own ``reset_collections`` fixture. Run against
+# a per-test database (random suffix) and drop it on teardown so we
+# never touch the shared test DB the other suites in this run rely
+# on.
+isolated_test_db = True
+
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -424,12 +431,17 @@ def test_check_i18n_passes():
     """``backend/scripts/check_i18n.py`` must report OK on a clean tree."""
     import subprocess
     import sys
+    # Force UTF-8 in the child so Vietnamese error messages
+    # round-trip through subprocess pipes on Windows consoles
+    # (default cp1252 can't encode characters like 'ầ', 'ế', 'ồ').
     res = subprocess.run(
-        [sys.executable, "backend/scripts/check_i18n.py"],
+        [sys.executable, "-X", "utf8", "backend/scripts/check_i18n.py"],
         cwd=str(settings.MONGODB_URI and "" or "D:\\DoAn\\Python_3.12.10\\TechHardware-Ecosystem")
         or ".",
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=60,
     )
     # The script exits 0 on success and prints "check_i18n OK".

@@ -32,6 +32,13 @@ from core.config import settings
 from core.database import connect_to_mongo, close_mongo_connection
 from services.rule_engine.pricing import compute_pricing
 
+# Per-test isolated MongoDB: this module wipes a long list of
+# collections in its own ``reset_collections`` fixture. Run against
+# a per-test database (random suffix) and drop it on teardown so we
+# never touch the shared test DB the other suites in this run rely
+# on.
+isolated_test_db = True
+
 
 # ---------------------------------------------------------------------------
 # Helpers

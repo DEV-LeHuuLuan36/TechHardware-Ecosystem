@@ -27,6 +27,15 @@ import re
 import sys
 from pathlib import Path
 
+# Force UTF-8 on stdout/stderr so the script can print Vietnamese
+# error messages on Windows consoles (the default cp1252 codec
+# can't encode characters like 'ầ', 'ế', 'ồ', ...).
+try:
+    sys.stdout.reconfigure(encoding="utf-8")
+    sys.stderr.reconfigure(encoding="utf-8")
+except Exception:
+    pass
+
 ROOT = Path(__file__).resolve().parents[2]
 ADMIN_WEB_I18N = ROOT / "frontend" / "admin-web" / "src" / "i18n"
 SALES_WEB_I18N = ROOT / "frontend" / "sales-web" / "src" / "i18n"

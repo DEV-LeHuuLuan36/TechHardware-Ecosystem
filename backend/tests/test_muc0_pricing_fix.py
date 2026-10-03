@@ -49,6 +49,13 @@ from core.config import settings
 from core.database import connect_to_mongo, close_mongo_connection
 from services.rule_engine.pricing import compute_pricing
 
+# Use a per-test isolated MongoDB database so this module's
+# ``reset_collections`` fixture (which drops a long list of
+# collections) cannot wipe the products / categories /
+# discount_policies that the shared test DB's seed just wrote for
+# other tests in the same pytest run.
+isolated_test_db = True
+
 
 # ---------------------------------------------------------------------------
 # Fixtures / helpers

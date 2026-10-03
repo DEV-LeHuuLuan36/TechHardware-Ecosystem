@@ -791,16 +791,40 @@ async def _supersede_session_data(
                 {"session_id": session_id},
                 {"$set": {"superseded_at": now}},
             )
-        # combo_rules
-        if combos_in_new > 0:
+        # combo_rules — when the new session explicitly brings a new
+        # catalogue, its list of combos IS authoritative: a follow-up
+        # session that declares "no combos in PHẦN 3" must invalidate
+        # every combo carried by the previous session. We tie the
+        # supersede to ``products_in_new`` (the new catalogue is in
+        # effect) rather than ``combos_in_new`` (the new session's
+        # own combo count) — otherwise a session that omits PHẦN 3
+        # would leave the prior session's combos Approved and the
+        # Rule Engine would still apply them.
+        if products_in_new > 0 and combos_in_new == 0:
             await db["combo_rules"].update_many(
                 {"session_id": session_id, "status": "Approved"},
                 {"$set": {"status": "Superseded", "superseded_at": now}},
             )
-        # price_lists — keep the row, expire the effective window
-        # (effective_to in the past) so the Rule Engine no longer
-        # picks them up at ``as_of=now`` lookups.
-        if price_lists_in_new > 0:
+        elif combos_in_new > 0:
+            await db["combo_rules"].update_many(
+                {"session_id": session_id, "status": "Approved"},
+                {"$set": {"status": "Superseded", "superseded_at": now}},
+            )
+        # price_lists — same rule: when the new catalogue is in
+        # effect, the previous session's promo prices are no longer
+        # valid because the new session didn't carry them forward.
+        if products_in_new > 0 and price_lists_in_new == 0:
+            await db["price_lists"].update_many(
+                {"session_id": session_id, "status": "Approved"},
+                {
+                    "$set": {
+                        "status": "Superseded",
+                        "superseded_at": now,
+                        "effective_to": now,
+                    },
+                },
+            )
+        elif price_lists_in_new > 0:
             await db["price_lists"].update_many(
                 {"session_id": session_id, "status": "Approved"},
                 {

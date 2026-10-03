@@ -141,6 +141,97 @@ def reload_settings(monkeypatch):
     finally:
         cfg.settings = original
 
+# ---------------------------------------------------------------------------
+# Per-test isolated database
+#
+# Some tests in the suite bring their own ``reset_collections`` fixture
+# that wipes the shared ``tech_hardware_test`` database. When those
+# tests run back-to-back (e.g. muc0 + muc1234) one test's reset wipes
+# the catalogue that the seed of the next test relies on (Discontinued
+# products, fixtures, etc). To stop that, the affected tests opt into
+# a per-test database whose name carries a random suffix; the database
+# is dropped at teardown so no stale data lingers.
+#
+# The fixture is function-scope and autouse so it lands BEFORE the
+# other autouse fixtures (``_seed_demo_users``, ``_seed_catalog``,
+# ``_reset_rate_limiters``, ``_reset_assistant_queue``) — pytest
+# runs autouse fixtures in declaration order, and the seed fixtures
+# read ``settings.MONGODB_DATABASE`` which we have already rewritten
+# by the time they run.
+# ---------------------------------------------------------------------------
+import random
+import string
+
+
+def _random_suffix(n: int = 6) -> str:
+    return "".join(random.choices(string.hexdigits.lower()[:16], k=n))
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def _maybe_isolated_test_database(request) -> AsyncIterator[None]:
+    """If the test or its class opted into ``isolated_test_db``,
+    create a unique per-test database, point settings at it, and
+    drop it on teardown. Otherwise the shared test DB is used.
+    """
+    # Opt-in marker: function/class/module sets
+    # ``isolated_test_db = True`` (or pytestmark = pytest.mark.isolated_test_db).
+    opt_in = False
+    marker = request.node.get_closest_marker("isolated_test_db")
+    if marker is not None:
+        opt_in = True
+    # Also accept a module-level ``isolated_test_db = True`` flag.
+    module = getattr(request, "module", None)
+    if module is not None and getattr(module, "isolated_test_db", False):
+        opt_in = True
+    if not opt_in:
+        # No isolation requested — let the shared test DB flow through.
+        yield
+        return
+
+    import importlib
+
+    import core.config as cfg
+
+    original_env = os.environ.get("MONGODB_DATABASE")
+    new_db = f"tech_hardware_test_{_random_suffix()}"
+    os.environ["MONGODB_DATABASE"] = new_db
+    importlib.reload(cfg)
+    # Reconnect Motor to the new DB so the global ``db_instance``
+    # carries the right name.
+    from core.database import (
+        close_mongo_connection,
+        connect_to_mongo,
+    )
+    try:
+        await close_mongo_connection()
+    except Exception:
+        pass
+    await connect_to_mongo()
+    try:
+        yield
+    finally:
+        # Drop the per-test DB and restore the original settings.
+        from motor.motor_asyncio import AsyncIOMotorClient
+
+        client = AsyncIOMotorClient(
+            settings.MONGODB_URI, serverSelectionTimeoutMS=5000
+        )
+        try:
+            await client.drop_database(new_db)
+        finally:
+            client.close()
+        if original_env is None:
+            os.environ.pop("MONGODB_DATABASE", None)
+        else:
+            os.environ["MONGODB_DATABASE"] = original_env
+        importlib.reload(cfg)
+        try:
+            await close_mongo_connection()
+        except Exception:
+            pass
+        await connect_to_mongo()
+
+
 @pytest_asyncio.fixture(autouse=True)
 async def _seed_demo_users() -> AsyncIterator[None]:
     """Seed the four demo users at the start of each test (idempotent).

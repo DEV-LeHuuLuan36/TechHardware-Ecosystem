@@ -35,6 +35,12 @@ PUBLIC_PATHS = {
     "/docs",
     "/docs/oauth2-redirect",
     "/redoc",
+    # Public product images — served without auth so the Sales
+    # Portal can render <img src=...> without a token. The route
+    # constrains the path to ``[A-Za-z0-9_.-]{1,128}`` and only
+    # allows known image extensions, so it cannot be used as a
+    # generic directory reader.
+    "/api/v1/uploads/products/{sku}/{filename}",
 }
 
 
