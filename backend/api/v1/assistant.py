@@ -1,6 +1,5 @@
 
 
-
 from __future__ import annotations
 
 import asyncio
@@ -11,7 +10,7 @@ from collections.abc import AsyncIterator
 from datetime import datetime
 from typing import Any, Dict
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import StreamingResponse
 
 from core.security import get_current_user
@@ -78,9 +77,12 @@ router = APIRouter(prefix="/assistant", tags=["assistant"])
 # ---------------------------------------------------------------------------
 @router.get(
     "/suggestions",
-    summary="In-context question prompts for the Assistant empty state.",
+    summary="Ranked, mode-specific in-context question prompts.",
 )
 async def get_assistant_suggestions(
+    mode: str = Query("qa", description="qa | customer_reply | sales_script | marketing"),
+    limit: int = Query(3, ge=1, le=5),
+    user_id: Optional[str] = Query(None, description="Caller id; used to vary the returned set"),
     _user: dict = Depends(get_current_user),
 ) -> Dict[str, Any]:
     from services.assistant_suggestions import build_suggestions
@@ -88,7 +90,12 @@ async def get_assistant_suggestions(
 
     snap = await knowledge_snapshot_repo.get_latest()
     snapshot_version = int((snap or {}).get("snapshot_version") or 0)
-    return await build_suggestions(snapshot_version=snapshot_version)
+    return await build_suggestions(
+        snapshot_version=snapshot_version,
+        mode=mode,
+        limit=limit,
+        user_id=user_id or str(_user.get("id") or _user.get("_id") or ""),
+    )
 
 
 # ---------------------------------------------------------------------------

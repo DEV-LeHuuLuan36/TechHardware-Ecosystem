@@ -490,6 +490,15 @@ export const aiAPI = {
     context_type?: string;
     selected_product_ids?: string[];
   }, options?: { signal?: AbortSignal }) => api.post('/ai/chat', data, options),
+  suggestions: (
+    mode: string = 'qa',
+    limit: number = 3,
+    userId?: string,
+  ) => {
+    const params: Record<string, string | number> = { mode, limit };
+    if (userId) params.user_id = userId;
+    return api.get('/assistant/suggestions', { params });
+  },
 };
 
 // Multi-format ingestion. Mirrors backend/api/v1/ingestion.py.

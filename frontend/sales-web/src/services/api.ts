@@ -129,8 +129,18 @@ export const assistantAPI = {
   // In-context question prompts for the Assistant empty state. The
   // backend computes them from the current catalogue snapshot — the
   // LLM is NOT called on this path. The response shape is
-  // { snapshot_version: int, suggestions: string[] }.
-  suggestions: () => api.get('/assistant/suggestions'),
+  // { snapshot_version, mode, suggestions: [{id,text,weight,source}] }.
+  // ``mode`` selects the template bank; ``user_id`` varies the set
+  // between calls (the user id is auto-attached by the backend).
+  suggestions: (
+    mode: string = 'qa',
+    limit: number = 3,
+    userId?: string,
+  ) => {
+    const params: Record<string, string | number> = { mode, limit };
+    if (userId) params.user_id = userId;
+    return api.get('/assistant/suggestions', { params });
+  },
 };
 
                                                       

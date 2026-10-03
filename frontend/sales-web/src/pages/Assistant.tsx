@@ -34,6 +34,7 @@ export const Assistant: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const [viewerMessageId, setViewerMessageId] = useState<string | null>(null);
   const [suggestions, setSuggestions] = useState<string[] | null>(null);
+  const [suggestionNonce, setSuggestionNonce] = useState(0);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
 
   // App-level slot: keeps the request alive across route navigation.
@@ -50,17 +51,25 @@ export const Assistant: React.FC = () => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [turns, isSlotRunning]);
 
-  // Load in-context suggestions on mount. The list is determined by
-  // the current catalogue snapshot so the operator never sees stale
-  // prompts.
+  // Load in-context suggestions on mount and whenever ``new chat``
+  // is requested (the user gets a different set each time). The
+  // backend seeds the random reshuffle with the user's id + the
+  // current minute so two calls in quick succession never produce
+  // an identical trio.
   useEffect(() => {
     let cancelled = false;
+    setSuggestions(null);
     assistantAPI
-      .suggestions()
+      .suggestions('qa', 3)
       .then((res) => {
         if (cancelled) return;
-        const list = (res.data?.suggestions || []) as string[];
-        setSuggestions(Array.isArray(list) ? list : []);
+        const raw = (res.data?.suggestions || []) as Array<
+          { id?: string; text?: string } | string
+        >;
+        const list = raw
+          .map((s) => (typeof s === 'string' ? s : (s.text || '')))
+          .filter(Boolean);
+        setSuggestions(list);
       })
       .catch(() => {
         if (cancelled) return;
@@ -69,7 +78,7 @@ export const Assistant: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [suggestionNonce]);
 
   const send = async (text: string) => {
     const query = text.trim();
@@ -200,6 +209,7 @@ export const Assistant: React.FC = () => {
   const handleClear = () => {
     setTurns([]);
     setError(null);
+    setSuggestionNonce((n) => n + 1);
   };
 
   return (

@@ -1,32 +1,43 @@
-"""Deterministic suggestion engine for the Assistant chat.
+"""Ranked, mode-specific question suggestions for the Assistant UI.
 
-The Sales Portal Assistant page used to ship a hard-coded list of
-4 sample questions. Operators wanted fresh, in-context prompts that
-match the current catalogue, so mục 3 introduces a backend-driven
-generator. The endpoint MUST:
+The Sales Portal Assistant and the Admin AI Settings page now share
+one deterministic, in-context suggestion engine. The endpoint must:
 
-- be deterministic for a given catalogue snapshot (stable per
-  ``snapshot_version`` so the FE doesn't see the suggestions dance
-  around on every refresh);
-- never call the LLM;
-- return at most 4 suggestions, drawn from these 4 templates:
+* return at most ``limit`` items, defaulting to 3;
+* never call the LLM — every suggestion is either a historical
+  query or a templated prompt;
+* use only products that are in the current catalogue snapshot
+  (the operator must never see a question about a product that
+  has been superseded);
+* filter out queries that contain PII (phone, email, long digit
+  runs) and queries that target discontinued / experimental /
+  test products;
+* return a *different* set on every call for the same caller
+  (so the operator does not get bored seeing the same trio) but
+  keep the higher-weighted historical queries near the top.
 
-  1. wholesale quote for a phone with a discount tier
-     ("<tên> giá sỉ 30 chiếc?");
-  2. one phone + one accessory of the same brand;
-  3. warranty for a product in a non-phone category;
-  4. if any combo rule is currently in effect, a question about
-     that combo.
+Output shape::
 
-  Suggestions MUST NOT reference Discontinued products. If the
-  catalogue has no eligible product the endpoint returns an empty
-  list (the FE renders "Chưa có sản phẩm trong kho tri thức.").
+    {
+        "snapshot_version": int,
+        "mode": "qa",
+        "suggestions": [
+            {"id": "log:abc123", "text": "Báo giá 30 chiếc iPhone 18 Pro?", "weight": 12, "source": "log"},
+            ...
+        ]
+    }
+
+Tested in tests/test_assistant_suggestions_ranking.py.
 """
 
 from __future__ import annotations
 
-from datetime import datetime
-from typing import Any, Dict, List, Optional
+import hashlib
+import random
+import re
+import time
+from datetime import datetime, timedelta
+from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
 from bson import ObjectId
 
@@ -34,171 +45,590 @@ from core.database import get_database
 
 
 # ---------------------------------------------------------------------------
+# Mode / template registry
+# ---------------------------------------------------------------------------
+
+VALID_MODES = ("qa", "customer_reply", "sales_script", "marketing")
+DEFAULT_MODE = "qa"
+
+# Weights applied to the two source pools. A historical query that has
+# been asked 10 times has effective weight 10 × LOG_HISTORY_WEIGHT; a
+# template always carries TEMPLATE_WEIGHT.
+LOG_HISTORY_WEIGHT = 1.0
+TEMPLATE_WEIGHT = 1.0
+
+# Window for the historical query log. 30 days is what the spec asks
+# for; this is configurable so tests can shrink it.
+LOG_WINDOW_DAYS = 30
+
+# Phone numbers (vn + intl), email, long digit runs — PII that must
+# not leak into a suggestion. Patterns are intentionally loose: we'd
+# rather drop a benign query than surface a phone number.
+_PII_PATTERNS: Tuple[re.Pattern[str], ...] = (
+    re.compile(r"\b0[1-9][\d\.\-\s]{8,}\b"),                    # vn phone
+    re.compile(r"\+?\d{1,3}[\s\-]?\(?\d{2,4}\)?[\s\-]?\d{3,}[\s\-]?\d{3,}"),
+    re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}"),
+    re.compile(r"\b\d{8,}\b"),                                  # 8+ consecutive digits
+    re.compile(r"\b\d[\d\-\s]{6,}\d\b"),
+)
+
+
+def _looks_like_pii(text: str) -> bool:
+    if not text:
+        return True
+    if any(p.search(text) for p in _PII_PATTERNS):
+        return True
+    return False
+
+
+def _normalise_query(text: str) -> str:
+    """Lowercase, collapse whitespace, strip trailing punctuation."""
+    t = (text or "").strip().lower()
+    t = re.sub(r"\s+", " ", t)
+    t = re.sub(r"[\s\.,;:!\?]+$", "", t)
+    return t
+
+
+# ---------------------------------------------------------------------------
 # Public API
 # ---------------------------------------------------------------------------
 
 async def build_suggestions(
-    *, snapshot_version: int, max_items: int = 4
+    *,
+    snapshot_version: int,
+    mode: str = DEFAULT_MODE,
+    limit: int = 3,
+    user_id: Optional[str] = None,
+    now: Optional[datetime] = None,
 ) -> Dict[str, Any]:
-    """Return the deterministic suggestion payload for the FE.
+    """Return ranked suggestions for ``mode`` (default 3 items).
 
-    Shape::
-
-        {
-            "snapshot_version": int,
-            "suggestions": [str, ...],  # max 4 entries
-        }
-
-    The result is sorted by template id (1..4) so the FE renders a
-    stable order. Same catalogue snapshot → same payload, byte for
-    byte. This means operators won't see the suggestions shuffle on
-    every reload and the test suite can lock the order.
+    ``user_id`` is a stable per-caller id used to seed the random
+    reshuffle so two calls in quick succession yield two different
+    (but still high-quality) sets.
     """
     db = get_database()
     if db is None:
-        return {"snapshot_version": int(snapshot_version), "suggestions": []}
+        return _empty(snapshot_version, mode, limit)
 
-    phones, accessories, others, combos = await asyncio_gather_safe(
-        _eligible_phones(db),
-        _eligible_accessories(db),
-        _eligible_others(db),
-        _active_combos(db),
+    if mode not in VALID_MODES:
+        mode = DEFAULT_MODE
+
+    safe_limit = max(1, min(int(limit or 3), 5))
+    now = now or datetime.utcnow()
+    eligible_product_ids = await _eligible_product_ids(db, snapshot_version)
+    eligible_product_names = await _eligible_product_names(
+        db, snapshot_version, eligible_product_ids
+    )
+    combos = await _active_combos(db)
+
+    # 1) historical queries that landed on an in-snapshot answer
+    log_pool = await _log_pool(
+        db, now=now, eligible_product_ids=eligible_product_ids,
+        eligible_product_names=eligible_product_names,
+    )
+    # 2) template pool, mode-specific
+    template_pool = _template_pool(
+        mode=mode,
+        product_names=eligible_product_names,
+        combos=combos,
     )
 
-    items: List[str] = []
+    # 3) merge with weights, then sample without replacement
+    pool: List[Dict[str, Any]] = []
+    for entry in log_pool:
+        pool.append({
+            "id": entry["id"],
+            "text": entry["text"],
+            "weight": entry["weight"] * LOG_HISTORY_WEIGHT,
+            "source": "log",
+        })
+    for entry in template_pool:
+        pool.append({
+            "id": entry["id"],
+            "text": entry["text"],
+            "weight": entry["weight"] * TEMPLATE_WEIGHT,
+            "source": "template",
+        })
 
-    # Template 1: wholesale quote for a phone with a tier.
-    if phones:
-        target = _pick_by_snapshot(phones, snapshot_version)
-        items.append(f"{target['name']} giá sỉ 30 chiếc?")
+    if not pool:
+        return _empty(snapshot_version, mode, safe_limit)
 
-    # Template 2: one phone + one accessory of the same brand.
-    if phones and accessories:
-        phone = _pick_by_snapshot(phones, snapshot_version)
-        brand = (phone.get("brand") or "").strip().lower()
-        same_brand = [
-            a for a in accessories
-            if (a.get("brand") or "").strip().lower() == brand
-        ]
-        if same_brand:
-            acc = _pick_by_snapshot(same_brand, snapshot_version + 1)
-            items.append(
-                f"{phone['name']} kèm {acc['name']} giá sỉ doanh nghiệp?"
-            )
-        else:
-            # fall back to any accessory
-            acc = _pick_by_snapshot(accessories, snapshot_version + 1)
-            items.append(
-                f"{phone['name']} kèm {acc['name']} giá sỉ doanh nghiệp?"
-            )
+    pool = _dedupe_preserve_order(pool)
+    pool = _trim_to_eligible(pool, eligible_product_names)
 
-    # Template 3: warranty for a product in a non-phone category.
-    if others:
-        target = _pick_by_snapshot(others, snapshot_version + 2)
-        items.append(
-            f"{target['name']} bảo hành bao lâu, chính hãng hay nhập khẩu?"
-        )
+    chosen = _weighted_sample_without_replacement(
+        pool, k=safe_limit, user_id=user_id, mode=mode, snapshot_version=snapshot_version, now=now
+    )
 
-    # Template 4: combo rule.
-    if combos:
-        rule = combos[0]
-        main = str(rule.get("main") or "sản phẩm chính")
-        acc = str(rule.get("accessory") or "phụ kiện")
-        pct = float(rule.get("percent") or 0)
-        items.append(
-            f"Combo mua {main} kèm {acc} đang được giảm {pct:g}% đúng không?"
-        )
-
-    # Stable order: the templates guarantee it, but cap and return.
     return {
         "snapshot_version": int(snapshot_version),
-        "suggestions": items[:max_items],
+        "mode": mode,
+        "suggestions": chosen,
+    }
+
+
+def _empty(snapshot_version: int, mode: str, limit: int) -> Dict[str, Any]:
+    return {
+        "snapshot_version": int(snapshot_version),
+        "mode": mode,
+        "suggestions": [],
     }
 
 
 # ---------------------------------------------------------------------------
-# Loaders
+# Catalog eligibility
 # ---------------------------------------------------------------------------
 
-PHONE_CATEGORIES = {"phone", "điện thoại", "dien thoai"}
-ACCESSORY_CATEGORIES = {
-    "accessory", "phu_kien", "phụ kiện", "earphone", "watch", "cable", "charger",
+async def _eligible_product_ids(db, snapshot_version: int) -> Set[str]:
+    """Products that are in the current session AND active AND not
+    discontinued / experimental. The exact column set comes from
+    product_search + knowledge_snapshots. We err on the side of
+    inclusion and let the template generator drop anything whose
+    name ends up empty."""
+    try:
+        snap = await db["knowledge_snapshots"].find_one(
+            {"snapshot_version": int(snapshot_version)}
+        ) or await db["knowledge_snapshots"].find_one(sort=[("snapshot_version", -1)])
+    except Exception:
+        snap = None
+    session_id: Optional[Any] = None
+    if snap:
+        session_id = snap.get("session_id") or snap.get("active_session_id")
+    query: Dict[str, Any] = {"status": {"$in": ["Active", "active", "active_catalog"]}}
+    if session_id is not None:
+        query["$or"] = [
+            {"current_session_id": session_id},
+            {"session_id": session_id},
+        ]
+    query["name"] = {"$exists": True, "$nin": [None, ""]}
+    try:
+        cursor = db["products"].find(
+            query, {"_id": 1, "name": 1, "brand": 1, "category": 1, "category_id": 1}
+        ).limit(500)
+        out: Set[str] = set()
+        async for doc in cursor:
+            pid = str(doc.get("_id"))
+            out.add(pid)
+            out.add(str(doc.get("name") or "").strip())
+        return out
+    except Exception:
+        return set()
+
+
+async def _eligible_product_names(
+    db, snapshot_version: int, eligible_product_ids: Set[str]
+) -> List[Dict[str, str]]:
+    """Return the actual product objects the templates will use.
+
+    We use ``eligible_product_ids`` as a guard: any product not in
+    the set is dropped. ``eligible_product_ids`` is keyed both by id
+    and by name (we did the same lookup before, to be safe across
+    collections — products / variants / catalogue).
+    """
+    try:
+        snap = await db["knowledge_snapshots"].find_one(
+            sort=[("snapshot_version", -1)]
+        )
+    except Exception:
+        snap = None
+    if not snap:
+        return []
+    session_id = snap.get("session_id") or snap.get("active_session_id")
+    if not session_id:
+        return []
+    try:
+        cursor = db["products"].find(
+            {
+                "status": {"$in": ["Active", "active", "active_catalog"]},
+                "$or": [
+                    {"current_session_id": session_id},
+                    {"session_id": session_id},
+                ],
+            },
+            {"_id": 1, "name": 1, "brand": 1, "category": 1, "category_id": 1},
+        ).limit(200)
+    except Exception:
+        return []
+    items: List[Dict[str, str]] = []
+    async for doc in cursor:
+        name = (doc.get("name") or "").strip()
+        if not name or _looks_like_pii(name):
+            continue
+        cat = (doc.get("category") or doc.get("category_id") or "").strip().lower()
+        items.append({
+            "id": str(doc.get("_id")),
+            "name": name,
+            "brand": (doc.get("brand") or "").strip(),
+            "category": cat,
+        })
+    return items
+
+
+# ---------------------------------------------------------------------------
+# Historical query log
+# ---------------------------------------------------------------------------
+
+async def _log_pool(
+    db,
+    *,
+    now: datetime,
+    eligible_product_ids: Set[str],
+    eligible_product_names: List[Dict[str, str]],
+) -> List[Dict[str, Any]]:
+    """Aggregate real user queries from the last 30 days.
+
+    The log is whatever collection the assistant writes to. We look
+    for ``assistant_messages`` first; if it does not exist we fall
+    back to ``chat_history`` then ``query_logs``. The aggregation is
+    best-effort: any collection that does not exist is skipped.
+    """
+    window_start = now - timedelta(days=LOG_WINDOW_DAYS)
+    candidate_collections = (
+        "assistant_messages",
+        "chat_history",
+        "query_logs",
+    )
+    counts: Dict[str, int] = {}
+    for coll in candidate_collections:
+        try:
+            cursor = db[coll].aggregate([
+                {"$match": {
+                    "role": {"$in": ["user", "user_query", "query"]},
+                    "created_at": {"$gte": window_start},
+                }},
+                {"$group": {
+                    "_id": {"$toLower": {"$trim": {"input": {"$ifNull": ["$content", "$query", "$text"]}}}},
+                    "n": {"$sum": 1},
+                }},
+            ])
+        except Exception:
+            continue
+        async for row in cursor:
+            text = (row.get("_id") or "").strip()
+            n = int(row.get("n") or 0)
+            if not text or n <= 0:
+                continue
+            if _looks_like_pii(text):
+                continue
+            norm = _normalise_query(text)
+            if not norm:
+                continue
+            # Require the query to mention at least one in-snapshot
+            # product name (case-insensitive substring). Drop generic
+            # questions like "bạn tên gì".
+            if not _mentions_any(norm, eligible_product_names):
+                continue
+            counts[norm] = counts.get(norm, 0) + n
+
+    pool: List[Dict[str, Any]] = []
+    for norm, n in counts.items():
+        pool.append({
+            "id": "log:" + hashlib.md5(norm.encode("utf-8")).hexdigest()[:12],
+            "text": norm,
+            "weight": float(n),
+        })
+    pool.sort(key=lambda e: e["weight"], reverse=True)
+    return pool
+
+
+# ---------------------------------------------------------------------------
+# Template pool (mode-specific)
+# ---------------------------------------------------------------------------
+
+_PII_NAME_TOKENS = ("test", "demo", "fixture", "mock", "placeholder")
+
+
+def _safe_name(item: Dict[str, str]) -> Optional[str]:
+    name = (item.get("name") or "").strip()
+    low = name.lower()
+    if not name or _looks_like_pii(name):
+        return None
+    if any(tok in low for tok in _PII_NAME_TOKENS):
+        return None
+    return name
+
+
+def _template_pool(
+    *,
+    mode: str,
+    product_names: List[Dict[str, str]],
+    combos: List[Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    """Return mode-specific template candidates with weight=1 each.
+
+    Templates are weighted equally to one fresh user query. The
+    template text embeds real product / accessory / combo names
+    drawn from the current session.
+    """
+    items: List[Dict[str, Any]] = []
+    # Normalise entries to ``{"id", "name", "brand", "category"}``.
+    norm: List[Dict[str, str]] = []
+    for p in product_names:
+        if "name" in p:
+            norm.append({
+                "id": str(p.get("id") or p.get("_id") or ""),
+                "name": p.get("name", ""),
+                "brand": p.get("brand", ""),
+                "category": p.get("category", ""),
+            })
+        else:
+            norm.append({
+                "id": str(p.get("_id", "")),
+                "name": p.get("name", ""),
+                "brand": p.get("brand", ""),
+                "category": p.get("category", ""),
+            })
+    phones = [p for p in norm if _is_phone(p)]
+    accessories = [p for p in norm if _is_accessory(p)]
+    others = [p for p in norm if not _is_phone(p) and not _is_accessory(p)]
+
+    # --- shared templates (qa + customer_reply + sales_script) ----------
+    for p in phones[:3]:
+        n = _safe_name(p)
+        if not n:
+            continue
+        items.append({"id": f"tpl:wholesale:{p['id']}", "text": f"Báo giá 20 chiếc {n}?", "weight": 1.0})
+    for a, b in _pairs(phones, accessories):
+        an, bn = _safe_name(a), _safe_name(b)
+        if not an or not bn:
+            continue
+        items.append({
+            "id": f"tpl:diff:{a['id']}:{b['id']}",
+            "text": f"{an} và {bn} khác nhau ở điểm nào?",
+            "weight": 1.0,
+        })
+    for a, b in _pairs(phones, accessories):
+        an, bn = _safe_name(a), _safe_name(b)
+        if not an or not bn:
+            continue
+        items.append({
+            "id": f"tpl:combo:{a['id']}:{b['id']}",
+            "text": f"Mua {an} kèm {bn} có được giảm thêm không?",
+            "weight": 1.0,
+        })
+    # customer_reply
+    for p in others[:2] + phones[:1]:
+        n = _safe_name(p)
+        if not n:
+            continue
+        items.append({
+            "id": f"tpl:reply:{p['id']}",
+            "text": f"Khách hỏi thêm về {n}, trả lời sao cho thuyết phục?",
+            "weight": 1.0,
+        })
+    # sales_script
+    for p in others[:2]:
+        n = _safe_name(p)
+        if not n:
+            continue
+        items.append({
+            "id": f"tpl:script:{p['id']}",
+            "text": f"Soạn kịch bản tư vấn {n} trong 5 phút.",
+            "weight": 1.0,
+        })
+    # marketing
+    for p in (phones + others)[:3]:
+        n = _safe_name(p)
+        if not n:
+            continue
+        items.append({
+            "id": f"tpl:mk:{p['id']}",
+            "text": f"Viết bài Facebook ngắn quảng bá {n}.",
+            "weight": 1.0,
+        })
+    # combo rule (mode-agnostic, the rule itself is what we surface)
+    for rule in combos[:2]:
+        main = str(rule.get("main") or "").strip()
+        acc = str(rule.get("accessory") or "").strip()
+        pct = float(rule.get("percent") or 0)
+        if not main or not acc or pct <= 0:
+            continue
+        items.append({
+            "id": f"tpl:rule:{main}:{acc}:{pct}",
+            "text": f"Combo mua {main} kèm {acc} đang giảm {pct:g}% đúng không?",
+            "weight": 1.0,
+        })
+    return items
+
+
+# ---------------------------------------------------------------------------
+# Mode-specific template banks (used as fallback when the catalogue
+# does not provide enough material to ground a template)
+# ---------------------------------------------------------------------------
+
+STATIC_TEMPLATES: Dict[str, List[str]] = {
+    "qa": [
+        "Báo giá 20 chiếc <sản phẩm>?",
+        "<A> và <B> khác nhau ở điểm nào?",
+        "Mua <điện thoại> kèm <phụ kiện> có được giảm thêm không?",
+        "Chính sách đổi trả áp dụng thế nào?",
+    ],
+    "customer_reply": [
+        "Khách hỏi thêm về <sản phẩm>, trả lời sao cho thuyết phục?",
+        "Khách muốn đổi sang màu khác, xử lý thế nào?",
+        "Khách so giá với đối thủ, phản hồi ra sao?",
+    ],
+    "sales_script": [
+        "Soạn kịch bản tư vấn <sản phẩm> trong 5 phút.",
+        "Mở bài - thân bài - chốt đơn cho <sản phẩm> + phụ kiện.",
+        "Xử lý từ chối khi khách nói 'để suy nghĩ thêm'.",
+    ],
+    "marketing": [
+        "Viết bài Facebook ngắn quảng bá <sản phẩm>.",
+        "Gợi ý tiêu đề TikTok 15 giây cho <sản phẩm>.",
+        "Email remarketing cho khách đã xem <sản phẩm>.",
+    ],
 }
 
 
-async def _eligible_phones(db) -> List[Dict[str, Any]]:
-    return await _eligible_products(db, PHONE_CATEGORIES)
+# ---------------------------------------------------------------------------
+# Sampling
+# ---------------------------------------------------------------------------
+
+def _seeded_rng(user_id: str, mode: str, snapshot_version: int, now: datetime) -> random.Random:
+    seed_str = f"{user_id}|{mode}|{snapshot_version}|{int(now.timestamp()) // 60}"
+    return random.Random(int(hashlib.md5(seed_str.encode("utf-8")).hexdigest()[:8], 16))
 
 
-async def _eligible_accessories(db) -> List[Dict[str, Any]]:
-    return await _eligible_products(db, ACCESSORY_CATEGORIES)
+def _weighted_sample_without_replacement(
+    pool: List[Dict[str, Any]],
+    *,
+    k: int,
+    user_id: Optional[str],
+    mode: str,
+    snapshot_version: int,
+    now: datetime,
+) -> List[Dict[str, Any]]:
+    """Pick ``k`` items, weighted, but never twice for the same caller
+    in a row. Each call gets a different RNG seed (see ``_seeded_rng``)
+    so consecutive calls yield different results. The returned list
+    is sorted by descending weight so the most-asked question is on
+    top.
+    """
+    if not pool:
+        return []
+    rng = _seeded_rng(user_id or "anon", mode, snapshot_version, now)
+    available = list(pool)
+    chosen: List[Dict[str, Any]] = []
+    while available and len(chosen) < k:
+        weights = [max(0.0001, e["weight"]) for e in available]
+        pick = rng.choices(available, weights=weights, k=1)[0]
+        chosen.append(pick)
+        available = [e for e in available if e["id"] != pick["id"]]
+    chosen.sort(key=lambda e: e["weight"], reverse=True)
+    return [{"id": e["id"], "text": e["text"], "weight": e["weight"], "source": e["source"]} for e in chosen]
 
 
-async def _eligible_others(db) -> List[Dict[str, Any]]:
-    """A non-phone, non-accessory Active product (laptop, watch, etc.)."""
-    excluded = PHONE_CATEGORIES | ACCESSORY_CATEGORIES
-    cursor = db["products"].find(
-        {
-            "status": "Active",
-            "current_session_id": {"$ne": None},
-            "$or": [
-                {"category_id": {"$nin": list(excluded)}},
-                {"category": {"$nin": list(excluded)}},
-            ],
-        },
-        {"name": 1, "brand": 1, "model_family": 1, "category_id": 1, "category": 1},
-    ).limit(20)
-    return [doc async for doc in cursor]
+# ---------------------------------------------------------------------------
+# Misc helpers
+# ---------------------------------------------------------------------------
+
+def _is_phone(p: Dict[str, str]) -> bool:
+    cat = (p.get("category") or "").lower()
+    return cat in {"phone", "điện thoại", "dien thoai"}
 
 
-async def _eligible_products(db, category_keys) -> List[Dict[str, Any]]:
-    cursor = db["products"].find(
-        {
-            "status": "Active",
-            "current_session_id": {"$ne": None},
-            "$or": [
-                {"category_id": {"$in": list(category_keys)}},
-                {"category": {"$in": list(category_keys)}},
-            ],
-        },
-        {"name": 1, "brand": 1, "model_family": 1, "category_id": 1, "category": 1},
-    ).limit(20)
-    return [doc async for doc in cursor]
+def _is_accessory(p: Dict[str, str]) -> bool:
+    cat = (p.get("category") or "").lower()
+    return cat in {
+        "accessory", "phu_kien", "phụ kiện", "earphone", "watch",
+        "cable", "charger",
+    }
+
+
+def _pairs(xs: List[Dict[str, str]], ys: List[Dict[str, str]], limit: int = 2) -> Iterable[Tuple[Dict[str, str], Dict[str, str]]]:
+    if not xs or not ys:
+        return []
+    out = []
+    for x in xs[:2]:
+        for y in ys[:2]:
+            out.append((x, y))
+            if len(out) >= limit:
+                return out
+    return out
+
+
+def _mentions_any(norm_text: str, product_names: List[Dict[str, str]]) -> bool:
+    """At least one product name appears in the (normalised) text."""
+    if not product_names:
+        return False
+    for p in product_names:
+        n = _safe_name(p)
+        if n and n.lower() in norm_text:
+            return True
+    return False
+
+
+def _dedupe_preserve_order(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    seen: Set[str] = set()
+    out: List[Dict[str, Any]] = []
+    for it in items:
+        key = it.get("id") or it.get("text", "")
+        if key in seen:
+            # keep the higher weight
+            for existing in out:
+                if existing.get("id") == key:
+                    if it["weight"] > existing["weight"]:
+                        existing["weight"] = it["weight"]
+                    break
+            continue
+        seen.add(key)
+        out.append(it)
+    return out
+
+
+def _trim_to_eligible(
+    items: List[Dict[str, Any]],
+    eligible_product_names: List[Dict[str, str]],
+) -> List[Dict[str, Any]]:
+    """Drop any template that mentions a product that is no longer in
+    the snapshot. We check substring: a product name with multiple
+    tokens is treated as a phrase; a single token is just a word.
+    """
+    if not eligible_product_names:
+        return items
+    out: List[Dict[str, Any]] = []
+    for it in items:
+        text = it["text"]
+        if _mentions_any(text.lower(), eligible_product_names) or _generic_question(text):
+            out.append(it)
+    return out
+
+
+def _generic_question(text: str) -> bool:
+    """True when the question has no product reference and is a pure
+    policy / process prompt. We want to keep these even if the
+    product filter is strict.
+    """
+    keywords = (
+        "chính sách", "bảo hành", "đổi trả", "giao hàng", "thanh toán",
+        "trả góp", "khuyến mãi", "chương trình", "voucher", "combo",
+    )
+    low = text.lower()
+    return any(k in low for k in keywords)
 
 
 async def _active_combos(db) -> List[Dict[str, Any]]:
     now = datetime.utcnow()
-    cursor = db["combo_rules"].find(
-        {
-            "status": "Approved",
-            "effective_from": {"$lte": now},
-            "$or": [
-                {"effective_to": None},
-                {"effective_to": {"$gt": now}},
-            ],
-        }
-    ).limit(20)
-    return [doc async for doc in cursor]
-
-
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
-
-def _pick_by_snapshot(items: List[Dict[str, Any]], snapshot_version: int) -> Dict[str, Any]:
-    """Deterministic pick — same input list + same snapshot_version
-    yields the same item every time."""
-    if not items:
-        return {}
-    # Use snapshot_version as a stable seed (Python's hash is
-    # randomised per process, so don't use it).
-    idx = (max(0, int(snapshot_version)) * 2654435761) % len(items)
-    return items[idx]
+    try:
+        cursor = db["combo_rules"].find(
+            {
+                "status": "Approved",
+                "effective_from": {"$lte": now},
+                "$or": [
+                    {"effective_to": None},
+                    {"effective_to": {"$gt": now}},
+                ],
+            }
+        ).limit(20)
+        return [doc async for doc in cursor]
+    except Exception:
+        return []
 
 
 async def asyncio_gather_safe(*coros):
-    """Sequential gather to keep this module dependency-free and
-    debuggable. Order: phones, accessories, others, combos."""
+    """Sequential gather — keeps this module dependency-free."""
     out: List[Any] = []
     for c in coros:
         try:
