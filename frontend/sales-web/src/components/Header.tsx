@@ -47,17 +47,17 @@ export const Header: React.FC<HeaderProps> = () => {
 
       {/* Main Navbar */}
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-        <div className="flex items-center h-16 gap-4">
-          <Link to="/assistant" className="flex items-center gap-2.5 group shrink-0">
+        <div className="flex items-center h-16 gap-2 sm:gap-4">
+          <Link to="/assistant" className="flex items-center gap-2.5 group shrink-0 min-w-0">
             <div className="w-10 h-10 rounded-lg bg-gradient-to-br from-blue-600 to-cyan-500 flex items-center justify-center shadow-lg shadow-blue-500/20 group-hover:scale-105 transition-transform">
               <Smartphone className="w-6 h-6 text-white" />
             </div>
-            <div className="hidden sm:block">
+            <div className="hidden sm:block min-w-0">
               <span className="text-xl font-bold tracking-tight text-white flex items-center gap-1 whitespace-nowrap">
                 {t('common.brand').slice(0, 4)}<span className="text-cyan-400">{t('common.brand').slice(4)}</span>
               </span>
-              <span className="block text-[10px] uppercase tracking-wider text-slate-400 font-semibold -mt-1 whitespace-nowrap">
-                {t('footer.catPhone')} · {t('footer.catLaptop')} · {t('footer.catAccessory')}
+              <span className="block text-[10px] uppercase tracking-wider text-slate-400 font-semibold -mt-1 whitespace-nowrap truncate">
+                {t('footer.catPhone')} · {t('footer.catAccessory')}
               </span>
             </div>
           </Link>
@@ -95,7 +95,7 @@ export const Header: React.FC<HeaderProps> = () => {
             </Link>
           </nav>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 ml-auto shrink-0">
             <button
               onClick={() => navigate('/assistant')}
               type="button"
