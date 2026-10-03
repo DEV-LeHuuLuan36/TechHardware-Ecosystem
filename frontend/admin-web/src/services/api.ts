@@ -489,7 +489,7 @@ export const aiAPI = {
     mode?: 'qa' | 'customer_reply' | 'sales_script' | 'marketing_content';
     context_type?: string;
     selected_product_ids?: string[];
-  }) => api.post('/ai/chat', data),
+  }, options?: { signal?: AbortSignal }) => api.post('/ai/chat', data, options),
 };
 
 // Multi-format ingestion. Mirrors backend/api/v1/ingestion.py.
@@ -580,6 +580,19 @@ export const dashboardAPI = {
     if (params?.to_date) qs.set('to_date', params.to_date);
     if (params?.include_test) qs.set('include_test', 'true');
     return api.get(`/dashboard/quality/export.csv?${qs.toString()}`, {
+      responseType: 'blob',
+    });
+  },
+  exportExcel: (params?: {
+    from_date?: string;
+    to_date?: string;
+    include_test?: boolean;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.from_date) qs.set('from_date', params.from_date);
+    if (params?.to_date) qs.set('to_date', params.to_date);
+    if (params?.include_test) qs.set('include_test', 'true');
+    return api.get(`/dashboard/quality/export.xlsx?${qs.toString()}`, {
       responseType: 'blob',
     });
   },

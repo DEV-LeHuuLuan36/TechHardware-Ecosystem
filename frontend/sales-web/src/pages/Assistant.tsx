@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Bot, Eye, Send, Sparkles, ThumbsDown, ThumbsUp, RotateCcw } from 'lucide-react';
+import { Bot, Eye, Send, Sparkles, ThumbsDown, ThumbsUp, RotateCcw, Square } from 'lucide-react';
 import { assistantAPI, getErrorMessage } from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import { useTranslation } from '../context/I18nContext';
@@ -10,6 +10,12 @@ import type {
 import { CitationPanel } from '../components/CitationPanel';
 import { ContextViewer } from '../components/ContextViewer';
 import { ModeBadge, NoDataBanner } from '../components/ModeBadge';
+import {
+  RUN_SLOT_KEYS,
+  AssistantChatRequest,
+  AssistantChatResult,
+} from '../context/RunStore/store';
+import { useRunSlot, useRunActions } from '../context/RunStore/useRunStore';
 
 interface ChatTurn {
   role: 'user' | 'assistant';
@@ -25,15 +31,24 @@ export const Assistant: React.FC = () => {
   const { hasRole } = useAuth();
   const [turns, setTurns] = useState<ChatTurn[]>([]);
   const [input, setInput] = useState('');
-  const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [viewerMessageId, setViewerMessageId] = useState<string | null>(null);
   const [suggestions, setSuggestions] = useState<string[] | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
 
+  // App-level slot: keeps the request alive across route navigation.
+  // StrictMode-safe: a second mount will see the slot already busy and
+  // skip launching another request.
+  const assistantSlot = useRunSlot(RUN_SLOT_KEYS.assistant);
+  const actions = useRunActions();
+  const pendingQuery = assistantSlot.request?.query ?? null;
+  const isSlotRunning = assistantSlot.inProgress;
+  const slotResult = assistantSlot.result;
+  const syncedResultKey = useRef<string | null>(null);
+
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [turns, loading]);
+  }, [turns, isSlotRunning]);
 
   // Load in-context suggestions on mount. The list is determined by
   // the current catalogue snapshot so the operator never sees stale
@@ -58,15 +73,23 @@ export const Assistant: React.FC = () => {
 
   const send = async (text: string) => {
     const query = text.trim();
-    if (!query || loading) return;
+    if (!query) return;
     setError(null);
     setInput('');
 
+    const started = actions.begin(RUN_SLOT_KEYS.assistant, { query });
+    if (!started) {
+      // Slot already busy — StrictMode or rapid double-tap.
+      return;
+    }
     const next: ChatTurn[] = [...turns, { role: 'user', content: query }];
     setTurns(next);
-    setLoading(true);
+    syncedResultKey.current = null;
     try {
-      const res = await assistantAPI.ask({ query, qty: 1, mode: 'assistant' });
+      const res = await assistantAPI.ask(
+        { query, qty: 1, mode: 'assistant' },
+        { signal: started.abortController.signal },
+      );
       const data = res.data as AssistantAskResponse;
       let enriched = data.citations || [];
       if (data.message_id) {
@@ -77,23 +100,63 @@ export const Assistant: React.FC = () => {
           // Keep the ask-response citations as fallback.
         }
       }
-      setTurns([...next, {
-        role: 'assistant',
-        content: data.answer,
-        data,
+      const result: AssistantChatResult = {
+        answer: data.answer,
         citations: enriched,
-      }]);
+        message_id: data.message_id,
+        outcome: data.outcome,
+      };
+      actions.finish(RUN_SLOT_KEYS.assistant, result);
+      setTurns((prev) => {
+        if (prev.length > 0 && prev[prev.length - 1].role === 'assistant') return prev;
+        return [...prev, {
+          role: 'assistant',
+          content: data.answer,
+          data,
+          citations: enriched,
+        }];
+      });
+      syncedResultKey.current = data.message_id ?? 'ok';
     } catch (e: any) {
+      if (e?.code === 'ERR_CANCELED' || e?.name === 'CanceledError') {
+        // The slot was cancelled; remove the trailing user turn so the
+        // conversation does not show a phantom question.
+        setTurns((prev) => prev.slice(0, -1));
+        return;
+      }
       const detail = getErrorMessage(e, t('errors.unknown'));
       setError(t('assistant.connectionErrorPrefix', 'Không thể kết nối backend: {detail}').replace('{detail}', detail));
-      setTurns([...next, {
-        role: 'assistant',
-        content: t('assistant.fallbackError'),
-      }]);
-    } finally {
-      setLoading(false);
+      actions.fail(RUN_SLOT_KEYS.assistant, detail);
+      setTurns((prev) => [...prev, { role: 'assistant', content: t('assistant.fallbackError') }]);
     }
   };
+
+  // On a fresh mount with a slot result we have not yet shown, append
+  // the assistant turn so the chat history reflects the prior run.
+  useEffect(() => {
+    if (!slotResult) {
+      syncedResultKey.current = null;
+      return;
+    }
+    const r = slotResult as AssistantChatResult;
+    if (syncedResultKey.current === (r.message_id ?? 'ok')) return;
+    setTurns((prev) => {
+      // Skip if the last turn already covers this result.
+      const last = prev[prev.length - 1];
+      if (last && last.role === 'assistant' && last.data?.message_id === r.message_id) return prev;
+      return [...prev, {
+        role: 'assistant',
+        content: r.answer,
+        data: {
+          answer: r.answer,
+          outcome: r.outcome,
+          message_id: r.message_id,
+        } as AssistantAskResponse,
+        citations: (r.citations || []) as AssistantCitation[],
+      }];
+    });
+    syncedResultKey.current = r.message_id ?? 'ok';
+  }, [slotResult]);
 
   const submitFeedback = async (
     turnIdx: number,
@@ -181,7 +244,7 @@ export const Assistant: React.FC = () => {
                   key={i}
                   type="button"
                   onClick={() => send(s)}
-                  disabled={loading}
+                  disabled={isSlotRunning}
                   className="text-xs bg-slate-800 hover:bg-slate-700 hover:text-cyan-300 text-slate-300 border border-slate-700 rounded-full px-3 py-1.5 transition-all disabled:opacity-50"
                 >
                   {s}
@@ -285,13 +348,16 @@ export const Assistant: React.FC = () => {
               </div>
             </div>
           ))}
-          {loading && (
+          {isSlotRunning && (
             <div className="flex gap-3 justify-start">
               <div className="w-9 h-9 rounded-lg bg-blue-600/20 border border-blue-500/30 flex items-center justify-center text-blue-400 shrink-0">
                 <Sparkles className="w-4 h-4 animate-spin" />
               </div>
               <div className="bg-slate-800/90 border border-slate-700 rounded-2xl px-4 py-3 text-xs text-slate-400">
                 <span className="animate-pulse">{t('assistant.loadingThinking')}</span>
+                {pendingQuery && (
+                  <span className="ml-2 text-slate-500 italic line-clamp-1">{pendingQuery}</span>
+                )}
               </div>
             </div>
           )}
@@ -316,17 +382,28 @@ export const Assistant: React.FC = () => {
             placeholder={t('assistant.inputPlaceholder')}
             value={input}
             onChange={(e) => setInput(e.target.value)}
-            disabled={loading}
+            disabled={isSlotRunning}
             className="flex-1 bg-transparent border-none outline-none text-sm text-slate-100 placeholder-slate-500 px-2 py-1.5"
           />
-          <button
-            type="submit"
-            disabled={!input.trim() || loading}
-            className="p-2 bg-blue-600 hover:bg-blue-500 disabled:bg-slate-800 disabled:text-slate-600 text-white rounded-lg shadow transition-all flex items-center justify-center"
-            title={t('assistant.sendTitle')}
-          >
-            <Send className="w-4 h-4" />
-          </button>
+          {isSlotRunning ? (
+            <button
+              type="button"
+              onClick={() => actions.cancel(RUN_SLOT_KEYS.assistant)}
+              className="p-2 bg-rose-600 hover:bg-rose-500 text-white rounded-lg shadow transition-all flex items-center justify-center"
+              title={t('assistant.stopTitle', 'Dừng')}
+            >
+              <Square className="w-4 h-4" />
+            </button>
+          ) : (
+            <button
+              type="submit"
+              disabled={!input.trim()}
+              className="p-2 bg-blue-600 hover:bg-blue-500 disabled:bg-slate-800 disabled:text-slate-600 text-white rounded-lg shadow transition-all flex items-center justify-center"
+              title={t('assistant.sendTitle')}
+            >
+              <Send className="w-4 h-4" />
+            </button>
+          )}
         </form>
       </div>
 

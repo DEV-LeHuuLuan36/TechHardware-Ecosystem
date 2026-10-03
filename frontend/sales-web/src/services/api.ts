@@ -121,7 +121,7 @@ export const assistantAPI = {
     qty?: number;
     product_keywords?: string[];
     mode?: 'assistant' | 'qa';
-  }) => api.post('/assistant/ask', data),
+  }, options?: { signal?: AbortSignal }) => api.post('/assistant/ask', data, options),
   getCitations: (messageId: string) =>
     api.get(`/assistant/messages/${messageId}/citations`),
   sendFeedback: (messageId: string, data: { rating: 'up' | 'down'; comment?: string }) =>
@@ -190,7 +190,7 @@ export const contentAPI = {
     quote_selected_tier?: { min_qty: number; max_qty?: number | null; percent: number } | null;
     quote_discount_policy_title?: string | null;
     quote_warranty_months?: number | null;
-  }) => api.post('/content/consult', data),
+  }, options?: { signal?: AbortSignal }) => api.post('/content/consult', data, options),
   patch: (id: string, data: { content: string; title?: string }) =>
     api.patch(`/content/consult/${id}`, data),
   list: (limit = 20) => api.get('/content/consult', { params: { limit } }),

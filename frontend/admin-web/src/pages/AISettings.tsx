@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Bot,
   Sparkles,
@@ -11,13 +11,34 @@ import {
   FileText,
   Megaphone,
   Zap,
+  Square,
 } from 'lucide-react';
 import { aiAPI } from '../services/api';
 import { useTranslation } from '../context/I18nContext';
+import {
+  RUN_SLOT_KEYS,
+} from '../context/RunStore/store';
+import {
+  useRunSlot,
+  useRunActions,
+} from '../context/RunStore/useRunStore';
 
 type CopilotMode = 'qa' | 'customer_reply' | 'sales_script' | 'marketing_content';
 
-const DEFAULT_PROMPTS: Record<CopilotMode, string> = {
+// Sample prompts are locale-aware: when the UI is in Vietnamese the
+// prompts are in Vietnamese so the operator sees exactly what the
+// chatbot is asked to do in its own language.
+const DEFAULT_PROMPTS_VI: Record<CopilotMode, string> = {
+  qa: 'Hỏi về iPhone 18 Pro 512GB: thời lượng pin có đủ dùng cả ngày không, sạc 20W có phải là nhanh?',
+  customer_reply:
+    'Khách hỏi: "Báo giá sỉ 30 chiếc iPhone 18 Pro 256GB; có kèm ốp lưng Apple chính hãng không?"',
+  sales_script:
+    'Khách muốn mua iPhone 18 Pro kèm ốp và sạc; hãy soạn kịch bản tư vấn và chốt đơn.',
+  marketing_content:
+    'Viết bài Facebook giới thiệu iPhone 18 Pro 256GB kèm phụ kiện Apple chính hãng.',
+};
+
+const DEFAULT_PROMPTS_EN: Record<CopilotMode, string> = {
   qa: 'Ask about iPhone 18 Pro 512GB: battery life, is 20W charging fast enough?',
   customer_reply:
     'Customer asks: "Quote for 30 x iPhone 18 Pro 256GB wholesale; do you include genuine Apple cases?"',
@@ -28,21 +49,44 @@ const DEFAULT_PROMPTS: Record<CopilotMode, string> = {
 };
 
 export const AISettings: React.FC = () => {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
   const [config, setConfig] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [refreshSuccess, setRefreshSuccess] = useState(false);
 
   const [selectedMode, setSelectedMode] = useState<CopilotMode>('qa');
-  const [testMessage, setTestMessage] = useState(DEFAULT_PROMPTS.qa);
-  const [testResult, setTestResult] = useState<{
-    reply: string;
-    model_used?: string;
-    mode?: string;
-    compatibility_assessment?: string;
-  } | null>(null);
-  const [testing, setTesting] = useState(false);
+  const defaultPrompts = locale === 'vi' ? DEFAULT_PROMPTS_VI : DEFAULT_PROMPTS_EN;
+  const [testMessage, setTestMessage] = useState(defaultPrompts.qa);
+
+  const modeDisplayLabel = useMemo(() => {
+    const tabKey: Record<CopilotMode, string> = {
+      qa: 'aiSettings.modeTabQa',
+      customer_reply: 'aiSettings.modeTabCustomer',
+      sales_script: 'aiSettings.modeTabScript',
+      marketing_content: 'aiSettings.modeTabMarketing',
+    };
+    return t(tabKey[selectedMode]);
+  }, [selectedMode, t]);
+
+  // Slot state for the Test Execution row. The store keeps the request
+  // alive across route changes; only the explicit Stop button cancels.
+  const slot = useRunSlot(RUN_SLOT_KEYS.aisettingsTest);
+  const actions = useRunActions();
+
+  // Display the user's current local draft when nothing is running so
+  // the editor does not lose what they typed while a prior run is in
+  // flight or after one finishes.
+  const isSlotRunning = slot.inProgress;
+  const liveMessage = isSlotRunning ? (slot.request?.message ?? '') : testMessage;
+  const localMessage = testMessage;
+  const effectiveMessage = isSlotRunning ? liveMessage : localMessage;
+  const result: { reply?: string; model_used?: string; mode?: string; compatibility_assessment?: string } | null =
+    isSlotRunning
+      ? null
+      : slot.error
+        ? { reply: t('aiSettings.fallbackError') }
+        : (slot.result as any);
 
   const fetchConfig = async () => {
     setLoading(true);
@@ -76,28 +120,40 @@ export const AISettings: React.FC = () => {
   const handleTestPrompt = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!testMessage.trim()) return;
-    setTesting(true);
-    setTestResult(null);
-
-    try {
-      const res = await aiAPI.chat({
-        message: testMessage,
-        mode: selectedMode,
-      });
-      setTestResult(res.data);
-    } catch (err) {
-      console.error('Test prompt error', err);
-      setTestResult({
-        reply: t('aiSettings.fallbackError'),
-      });
-    } finally {
-      setTesting(false);
+    const started = actions.begin(RUN_SLOT_KEYS.aisettingsTest, {
+      message: testMessage,
+      mode: selectedMode,
+    });
+    if (!started) {
+      // Slot already busy — StrictMode or accidental double submit.
+      return;
     }
+    try {
+      const res = await aiAPI.chat(
+        {
+          message: testMessage,
+          mode: selectedMode,
+        },
+        { signal: started.abortController.signal },
+      );
+      actions.finish(RUN_SLOT_KEYS.aisettingsTest, res.data as unknown);
+    } catch (err: any) {
+      // Aborted calls are not errors — the slot just clears itself.
+      if (err?.code === 'ERR_CANCELED' || err?.name === 'CanceledError') {
+        return;
+      }
+      console.error('Test prompt error', err);
+      actions.fail(RUN_SLOT_KEYS.aisettingsTest, t('aiSettings.fallbackError'));
+    }
+  };
+
+  const handleStopTest = () => {
+    actions.cancel(RUN_SLOT_KEYS.aisettingsTest);
   };
 
   const handleModeChange = (mode: CopilotMode) => {
     setSelectedMode(mode);
-    setTestMessage(DEFAULT_PROMPTS[mode]);
+    setTestMessage(defaultPrompts[mode]);
   };
 
   return (
@@ -233,40 +289,59 @@ export const AISettings: React.FC = () => {
               <label className="text-slate-300 font-semibold flex items-center justify-between">
                 <span>{t('aiSettings.labelPrompt')}</span>
                 <span className="text-[10px] text-slate-500 font-normal">
-                  {t('aiSettings.modeBadge', { mode: selectedMode })}
+                  {t('aiSettings.modeBadge', { mode: modeDisplayLabel })}
                 </span>
               </label>
               <textarea
                 rows={3}
-                value={testMessage}
+                value={effectiveMessage}
                 onChange={(e) => setTestMessage(e.target.value)}
-                className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white text-xs resize-none focus:outline-none focus:ring-1 focus:ring-blue-500"
+                disabled={isSlotRunning}
+                className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white text-xs resize-none focus:outline-none focus:ring-1 focus:ring-blue-500 disabled:opacity-70"
               />
             </div>
 
-            <button
-              type="submit"
-              disabled={testing}
-              className="w-full py-2 bg-blue-600 hover:bg-blue-500 disabled:bg-slate-800 text-white font-bold rounded-lg shadow transition-all cursor-pointer flex items-center justify-center gap-2 text-xs"
-            >
-              <Send className="w-3.5 h-3.5" />
-              {testing ? t('aiSettings.submitting') : t('aiSettings.submit')}
-            </button>
+            {isSlotRunning ? (
+              <button
+                type="button"
+                onClick={handleStopTest}
+                className="w-full py-2 bg-rose-600 hover:bg-rose-500 text-white font-bold rounded-lg shadow transition-all cursor-pointer flex items-center justify-center gap-2 text-xs"
+              >
+                <Square className="w-3.5 h-3.5" />
+                {t('aiSettings.stop', 'Dừng')}
+              </button>
+            ) : (
+              <button
+                type="submit"
+                disabled={!effectiveMessage.trim()}
+                className="w-full py-2 bg-blue-600 hover:bg-blue-500 disabled:bg-slate-800 text-white font-bold rounded-lg shadow transition-all cursor-pointer flex items-center justify-center gap-2 text-xs"
+              >
+                <Send className="w-3.5 h-3.5" />
+                {t('aiSettings.submit')}
+              </button>
+            )}
 
-            {testResult && (
+            {isSlotRunning && (
+              <div className="p-3 bg-slate-950 border border-slate-800 rounded-xl text-xs text-slate-400 flex items-center gap-2">
+                <Sparkles className="w-3.5 h-3.5 text-cyan-400 animate-pulse" />
+                <span>{t('aiSettings.running', 'Đang gửi tới mô hình Ollama…')}</span>
+              </div>
+            )}
+
+            {result && (
               <div className="p-3 bg-slate-950 border border-slate-800 rounded-xl space-y-2 text-xs flex-1 overflow-y-auto max-h-[220px]">
                 <div className="flex items-center justify-between pb-1.5 border-b border-slate-800">
                   <span className="font-bold text-cyan-400 flex items-center gap-1">
                     <Zap className="w-3 h-3" /> {t('aiSettings.resultHeading')}
                   </span>
-                  {testResult.model_used && (
+                  {result.model_used && (
                     <span className="text-[10px] text-slate-400 bg-slate-800 px-2 py-0.5 rounded font-mono">
-                      {testResult.model_used}
+                      {result.model_used}
                     </span>
                   )}
                 </div>
                 <div className="text-slate-300 whitespace-pre-line leading-relaxed text-[11px]">
-                  {testResult.reply}
+                  {result.reply}
                 </div>
               </div>
             )}

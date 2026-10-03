@@ -12,6 +12,7 @@ import {
   TOKEN_KEY,
   USER_KEY,
 } from '../services/api';
+import { runStore as salesRunStore } from '../context/RunStore/store';
 
 export type Role = 'SALES' | 'PRODUCT_ADMIN' | 'SALES_MANAGER' | 'SYSTEM_ADMIN';
 
@@ -82,6 +83,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   );
 
   const logout = useCallback(() => {
+    salesRunStore.reset();
     persist(null, null);
     if (typeof window !== 'undefined' && window.location.pathname !== '/login') {
       window.location.href = '/login';
@@ -116,6 +118,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   // Listen for 401 events from the axios interceptor.
   useEffect(() => {
     const handler = () => {
+      salesRunStore.reset();
       persist(null, null);
     };
     window.addEventListener('th:auth:401', handler);

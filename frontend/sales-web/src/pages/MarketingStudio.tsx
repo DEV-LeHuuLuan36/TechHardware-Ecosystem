@@ -5,11 +5,18 @@ import {
   Loader2,
   Save,
   Sparkles,
+  Square,
   Trash2,
 } from 'lucide-react';
 import { contentAPI, getErrorMessage, marketingAPI } from '../services/api';
 import { useTranslation } from '../context/I18nContext';
 import { ProductPicker, ProductPickerItem } from '../components/ProductPicker';
+import {
+  RUN_SLOT_KEYS,
+  MarketingConsultRequest,
+  MarketingConsultResult,
+} from '../context/RunStore/store';
+import { useRunSlot, useRunActions } from '../context/RunStore/useRunStore';
 
 type MarketingType = 'marketing_post' | 'marketing_description';
 type Tone =
@@ -75,11 +82,16 @@ export const MarketingStudio: React.FC = () => {
   const [currentId, setCurrentId] = useState<string | null>(null);
   const [generatedSnapshot, setGeneratedSnapshot] = useState('');
   const [specWarnings, setSpecWarnings] = useState<string[]>([]);
-  const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [drafts, setDrafts] = useState<DraftItem[]>([]);
+
+  // The marketing studio uses a single slot — Marketing is its own
+  // chế độ so a run here stays alive across remounts.
+  const slot = useRunSlot(RUN_SLOT_KEYS.marketing);
+  const actions = useRunActions();
+  const isSlotRunning = slot.inProgress;
 
   useEffect(() => {
     void (async () => {
@@ -125,19 +137,36 @@ export const MarketingStudio: React.FC = () => {
       setError(t('marketingStudio.errorNoProduct'));
       return;
     }
-    setLoading(true);
+    const request: MarketingConsultRequest = {
+      contentType,
+      productId,
+      topic: topic.trim() || undefined,
+      tone,
+    };
+    const started = actions.begin(RUN_SLOT_KEYS.marketing, request);
+    if (!started) return;
     setError(null);
     setSpecWarnings([]);
     void (async () => {
       try {
-        const res = await contentAPI.consult({
-          content_type: contentType,
-          source_query: undefined,
-          product_id: productId,
-          topic: topic.trim() || undefined,
-          tone,
-        });
+        const res = await contentAPI.consult(
+          {
+            content_type: contentType,
+            source_query: undefined,
+            product_id: productId,
+            topic: topic.trim() || undefined,
+            tone,
+          },
+          { signal: started.abortController.signal },
+        );
         const data = res.data;
+        const result: MarketingConsultResult = {
+          id: data.id,
+          content_generated: data.content_generated || '',
+          outcome: data.outcome,
+          spec_warnings: data.spec_warnings || [],
+        };
+        actions.finish(RUN_SLOT_KEYS.marketing, result);
         setGeneratedSnapshot(data.content_generated || '');
         setEditableContent(data.content_generated || '');
         setCurrentId(data.id);
@@ -164,14 +193,14 @@ export const MarketingStudio: React.FC = () => {
           setToast(t('marketingStudio.toastCreated'));
         }
       } catch (e: any) {
+        if (e?.code === 'ERR_CANCELED' || e?.name === 'CanceledError') return;
         const detail = getErrorMessage(e);
         if (e?.response?.status === 422 && detail) {
           setError(t('marketingStudio.error422', '422: {detail}').replace('{detail}', detail));
         } else {
           setError(detail || t('marketingStudio.errorGenerate'));
         }
-      } finally {
-        setLoading(false);
+        actions.fail(RUN_SLOT_KEYS.marketing, detail || t('marketingStudio.errorGenerate'));
       }
     })();
   }
@@ -362,24 +391,26 @@ export const MarketingStudio: React.FC = () => {
           </div>
 
           <div className="flex gap-2">
-            <button
-              type="button"
-              onClick={handleGenerate}
-              disabled={loading}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-violet-500 hover:bg-violet-400 disabled:bg-violet-700 text-slate-950 font-semibold text-sm transition-colors"
-            >
-              {loading ? (
-                <>
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                  {t('marketingStudio.generating')}
-                </>
-              ) : (
-                <>
-                  <Sparkles className="w-4 h-4" />
-                  {t('marketingStudio.generate')}
-                </>
-              )}
-            </button>
+            {isSlotRunning ? (
+              <button
+                type="button"
+                onClick={() => actions.cancel(RUN_SLOT_KEYS.marketing)}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-semibold text-sm transition-colors"
+              >
+                <Square className="w-4 h-4" />
+                {t('marketingStudio.stop', 'Dừng')}
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={handleGenerate}
+                disabled={!productId}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-violet-500 hover:bg-violet-400 disabled:bg-violet-700 text-slate-950 font-semibold text-sm transition-colors"
+              >
+                <Sparkles className="w-4 h-4" />
+                {t('marketingStudio.generate')}
+              </button>
+            )}
             <button
               type="button"
               onClick={handleClear}

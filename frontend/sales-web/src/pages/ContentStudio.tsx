@@ -6,11 +6,20 @@ import {
   Plus,
   Save,
   Sparkles,
+  Square,
   Trash2,
 } from 'lucide-react';
 import { contentAPI, quoteAPI, getErrorMessage, productPickerAPI } from '../services/api';
 import { useTranslation } from '../context/I18nContext';
 import { ProductPicker, ProductPickerItem } from '../components/ProductPicker';
+import {
+  RUN_SLOT_KEYS,
+  ContentConsultRequest,
+  ContentConsultResult,
+  contentSlotKeyForMode,
+  ContentMode,
+} from '../context/RunStore/store';
+import { useRunSlot, useRunActions } from '../context/RunStore/useRunStore';
 
 type ContentType = 'customer_reply' | 'quote_email' | 'cskh_script';
 type Tone = 'friendly' | 'formal' | 'concise';
@@ -117,6 +126,12 @@ const makeLineId = (() => {
   return () => `line-${++n}-${Date.now().toString(36)}`;
 })();
 
+const CONTENT_TYPE_TO_MODE: Record<ContentType, ContentMode> = {
+  customer_reply: 'tuvan',
+  quote_email: 'guikhach',
+  cskh_script: 'kichban',
+};
+
 export const ContentStudio: React.FC = () => {
   const { t } = useTranslation();
   const [contentType, setContentType] = useState<ContentType>('customer_reply');
@@ -125,11 +140,18 @@ export const ContentStudio: React.FC = () => {
   const [editableContent, setEditableContent] = useState('');
   const [currentId, setCurrentId] = useState<string | null>(null);
   const [generatedSnapshot, setGeneratedSnapshot] = useState('');
-  const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [drafts, setDrafts] = useState<DraftItem[]>([]);
+
+  // Per-mode run slots. The active slot depends on the currently
+  // selected content type, so navigating or remounting keeps the live
+  // run visible and lets the operator stop it from any tab.
+  const activeSlotKey = contentSlotKeyForMode(CONTENT_TYPE_TO_MODE[contentType]);
+  const slot = useRunSlot(activeSlotKey);
+  const actions = useRunActions();
+  const isSlotRunning = slot.inProgress;
 
   // --- Bulk quote state ---
   const [quoteLines, setQuoteLines] = useState<QuoteLine[]>([
@@ -316,7 +338,17 @@ export const ContentStudio: React.FC = () => {
       setError(t('contentStudio.quoteNeedCompute'));
       return;
     }
-    setLoading(true);
+    const slotKey = activeSlotKey;
+    const request: ContentConsultRequest = {
+      contentType,
+      sourceQuery: query,
+      tone,
+    };
+    const started = actions.begin(slotKey, request);
+    if (!started) {
+      // Same mode is already running — refuse duplicate submit.
+      return;
+    }
     setError(null);
     try {
       const payload: Parameters<typeof contentAPI.consult>[0] = {
@@ -325,10 +357,6 @@ export const ContentStudio: React.FC = () => {
         tone,
       };
       if (contentType === 'quote_email' && bulkResult && bulkResult.lines.length > 0) {
-        // For multi-line, we still let the server compose the body
-        // from the aggregated figures — but in the multi-line case
-        // we send the grand_total + the per-line summary as the
-        // quote_figures payload. The AI only writes intro/outro.
         const first = bulkResult.lines[0];
         payload.quote_unit_price_before_discount = first.unit_price_before_discount;
         payload.quote_discount_percent = first.discount_percent;
@@ -339,8 +367,14 @@ export const ContentStudio: React.FC = () => {
         payload.quote_discount_policy_title = first.applied_rule ?? undefined;
         payload.quote_warranty_months = null;
       }
-      const res = await contentAPI.consult(payload);
+      const res = await contentAPI.consult(payload, { signal: started.abortController.signal });
       const data = res.data;
+      const result: ContentConsultResult = {
+        id: data.id,
+        content_generated: data.content_generated || '',
+        outcome: data.outcome,
+      };
+      actions.finish(slotKey, result);
       setGeneratedSnapshot(data.content_generated || '');
       setEditableContent(data.content_generated || '');
       setCurrentId(data.id);
@@ -351,11 +385,23 @@ export const ContentStudio: React.FC = () => {
         setToast(t('contentStudio.toastCreated'));
       }
     } catch (e: any) {
+      if (e?.code === 'ERR_CANCELED' || e?.name === 'CanceledError') return;
       setError(getErrorMessage(e, t('contentStudio.errorGenerate')));
-    } finally {
-      setLoading(false);
+      actions.fail(slotKey, getErrorMessage(e, t('contentStudio.errorGenerate')));
     }
   }
+
+  // On remount, restore the prior result for the active mode so the
+  // operator does not lose the freshly generated draft.
+  useEffect(() => {
+    if (isSlotRunning) return;
+    const r = slot.result as ContentConsultResult | null;
+    if (r && r.content_generated && !currentId) {
+      setCurrentId(r.id);
+      setGeneratedSnapshot(r.content_generated);
+      setEditableContent(r.content_generated);
+    }
+  }, [slot.result, isSlotRunning, currentId]);
 
   async function handleSave() {
     if (!currentId) return;
@@ -418,7 +464,7 @@ export const ContentStudio: React.FC = () => {
         : t('contentStudio.placeholderReply');
 
   const quoteLinesValid = validLines.length > 0;
-  const generateDisabled = loading || (contentType === 'quote_email' && !quoteLinesValid);
+  const generateDisabled = isSlotRunning || (contentType === 'quote_email' && !quoteLinesValid);
 
   return (
     <div className="max-w-6xl mx-auto px-4 py-8 space-y-6 flex-1 flex flex-col min-h-0">
@@ -686,24 +732,26 @@ export const ContentStudio: React.FC = () => {
           </div>
 
           <div className="flex gap-2">
-            <button
-              type="button"
-              onClick={handleGenerate}
-              disabled={generateDisabled}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-cyan-500 hover:bg-cyan-400 disabled:bg-cyan-700 text-slate-950 font-semibold text-sm transition-colors"
-            >
-              {loading ? (
-                <>
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                  {t('contentStudio.generating')}
-                </>
-              ) : (
-                <>
-                  <Sparkles className="w-4 h-4" />
-                  {t('contentStudio.generate')}
-                </>
-              )}
-            </button>
+            {isSlotRunning ? (
+              <button
+                type="button"
+                onClick={() => actions.cancel(activeSlotKey)}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-semibold text-sm transition-colors"
+              >
+                <Square className="w-4 h-4" />
+                {t('contentStudio.stop', 'Dừng')}
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={handleGenerate}
+                disabled={generateDisabled}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-cyan-500 hover:bg-cyan-400 disabled:bg-cyan-700 text-slate-950 font-semibold text-sm transition-colors"
+              >
+                <Sparkles className="w-4 h-4" />
+                {t('contentStudio.generate')}
+              </button>
+            )}
             <button
               type="button"
               onClick={handleClear}

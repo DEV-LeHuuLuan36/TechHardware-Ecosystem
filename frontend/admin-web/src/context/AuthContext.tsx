@@ -15,6 +15,7 @@ import {
   TOKEN_KEY,
   USER_KEY,
 } from '../services/api';
+import { runStore as adminRunStore } from '../context/RunStore/store';
 
 interface AuthContextValue {
   user: AdminUser | null;
@@ -82,6 +83,8 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   );
 
   const logout = useCallback(() => {
+    // Wipe every in-flight AI run so the next login starts clean.
+    adminRunStore.reset();
     persist(null, null);
     // Use a hash-only route so we don't depend on react-router here.
     if (typeof window !== 'undefined' && window.location.pathname !== '/login') {
@@ -118,6 +121,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   useEffect(() => {
     const handler = () => {
       // Silent logout; the next page load will show /login.
+      adminRunStore.reset();
       persist(null, null);
     };
     window.addEventListener('th:auth:401', handler);
