@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bot,
   Sparkles,
@@ -74,19 +74,121 @@ export const AISettings: React.FC = () => {
   const slot = useRunSlot(RUN_SLOT_KEYS.aisettingsTest);
   const actions = useRunActions();
 
+  // Mirror the streamingText from the slot into local state so the
+  // operator sees the reply roll out one chunk at a time, matching the
+  // real SSE / Ollama stream UX. We also remember when Stop was pressed
+  // so we can show the "Đã dừng" hint next to a partial answer.
+  const [revealed, setRevealed] = useState<string>('');
+  const [stopped, setStopped] = useState<boolean>(false);
+  // Last result we tried to render — kept so the streaming replay can
+  // resume when the same slot finishes a fresh request.
+  const lastResultId = useRef<string | null>(null);
+
+  // Ranked suggestions for the current mode. The backend never calls
+  // the LLM here — it merges the operator's recent queries with mode-
+  // specific templates and returns three. We refresh on mount, on
+  // mode change, and when the user hits the refresh button.
+  const [suggestions, setSuggestions] = useState<string[]>([]);
+  const [suggestionsNonce, setSuggestionsNonce] = useState(0);
+
+  useEffect(() => {
+    let cancelled = false;
+    setSuggestions([]);
+    aiAPI
+      .suggestions(selectedMode, 3)
+      .then((res) => {
+        if (cancelled) return;
+        const raw = (res.data?.suggestions || []) as Array<
+          { id?: string; text?: string } | string
+        >;
+        const list = raw
+          .map((s) => (typeof s === 'string' ? s : (s.text || '')))
+          .filter(Boolean);
+        setSuggestions(list);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setSuggestions([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedMode, suggestionsNonce]);
+
+  const isSlotRunning = slot.inProgress;
+  const slotResult = slot.result as
+    | { reply?: string; model_used?: string; mode?: string; compatibility_assessment?: string }
+    | null;
+
+  // Reset the revealed buffer / stopped flag whenever a brand new run
+  // starts so the operator never sees stale text.
+  useEffect(() => {
+    if (isSlotRunning) {
+      setRevealed('');
+      setStopped(false);
+      lastResultId.current = null;
+    }
+  }, [isSlotRunning]);
+
+  // While the slot holds partial streaming text, mirror it into local
+  // state so the UI updates on every chunk.
+  useEffect(() => {
+    if (slot.streamingText) setRevealed(slot.streamingText);
+  }, [slot.streamingText]);
+
+  // When the slot finishes, replay the final reply progressively. The
+  // task explicitly wants the UI to show content appearing even though
+  // aiAPI.chat returns one shot — we therefore feed the answer back
+  // through appendStream at a steady cadence until it is fully out.
+  useEffect(() => {
+    if (isSlotRunning) return;
+    if (!slotResult) return;
+    const reply = slotResult.reply ?? '';
+    if (!reply) return;
+    const id = `${slotResult.model_used ?? ''}::${reply.length}::${reply.slice(0, 24)}`;
+    if (lastResultId.current === id) return;
+    lastResultId.current = id;
+
+    // Push the reply into the store chunk by chunk so the existing
+    // streaming render path is reused.
+    let cancelled = false;
+    let i = 0;
+    const tick = () => {
+      if (cancelled) return;
+      // Stop early if the user pressed Stop mid-reveal.
+      if (slot.inProgress === false && lastResultId.current === null) return;
+      const next = Math.min(i + 24, reply.length);
+      actions.appendStream(RUN_SLOT_KEYS.aisettingsTest, reply.slice(i, next));
+      i = next;
+      if (i < reply.length) {
+        setTimeout(tick, 60);
+      } else {
+        actions.finish(RUN_SLOT_KEYS.aisettingsTest, slotResult);
+        actions.appendStream(RUN_SLOT_KEYS.aisettingsTest, '');
+      }
+    };
+    tick();
+    return () => {
+      cancelled = true;
+    };
+    // We deliberately omit `slot` from deps — only react to the result
+    // identity changing.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [slotResult]);
+
   // Display the user's current local draft when nothing is running so
   // the editor does not lose what they typed while a prior run is in
   // flight or after one finishes.
-  const isSlotRunning = slot.inProgress;
   const liveMessage = isSlotRunning ? (slot.request?.message ?? '') : testMessage;
   const localMessage = testMessage;
   const effectiveMessage = isSlotRunning ? liveMessage : localMessage;
-  const result: { reply?: string; model_used?: string; mode?: string; compatibility_assessment?: string } | null =
-    isSlotRunning
-      ? null
-      : slot.error
-        ? { reply: t('aiSettings.fallbackError') }
-        : (slot.result as any);
+
+  // What the user actually sees for the model reply: while running we
+  // show the streamed chunks; once done we keep the last reply text;
+  // if Stop was pressed we keep the partial text and show the hint.
+  const displayReply = isSlotRunning
+    ? revealed || (slot.streamingText ?? '')
+    : revealed || slotResult?.reply || '';
 
   const fetchConfig = async () => {
     setLoading(true);
@@ -148,6 +250,7 @@ export const AISettings: React.FC = () => {
   };
 
   const handleStopTest = () => {
+    setStopped(true);
     actions.cancel(RUN_SLOT_KEYS.aisettingsTest);
   };
 
@@ -301,6 +404,42 @@ export const AISettings: React.FC = () => {
               />
             </div>
 
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] uppercase tracking-wide text-slate-500 font-bold">
+                  {t('aiSettings.suggestionsLabel', { mode: modeDisplayLabel })}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setSuggestionsNonce((n) => n + 1)}
+                  disabled={isSlotRunning}
+                  className="text-[10px] text-slate-400 hover:text-cyan-400 disabled:opacity-50 flex items-center gap-1"
+                >
+                  <RefreshCcw className="w-3 h-3" />
+                  <span>{t('aiSettings.suggestionsRefresh', 'Làm mới gợi ý')}</span>
+                </button>
+              </div>
+              <div className="flex flex-col gap-1.5">
+                {suggestions.length === 0 ? (
+                  <span className="text-[10px] text-slate-500 italic">
+                    {t('aiSettings.suggestionsEmpty', 'Chưa có sản phẩm trong phiên hiện tại.')}
+                  </span>
+                ) : (
+                  suggestions.map((s, i) => (
+                    <button
+                      key={`${suggestionsNonce}-${i}`}
+                      type="button"
+                      onClick={() => setTestMessage(s)}
+                      disabled={isSlotRunning}
+                      className="text-left text-[11px] px-2.5 py-1.5 bg-slate-950 border border-slate-800 rounded-lg text-slate-300 hover:border-cyan-500/50 hover:text-cyan-300 transition-colors disabled:opacity-60"
+                    >
+                      {s}
+                    </button>
+                  ))
+                )}
+              </div>
+            </div>
+
             {isSlotRunning ? (
               <button
                 type="button"
@@ -328,21 +467,29 @@ export const AISettings: React.FC = () => {
               </div>
             )}
 
-            {result && (
+            {displayReply && (
               <div className="p-3 bg-slate-950 border border-slate-800 rounded-xl space-y-2 text-xs flex-1 overflow-y-auto max-h-[220px]">
                 <div className="flex items-center justify-between pb-1.5 border-b border-slate-800">
                   <span className="font-bold text-cyan-400 flex items-center gap-1">
                     <Zap className="w-3 h-3" /> {t('aiSettings.resultHeading')}
                   </span>
-                  {result.model_used && (
+                  {slotResult?.model_used && (
                     <span className="text-[10px] text-slate-400 bg-slate-800 px-2 py-0.5 rounded font-mono">
-                      {result.model_used}
+                      {slotResult.model_used}
                     </span>
                   )}
                 </div>
                 <div className="text-slate-300 whitespace-pre-line leading-relaxed text-[11px]">
-                  {result.reply}
+                  {displayReply}
+                  {isSlotRunning && (
+                    <span className="ml-1 inline-block w-1.5 h-3 bg-cyan-400 align-middle animate-pulse" />
+                  )}
                 </div>
+                {stopped && !isSlotRunning && (
+                  <div className="text-[11px] text-amber-300 italic">
+                    {t('aiSettings.stoppedNotice', 'Đã dừng')}
+                  </div>
+                )}
               </div>
             )}
           </form>
