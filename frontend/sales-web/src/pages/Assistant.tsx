@@ -35,6 +35,12 @@ export const Assistant: React.FC = () => {
   const [viewerMessageId, setViewerMessageId] = useState<string | null>(null);
   const [suggestions, setSuggestions] = useState<string[] | null>(null);
   const [suggestionNonce, setSuggestionNonce] = useState(0);
+  // Distinguish "API call failed" from "API succeeded with empty list"
+  // so the empty-state only says "Chưa có sản phẩm" when the catalogue
+  // itself is empty. ``null`` = still loading, ``true`` = failed,
+  // ``false`` = succeeded.
+  const [suggestionLoadFailed, setSuggestionLoadFailed] = useState<boolean>(false);
+  const [catalogueProductCount, setCatalogueProductCount] = useState<number | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
 
   // App-level slot: keeps the request alive across route navigation.
@@ -59,21 +65,29 @@ export const Assistant: React.FC = () => {
   useEffect(() => {
     let cancelled = false;
     setSuggestions(null);
+    setSuggestionLoadFailed(false);
+    setCatalogueProductCount(null);
     assistantAPI
       .suggestions('qa', 3)
       .then((res) => {
         if (cancelled) return;
-        const raw = (res.data?.suggestions || []) as Array<
-          { id?: string; text?: string } | string
-        >;
+        const payload = (res.data || {}) as {
+          suggestions?: Array<{ id?: string; text?: string } | string>;
+          current_product_count?: number;
+        };
+        const raw = payload.suggestions || [];
         const list = raw
           .map((s) => (typeof s === 'string' ? s : (s.text || '')))
           .filter(Boolean);
         setSuggestions(list);
+        if (typeof payload.current_product_count === 'number') {
+          setCatalogueProductCount(payload.current_product_count);
+        }
       })
       .catch(() => {
         if (cancelled) return;
         setSuggestions([]);
+        setSuggestionLoadFailed(true);
       });
     return () => {
       cancelled = true;
@@ -244,10 +258,20 @@ export const Assistant: React.FC = () => {
           <div className="flex flex-wrap justify-center gap-2">
             {suggestions === null ? (
               <span className="text-xs text-slate-500 italic">…</span>
-            ) : suggestions.length === 0 ? (
-              <span className="text-xs text-slate-500 italic">
-                Chưa có sản phẩm trong kho tri thức.
+            ) : suggestionLoadFailed ? (
+              <span className="text-xs text-rose-400">
+                {t('assistant.suggestionsLoadError', 'Không tải được gợi ý, thử lại sau.')}
               </span>
+            ) : suggestions.length === 0 ? (
+              (catalogueProductCount ?? 0) > 0 ? (
+                <span className="text-xs text-slate-500 italic">
+                  {t('assistant.suggestionsNone', 'Chưa có gợi ý phù hợp cho chế độ hiện tại.')}
+                </span>
+              ) : (
+                <span className="text-xs text-slate-500 italic">
+                  {t('assistant.noProductsInKb', 'Chưa có sản phẩm trong kho tri thức.')}
+                </span>
+              )
             ) : (
               suggestions.map((s, i) => (
                 <button

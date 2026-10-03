@@ -78,18 +78,9 @@
     "password": "Password",
     "usernamePlaceholder": "Enter username",
     "passwordPlaceholder": "Enter password",
-    "submit": "Sign In to Sales Portal",
+    "submit": "Sign in",
     "submitting": "Authenticating...",
     "invalidCredentials": "Invalid username or password.",
-    "demoTitle": "Demo accounts (RBAC 4 roles):",
-    "demoSalesRole": "sales",
-    "demoProductAdminRole": "product_admin",
-    "demoManagerRole": "sales_manager",
-    "demoSysAdminRole": "sysadmin",
-    "demoSalesCode": "Sales@2026",
-    "demoProductAdminCode": "ProdAdm@2026",
-    "demoManagerCode": "SalesMgr@2026",
-    "demoSysAdminCode": "SysAdm@2026",
     "fallbackError": "Invalid username or password."
   },
   "assistant": {
@@ -116,7 +107,10 @@
       "label2": "Wholesale 50 iPhone 18 + accessories?",
       "label3": "Genuine cases for iPhone 18 Pro?",
       "label4": "20W charger for iPhone 18 Pro?"
-    }
+    },
+    "noProductsInKb": "No products in the knowledge base yet.",
+    "suggestionsLoadError": "Could not load suggestions, please try again later.",
+    "suggestionsNone": "No suggestions match the current mode yet."
   },
   "modes": {
     "FULL_CONTEXT": "Full context",

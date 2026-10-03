@@ -101,6 +101,9 @@ class _FakeDB:
     def aggregate(self, *args, **kwargs):
         return _FakeAggCursor([])
 
+    def count_documents(self, query, *args, **kwargs):
+        return _Awaitable(len(self.products))
+
 
 class _SnapshotsView:
     def __init__(self, db): self.db = db
@@ -108,7 +111,7 @@ class _SnapshotsView:
     def find_one(self, *args, **kwargs):
         if self.db.snapshots:
             return _Awaitable(self.db.snapshots[0])
-        return _Awaitable({"snapshot_version": 1, "session_id": "sess1"})
+        return _Awaitable({"snapshot_version": 1, "docx_session_id": "sess1"})
 
 
 class _Awaitable:
@@ -159,7 +162,7 @@ def test_pii_filter_drops_phone_email_long_digits(sug):
 
 def test_log_query_drops_when_no_eligible_product(sug):
     mod, db = sug
-    db.snapshots = [{"snapshot_version": 1, "session_id": "sess1"}]
+    db.snapshots = [{"snapshot_version": 1, "docx_session_id": "sess1"}]
     db.products = [_make_product("p1", "iPhone 18 Pro")]
     db.log = [
         {"role": "user", "content": "Báo giá OPPO Find X8?", "created_at": datetime.utcnow()},
@@ -178,7 +181,7 @@ def test_log_query_drops_when_no_eligible_product(sug):
 
 def test_pii_query_dropped_from_log(sug):
     mod, db = sug
-    db.snapshots = [{"snapshot_version": 1, "session_id": "sess1"}]
+    db.snapshots = [{"snapshot_version": 1, "docx_session_id": "sess1"}]
     db.products = [_make_product("p1", "iPhone 18 Pro")]
     db.log = [
         {"role": "user", "content": "Báo giá iPhone 18 Pro gọi 0901234567", "created_at": datetime.utcnow()},
@@ -210,7 +213,7 @@ def test_templates_reference_in_session_products(sug):
 
 def test_build_returns_exactly_three_unique_suggestions(sug):
     mod, db = sug
-    db.snapshots = [{"snapshot_version": 1, "session_id": "sess1"}]
+    db.snapshots = [{"snapshot_version": 1, "docx_session_id": "sess1"}]
     db.products = [
         _make_product("p1", "iPhone 18 Pro", category="phone", brand="Apple"),
         _make_product("p2", "AirPods Pro 3", category="accessory", brand="Apple"),
@@ -231,7 +234,7 @@ def test_build_returns_exactly_three_unique_suggestions(sug):
 
 def test_consecutive_calls_return_different_sets(sug):
     mod, db = sug
-    db.snapshots = [{"snapshot_version": 1, "session_id": "sess1"}]
+    db.snapshots = [{"snapshot_version": 1, "docx_session_id": "sess1"}]
     db.products = [
         _make_product(f"p{i}", name, category=cat, brand="Apple")
         for i, (name, cat) in enumerate([
@@ -259,7 +262,7 @@ def test_consecutive_calls_return_different_sets(sug):
 
 def test_out_of_snapshot_product_not_in_suggestions(sug):
     mod, db = sug
-    db.snapshots = [{"snapshot_version": 1, "session_id": "sess1"}]
+    db.snapshots = [{"snapshot_version": 1, "docx_session_id": "sess1"}]
     db.products = [
         _make_product("p1", "iPhone 18 Pro", category="phone"),
     ]

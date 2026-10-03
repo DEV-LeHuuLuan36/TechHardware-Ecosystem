@@ -152,7 +152,13 @@ async def build_suggestions(
         })
 
     if not pool:
-        return _empty(snapshot_version, mode, safe_limit)
+        current_product_count = await _current_session_product_count(db)
+        return {
+            "snapshot_version": int(snapshot_version),
+            "mode": mode,
+            "suggestions": [],
+            "current_product_count": current_product_count,
+        }
 
     pool = _dedupe_preserve_order(pool)
     pool = _trim_to_eligible(pool, eligible_product_names)
@@ -161,10 +167,12 @@ async def build_suggestions(
         pool, k=safe_limit, user_id=user_id, mode=mode, snapshot_version=snapshot_version, now=now
     )
 
+    current_product_count = await _current_session_product_count(db)
     return {
         "snapshot_version": int(snapshot_version),
         "mode": mode,
         "suggestions": chosen,
+        "current_product_count": current_product_count,
     }
 
 
@@ -173,7 +181,64 @@ def _empty(snapshot_version: int, mode: str, limit: int) -> Dict[str, Any]:
         "snapshot_version": int(snapshot_version),
         "mode": mode,
         "suggestions": [],
+        "current_product_count": 0,
     }
+
+
+# ---------------------------------------------------------------------------
+# Snapshot -> session id helper
+# ---------------------------------------------------------------------------
+
+_SNAPSHOT_SESSION_KEYS = ("docx_session_id", "session_id", "active_session_id")
+
+
+def _snapshot_session_id(snap: Optional[Dict[str, Any]]) -> Optional[Any]:
+    """Pick the session id from a knowledge_snapshot row.
+
+    The writer side stores the field as ``docx_session_id``; some
+    earlier rows used ``session_id`` or ``active_session_id``. Try
+    each in turn so a snapshot from any era still anchors templates
+    to the catalogue it was built from.
+    """
+    if not snap:
+        return None
+    for k in _SNAPSHOT_SESSION_KEYS:
+        v = snap.get(k)
+        if v is not None:
+            return v
+    return None
+
+
+async def _current_session_product_count(db) -> int:
+    """Count of products considered part of the *current* catalogue.
+
+    Used by the FE empty-state to distinguish three cases:
+      1. catalogue is genuinely empty -> show "Chưa có sản phẩm"
+      2. API failed -> show error message
+      3. catalogue has rows but no template / log matches -> empty
+         suggestions, but the empty-state hint must not say
+         "no products in catalogue".
+    """
+    try:
+        snap = await db["knowledge_snapshots"].find_one(
+            sort=[("snapshot_version", -1)]
+        )
+    except Exception:
+        snap = None
+    query: Dict[str, Any] = {
+        "status": {"$in": ["Active", "active", "active_catalog"]},
+        "name": {"$exists": True, "$nin": [None, ""]},
+    }
+    sid = _snapshot_session_id(snap)
+    if sid is not None:
+        query["$or"] = [
+            {"current_session_id": sid},
+            {"session_id": sid},
+        ]
+    try:
+        return int(await db["products"].count_documents(query))
+    except Exception:
+        return 0
 
 
 # ---------------------------------------------------------------------------
@@ -192,9 +257,7 @@ async def _eligible_product_ids(db, snapshot_version: int) -> Set[str]:
         ) or await db["knowledge_snapshots"].find_one(sort=[("snapshot_version", -1)])
     except Exception:
         snap = None
-    session_id: Optional[Any] = None
-    if snap:
-        session_id = snap.get("session_id") or snap.get("active_session_id")
+    session_id: Optional[Any] = _snapshot_session_id(snap)
     query: Dict[str, Any] = {"status": {"$in": ["Active", "active", "active_catalog"]}}
     if session_id is not None:
         query["$or"] = [
@@ -234,7 +297,7 @@ async def _eligible_product_names(
         snap = None
     if not snap:
         return []
-    session_id = snap.get("session_id") or snap.get("active_session_id")
+    session_id = _snapshot_session_id(snap)
     if not session_id:
         return []
     try:

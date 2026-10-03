@@ -74,22 +74,13 @@
     "subtitle": "Đăng nhập để sử dụng trợ lý AI và công cụ bán hàng",
     "brandTitle": "Sales Portal",
     "brandSubtitle": "Đăng nhập để sử dụng trợ lý AI và công cụ bán hàng",
-    "username": "Username",
-    "password": "Password",
+    "username": "Tên đăng nhập",
+    "password": "Mật khẩu",
     "usernamePlaceholder": "Nhập username",
     "passwordPlaceholder": "Nhập password",
-    "submit": "Đăng Nhập Sales Portal",
+    "submit": "Đăng nhập",
     "submitting": "Đang xác thực...",
     "invalidCredentials": "Sai tên đăng nhập hoặc mật khẩu.",
-    "demoTitle": "Tài khoản demo (RBAC 4 vai trò):",
-    "demoSalesRole": "sales",
-    "demoProductAdminRole": "product_admin",
-    "demoManagerRole": "sales_manager",
-    "demoSysAdminRole": "sysadmin",
-    "demoSalesCode": "Sales@2026",
-    "demoProductAdminCode": "ProdAdm@2026",
-    "demoManagerCode": "SalesMgr@2026",
-    "demoSysAdminCode": "SysAdm@2026",
     "fallbackError": "Sai tên đăng nhập hoặc mật khẩu."
   },
   "assistant": {
@@ -116,7 +107,10 @@
       "label2": "Giá sỉ 50 iPhone 18 + phụ kiện?",
       "label3": "Ốp chính hãng cho iPhone 18 Pro?",
       "label4": "Củ sạc 20W cho iPhone 18 Pro?"
-    }
+    },
+    "noProductsInKb": "Chưa có sản phẩm trong kho tri thức.",
+    "suggestionsLoadError": "Không tải được gợi ý, vui lòng thử lại sau.",
+    "suggestionsNone": "Chưa có gợi ý phù hợp cho chế độ hiện tại."
   },
   "modes": {
     "FULL_CONTEXT": "Toàn bộ ngữ cảnh",
