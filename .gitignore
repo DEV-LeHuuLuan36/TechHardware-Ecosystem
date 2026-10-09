@@ -73,6 +73,14 @@ results/*_stdout.txt
 results/*_stderr.txt
 results/*.err
 results/*.log
+# LLM output captures (json dumps from real LLM calls during thu nghiem).
+# Canonical evidence lives in committed *.md / *.txt files; raw LLM
+# payloads are transient and re-runnable via scripts/evidence/*.
+results/llm_call_*.json
+# Pre-tokenizer-fix DB snapshot of context_builds collection. Regenerated
+# by scripts/evidence/verify_prefix_cache.py; keep the .md/.txt evidence,
+# not the 2 MB JSON dump.
+results/context_builds_prefix_legacy*.json
 
 # ---------- Dữ liệu chạy máy ----------
 uploads/
