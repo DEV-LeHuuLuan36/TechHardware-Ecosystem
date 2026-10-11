@@ -438,13 +438,11 @@ export const policyImportAPI = {
 };
 
 export const knowledgeAPI = {
+  // Group listing is consumed by DocumentManager and any other page
+  // that needs to resolve the canonical knowledge group. The legacy
+  // matrix endpoints and the per-cell generation helpers were
+  // removed together with the matrix tab.
   listGroups: () => api.get('/knowledge/groups'),
-  createGroup: (data: any) => api.post('/knowledge/groups', data),
-  listPrompts: () => api.get('/knowledge/prompts'),
-  createPrompt: (data: any) => api.post('/knowledge/prompts', data),
-  getMatrix: (groupId: string) => api.get(`/knowledge/matrix/${groupId}`),
-  generateKnowledge: (groupId: string) => api.post(`/knowledge/generate/${groupId}`),
-  getExcelExportUrl: (groupId: string) => `${API_BASE_URL}/api/v1/knowledge/matrix/${groupId}/export/excel`,
 };
 
 export const documentsAPI = {

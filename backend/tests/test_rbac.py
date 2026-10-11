@@ -346,9 +346,6 @@ async def test_expired_jwt_returns_401_on_every_protected_route(verb, protected_
 # ---------------------------------------------------------------------------
 _ADMIN_PORTAL_GET_ROUTES = [
     "/api/v1/knowledge/groups",
-    "/api/v1/knowledge/prompts",
-    "/api/v1/knowledge/matrix/000000000000000000000000",
-    "/api/v1/knowledge/matrix/000000000000000000000000/export/excel",
     "/api/v1/policies/price-lists",
     "/api/v1/policies/price-lists/000000000000000000000000",
     "/api/v1/policies/discount-policies",
