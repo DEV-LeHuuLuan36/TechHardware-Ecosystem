@@ -441,30 +441,7 @@ class KnowledgePromptResponse(BaseModel):
     category: str
     created_at: datetime
 
-class KnowledgeItemResponse(BaseModel):
-    id: str
-    group_id: str
-    document_id: str
-    prompt_id: str
-    document_title: str
-    prompt_name: str
-    question: str
-    answer: str
-    status: str = "Draft"
-    created_at: datetime
 
-class KnowledgeMatrixResponse(BaseModel):
-    records: list[str]
-    prompts: list[str]
-    matrix: dict[str, dict[str, str]]  # doc_title -> prompt_name -> answer
-    # For each (document_title, prompt_name) cell, surface whether a
-    # newer draft exists in Draft / PendingApproval state. The FE
-    # flags these cells with "có bản nháp mới" while the displayed
-    # answer stays the approved one.
-    draft_flags: dict[str, dict[str, bool]] = Field(default_factory=dict)
-
-
-                                                      
 class KnowledgeSnapshotDocVersion(BaseModel):
     """One row of included_doc_versions in a knowledge snapshot."""
 
@@ -554,7 +531,7 @@ class AIChatResponse(BaseModel):
 from typing import Literal as _Literal
 
 #: Outcome of an assistant ask. Frozen by the contract schema.
-AssistantOutcome = _Literal["OK", "NO_DATA", "FALLBACK", "CORRECTED"]
+AssistantOutcome = _Literal["OK", "NO_DATA", "FALLBACK", "CORRECTED", "NEEDS_CLARIFICATION"]
 #: Build mode used for this ask. Mirrors ContextBuild.mode.
 AssistantMode = _Literal["FULL_CONTEXT", "DOS_RAG", "FALLBACK"]
 
@@ -569,6 +546,21 @@ class AssistantAskRequest(BaseModel):
     #: sales-copilot path; ``qa`` keeps the legacy behaviour. The endpoint
     #: currently treats both the same way — kept for future branching.
     mode: _Literal["assistant", "qa"] | None = "assistant"
+    #: Stateful conversation id (UUID hex). When present the backend
+    #: loads the per-conversation state (active product, pending
+    #: clarification, confirmed variant attributes) and uses it to
+    #: interpret follow-ups like "bao nhiêu GB?" / "256" / "còn
+    #: hàng không?". The FE should generate this once per chat
+    #: session and keep reusing it across retries; missing/empty
+    #: value opens a fresh conversation and resets the state.
+    conversation_id: str | None = Field(
+        default=None,
+        max_length=64,
+        description="Stateful conversation id. Frontend should "
+        "generate this once per chat session and reuse it across "
+        "turns. The backend will create the row on the first call "
+        "and return it in every response.",
+    )
 
 
 class AssistantCitation(BaseModel):
@@ -607,6 +599,18 @@ class AssistantAskResponse(BaseModel):
     warnings: list[str] = Field(default_factory=list)
     recommended_products: list[dict[str, Any]] = Field(default_factory=list)
     corrected_fields: list[dict[str, Any]] | None = None
+    #: Echoes the conversation_id the assistant used. When the request
+    #: omitted it, the backend generates one and returns it here so the
+    #: FE can persist it and reuse it on the next turn.
+    conversation_id: str | None = None
+    #: When the user asked a price question without enough information
+    #: to pin a single variant, this carries the list of candidate
+    #: variants the FE should render as a chooser. ``field`` is the
+    #: attribute the bot is asking about (``storage`` / ``color`` /
+    #: ``variant``). When ``needs_clarification`` is True the FE
+    #: MUST NOT display the ``answer`` field as a price — the
+    #: answer is a clarification prompt, not a quote.
+    needs_clarification: dict[str, Any] | None = None
 
     model_config = ConfigDict(exclude_none=True)
 

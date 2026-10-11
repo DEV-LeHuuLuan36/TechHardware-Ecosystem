@@ -36,7 +36,7 @@ function TierPreview({ tiers }: { tiers: DiscountTier[] }) {
   };
   return (
     <div className="p-3 bg-slate-950/50 border border-slate-800 rounded-lg text-[10px] text-slate-400 space-y-1">
-      <div className="font-semibold text-slate-300 mb-1">Preview (BR-04 — qty → %):</div>
+      <div className="font-semibold text-slate-300 mb-1">Bảng chiết khấu theo số lượng (BR-04 — SL → %):</div>
       {([1, 4, 5, 9, 10, 100] as number[]).map(qty => {
         const hit = lookup(qty);
         return (

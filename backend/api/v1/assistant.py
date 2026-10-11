@@ -251,19 +251,29 @@ async def _audit_validation(
 
 
 def _build_citations(segments: list[Any]) -> list[tuple[AssistantCitation, float]]:
+    """Build citations from build.segments.
 
-
+    Products do NOT carry a ``version_no`` (the catalog row is a single
+    document of record; versioning applies to documents / policies).
+    The contract however requires ``version_no >= 1`` on every
+    citation row. We emit ``version_no=1`` for product citations
+    so the FE panel can render a stable label ("<name> · v1") and
+    the validator can match prices against the live R-block.
+    """
     out: list[tuple[AssistantCitation, float]] = []
     for seg in segments:
         st = getattr(seg, "source_type", None)
         if st not in ("doc", "product", "policy"):
             continue
         version_no = getattr(seg, "version_no", None)
-        # The contract requires ``version_no >= 1``. For 'product' the
-        # collector may emit version_no=None; we skip those rather
-        # than fabricate a value.
         if version_no is None:
-            continue
+            if st == "product":
+                # Catalog row — treat as v1 so the contract is met.
+                version_no = 1
+            else:
+                # doc / policy MUST carry version_no; skip when missing
+                # rather than fabricate.
+                continue
         title = getattr(seg, "title", None)
         text = getattr(seg, "text", None)
         # excerpt = first 200 chars of the segment text, trimmed on a
@@ -670,6 +680,253 @@ async def _async_recommended_products(query: str, limit: int = 3) -> list[dict[s
 # Routes
 # ---------------------------------------------------------------------------
 
+_GREETING_TOKENS = (
+    "chào", "chao", "xin chào", "xin chao", "hello", "hi", "hé lô", "he lo",
+    "chào bạn", "chào anh", "chào chị", "chào em",
+)
+_GREETING_GRATITUDE = (
+    "cảm ơn", "cam on", "thanks", "thank you", "cám ơn", "tuyệt vời",
+)
+_OVERVIEW_TOKENS = (
+    "có bao nhiêu sản phẩm", "bao nhiêu sp", "bao nhiêu mặt hàng",
+    "tổng cộng bao nhiêu", "tổng số sản phẩm", "catalogue có bao nhiêu",
+    "catalog có bao nhiêu", "có mấy sản phẩm", "có bao nhiêu sku",
+)
+
+
+def _norm_lower(text: str) -> str:
+    """Lowercase + collapse whitespace + strip leading punctuation."""
+    if not text:
+        return ""
+    return " ".join(text.lower().split())
+
+
+def _is_pure_greeting(query: str) -> bool:
+    """Return True when ``query`` is a bare greeting or gratitude, with
+    no product / pricing / stock / accessory / compatibility signal.
+
+    The check is intentionally conservative: if the message also
+    contains a numeric storage token, a product name, or any of the
+    regular intent keywords, we treat it as a regular turn instead.
+    This way ``chào, cho mình hỏi Xiaomi 17 giá bao nhiêu`` still
+    goes through the regular pipeline.
+    """
+    norm = _norm_lower(query)
+    if not norm:
+        return False
+    # Strip punctuation for greeting detection.
+    bare = "".join(ch for ch in norm if ch.isalnum() or ch.isspace()).strip()
+    if not bare:
+        return False
+    if bare in _GREETING_TOKENS or bare in _GREETING_GRATITUDE:
+        return True
+    # Multi-word greetings: "xin chào bạn", "hello anh", ...
+    for tok in _GREETING_TOKENS:
+        if bare == tok or bare.startswith(tok + " "):
+            tail = bare[len(tok):].strip()
+            # Allow the rest of the message to be a friendly opener
+            # ("chào bạn", "hello anh ơi") but NOT a real product
+            # question.
+            if tail and any(kw in tail for kw in (
+                "giá", "bao nhiêu", "còn hàng", "bảo hành", "tương thích",
+                "mua", "có", "?", "sku", "sp", "dung lượng", "gb",
+                "tb", "ram", "màu", "color", "size",
+            )):
+                return False
+            if len(tail) <= 12:
+                return True
+    return False
+
+
+def _is_overview_query(query: str) -> bool:
+    """Return True when the user is asking for a catalog overview."""
+    norm = _norm_lower(query)
+    if not norm:
+        return False
+    return any(tok in norm for tok in _OVERVIEW_TOKENS)
+
+
+async def _catalog_overview_payload() -> dict[str, Any]:
+    """Compute the product + SKU + category counts straight from the DB.
+
+    We deliberately query the live ``products`` and ``categories``
+    collections instead of trying to derive numbers from the
+    orchestrator's R-block. The R-block only carries products that
+    match the current query — counting those would give a
+    per-query subset, not the catalogue size.
+    """
+    from core.database import get_database
+    db = get_database()
+    if db is None:
+        # Defensive: without a DB we cannot give a trustworthy count.
+        return {
+            "product_count": 0,
+            "sku_count": 0,
+            "categories": [],
+        }
+    # Distinct product_code (root sku) = product groups; one row per
+    # catalogue entry, regardless of how many variants it carries.
+    product_pipeline = [
+        {"$group": {"_id": "$sku"}},
+        {"$count": "n"},
+    ]
+    product_groups: list[dict[str, Any]] = []
+    async for row in db["products"].aggregate(product_pipeline):
+        product_groups.append(row)
+    product_count = int(product_groups[0]["n"]) if product_groups else 0
+    # SKU count = sum of variants across every product.
+    sku_pipeline = [
+        {"$project": {
+            "n": {
+                "$size": {"$ifNull": ["$variants", []]},
+            },
+        }},
+        {"$group": {"_id": None, "total": {"$sum": "$n"}}},
+    ]
+    sku_total = 0
+    async for row in db["products"].aggregate(sku_pipeline):
+        sku_total = int(row.get("total") or 0)
+        break
+    # Categories = labels resolved by name. We surface the display
+    # name in Vietnamese (the slug is internal).
+    category_names: list[str] = []
+    cursor = db["categories"].find({}, {"name": 1, "slug": 1}).sort("name", 1)
+    seen_norm: set[str] = set()
+    async for cat in cursor:
+        label = (cat.get("name") or cat.get("slug") or "").strip()
+        if not label:
+            continue
+        norm = " ".join(label.lower().split())
+        if norm in seen_norm:
+            continue
+        seen_norm.add(norm)
+        category_names.append(label)
+    return {
+        "product_count": product_count,
+        "sku_count": sku_total,
+        "categories": category_names,
+    }
+
+
+async def _maybe_handle_smalltalk_or_overview(
+    *,
+    payload: AssistantAskRequest,
+    state: Any,
+    user: dict,
+    t_start: float,
+) -> Optional[AsyncIterator[dict[str, Any]]]:
+    """Return an async iterator that yields the short-circuit response
+    for bare greetings and catalog-overview queries, or ``None`` when
+    the regular pipeline should run.
+
+    A bare greeting never clears the active product state — the
+    user may be in the middle of a multi-turn quote and just
+    said thanks. The state is preserved across the short-circuit.
+    """
+    query = (payload.query or "").strip()
+    if not query:
+        return None
+    if _is_pure_greeting(query):
+        latency_ms = int((time.perf_counter() - t_start) * 1000)
+        answer = (
+            "Xin chào bạn! Mình là trợ lý bán hàng. "
+            "Bạn đang cần hỗ trợ về sản phẩm, giá, bảo hành hay phụ kiện?"
+        )
+        greeting_resp = AssistantAskResponse(
+            answer=answer,
+            citations=[],
+            context_build_id="greeting",
+            outcome="OK",
+            mode="FALLBACK",
+            snapshot_version=1,
+            latency_ms=latency_ms,
+            model_used=None,
+            warnings=["smalltalk_greeting"],
+            conversation_id=state.conversation_id,
+        )
+        message_id = await _persist_message(
+            user=user, payload=payload, response=greeting_resp,
+            conversation_id=state.conversation_id,
+        )
+        if message_id:
+            greeting_resp.message_id = message_id
+        # Persist the greeting into the conversation state without
+        # wiping the active product. The user may say thanks in the
+        # middle of a quote; we keep the active SKU/colour around.
+        try:
+            await update_state_from_turn(
+                state=state,
+                raw_query=payload.query,
+                active_product=None,
+                confirmed_storage=state.confirmed_storage,
+                confirmed_color=state.confirmed_color,
+                pending_clarification=state.pending_clarification,
+                last_turn_kind="smalltalk",
+                snapshot_version=1,
+            )
+        except Exception:
+            pass
+
+        async def _gen():
+            yield {"type": "citations", "items": []}
+            yield {"type": "final", "response": greeting_resp}
+        return _gen()
+    if _is_overview_query(query):
+        overview = await _catalog_overview_payload()
+        latency_ms = int((time.perf_counter() - t_start) * 1000)
+        cats = overview["categories"]
+        if cats:
+            cats_text = ", ".join(cats)
+        else:
+            cats_text = "(chưa có dữ liệu danh mục)"
+        answer = (
+            f"Hiện có {overview['product_count']} mã sản phẩm, "
+            f"{overview['sku_count']} SKU/Cấu hình, "
+            f"thuộc {len(cats)} danh mục: {cats_text}. "
+            "Bạn muốn xem nhóm nào?"
+        )
+        overview_resp = AssistantAskResponse(
+            answer=answer,
+            citations=[],
+            context_build_id="catalog_overview",
+            outcome="OK",
+            mode="FALLBACK",
+            snapshot_version=1,
+            latency_ms=latency_ms,
+            model_used=None,
+            warnings=["catalog_overview"],
+            conversation_id=state.conversation_id,
+        )
+        message_id = await _persist_message(
+            user=user, payload=payload, response=overview_resp,
+            conversation_id=state.conversation_id,
+        )
+        if message_id:
+            overview_resp.message_id = message_id
+        # The overview question is a meta-question; do NOT touch the
+        # active product or the storage clarification. The user may
+        # have asked the question right in the middle of a quote.
+        try:
+            await update_state_from_turn(
+                state=state,
+                raw_query=payload.query,
+                active_product=None,
+                confirmed_storage=state.confirmed_storage,
+                confirmed_color=state.confirmed_color,
+                pending_clarification=state.pending_clarification,
+                last_turn_kind="overview",
+                snapshot_version=1,
+            )
+        except Exception:
+            pass
+
+        async def _gen():
+            yield {"type": "citations", "items": []}
+            yield {"type": "final", "response": overview_resp}
+        return _gen()
+    return None
+
+
 async def _run_ask_pipeline(
     *,
     payload: AssistantAskRequest,
@@ -686,13 +943,110 @@ async def _run_ask_pipeline(
         ContextBudgetExceeded,
         SnapshotNotBuilt,
     )
+    from services.conversation_state import (
+        ClarificationNeed,
+        ConversationState,
+        ensure_owned,
+        new_conversation_id,
+        needs_pricing_clarification,
+        resolve_followup,
+        update_state_from_turn,
+    )
+    from services.context_assembly.extractor import (
+        IntentKind,
+        extract as extract_entities,
+    )
 
+    # ---- Stage 0: conversation state ---------------------------------
+    # Load (or create) the per-conversation state. The FE supplies a
+    # stable ``conversation_id`` so retry / network-blip does NOT
+    # create a new conversation.
+    conversation_id = payload.conversation_id or new_conversation_id()
+    state: Optional[ConversationState] = await ensure_owned(conversation_id, user)
+    if state is None and payload.conversation_id:
+        # FE sent an id we do not own (or never created). Treat as a
+        # fresh conversation: re-use the same id so the FE keeps
+        # ownership of the session key, but seed a blank state.
+        state = ConversationState()
+        state.conversation_id = conversation_id
+        state.user_id = str(user.get("id") or user.get("_id") or "")
+        state.username = user.get("username", "")
+    elif state is None:
+        state = ConversationState()
+        state.conversation_id = conversation_id
+        state.user_id = str(user.get("id") or user.get("_id") or "")
+        state.username = user.get("username", "")
+
+    # ---- Stage 0.25: small-talk / catalog overview handlers -----------
+    # These two intents short-circuit BEFORE the snapshot build so
+    # the LLM is never called for a turn that does not need
+    # retrieval. A greeting never wipes the active product state,
+    # and a catalog overview answers strictly from the live
+    # ``products`` + ``categories`` collections, not from random
+    # R-block rows that happen to be in context.
+    short_circuit = await _maybe_handle_smalltalk_or_overview(
+        payload=payload, state=state, user=user, t_start=t_start,
+    )
+    if short_circuit is not None:
+        async for ev in short_circuit:
+            yield ev
+        return
+
+    # ---- Stage 0.5: pre-resolve follow-up ---------------------------
+    # The user's raw text may be a follow-up ("bao nhiêu GB?", "256",
+    # "còn hàng không?") that needs the active product from the
+    # previous turn. ``resolve_followup`` mutates the request only
+    # when it is unambiguous; otherwise it returns resolved=False and
+    # the regular extract path handles the query.
+    followup_resolution = await resolve_followup(
+        state=state, raw_query=payload.query,
+    )
+    effective_query = payload.query
+    if followup_resolution.get("resolved"):
+        # Inject the resolved storage token into the query so the
+        # extractor's _detect_storage picks it up.
+        if followup_resolution.get("storage_override"):
+            tok = followup_resolution["storage_override"]
+            if tok and tok.lower() not in effective_query.lower():
+                effective_query = f"{effective_query} {tok}"
+        # fix — also inject the active product NAME so the extractor's
+        # ``_GENERIC_NOUNS`` regex (matched in ``extractor.extract``)
+        # can recognise the product keyword. Without this, a follow-up
+        # like "bao nhiêu GB?" has zero signal and the orchestrator
+        # short-circuits to NO_DATA, even though we KNOW which
+        # product the user is asking about. Master context §4: the
+        # bot's previous turn names a candidate, the user's follow-up
+        # only adds the missing attribute — both must land in the
+        # extractor together.
+        active_name = (
+            followup_resolution.get("active_product_name")
+            or state.active_product_name
+        )
+        if active_name:
+            for tok in active_name.split():
+                t = tok.strip(" ,.;:")
+                if (
+                    t
+                    and len(t) >= 3
+                    and t.lower() not in effective_query.lower()
+                ):
+                    effective_query = f"{effective_query} {t}"
+
+    product_keywords_override = list(payload.product_keywords or [])
+    if followup_resolution.get("resolved") and followup_resolution.get("active_product_id"):
+        pid = followup_resolution["active_product_id"]
+        if pid not in product_keywords_override:
+            product_keywords_override.append(pid)
     try:
         build = await build_context(
             ContextBuildOptions(
-                query=payload.query,
+                query=effective_query,
                 qty=payload.qty,
-                product_keywords=payload.product_keywords,
+                product_keywords=(
+                    product_keywords_override
+                    if product_keywords_override
+                    else payload.product_keywords
+                ),
             )
         )
     except SnapshotNotBuilt as exc:
@@ -730,10 +1084,36 @@ async def _run_ask_pipeline(
             latency_ms=latency_ms,
             model_used=None,
             warnings=["no_entities_extracted"],
+            conversation_id=conversation_id,
         )
+        # fix — even when the orchestrator short-circuits to NO_DATA
+        # (the user typed a bare follow-up like "512" / "đổi sang 256"
+        # with no fresh product keyword), the conversation state must
+        # still record the (resolved) active product so the NEXT
+        # follow-up can keep building on it. Without this the state
+        # is wiped every time a turn misses extraction, and a chain
+        # of bare follow-ups always returns NO_DATA. Master context §4
+        # requires the state to outlive the per-turn signal check.
+        try:
+            await update_state_from_turn(
+                state=state,
+                raw_query=payload.query,
+                active_product=None,
+                confirmed_storage=(
+                    followup_resolution.get("storage_override")
+                    if followup_resolution.get("resolved")
+                    else state.confirmed_storage
+                ),
+                confirmed_color=state.confirmed_color,
+                pending_clarification=None,
+                last_turn_kind="followup_no_data",
+                snapshot_version=int(build.snapshot_version or 0),
+            )
+        except Exception:
+            pass
         message_id = await _persist_message(
             user=user, payload=payload, response=no_data_resp,
-            conversation_id=None,
+            conversation_id=conversation_id,
         )
         if message_id:
             no_data_resp.message_id = message_id
@@ -742,6 +1122,90 @@ async def _run_ask_pipeline(
         return
 
                                                                              
+    # ---- Stage 4.5: pre-pricing variant clarification ----------------
+    # If the user asked for a price and the R-block has more than one
+    # variant with no storage narrowing, short-circuit and return the
+    # variant list to the FE. The LLM is NEVER called for an
+    # under-specified price quote — the master context §5 requires
+    # the decision to happen before the answer branch.
+    entities = extract_entities(effective_query)
+    intent_pricing = IntentKind.PRICING in entities.intents
+    primary_product: Optional[Dict[str, Any]] = None
+    for seg in build.segments:
+        if getattr(seg, "source_type", None) != "product":
+            continue
+        pid = getattr(seg, "source_id", None)
+        if not pid:
+            continue
+        seg_variants = getattr(seg, "variants", None) or []
+        primary_product = {
+            "id": pid,
+            "_id": pid,
+            "name": getattr(seg, "title", None) or "",
+            "variants": seg_variants,
+        }
+        break
+    clarification: ClarificationNeed = needs_pricing_clarification(
+        product=primary_product,
+        storage=entities.storage,
+        color=entities.colors,
+        intent_pricing=intent_pricing,
+    )
+    if clarification.needs_clarification and intent_pricing:
+        latency_ms = int((time.perf_counter() - t_start) * 1000)
+        clr_resp = AssistantAskResponse(
+            answer=clarification.reason,
+            citations=[],
+            context_build_id=str(build.id or "clarification"),
+            outcome="NEEDS_CLARIFICATION",
+            mode=build.mode,
+            snapshot_version=int(build.snapshot_version or 0) or 1,
+            latency_ms=latency_ms,
+            model_used=None,
+            warnings=["variant_clarification_needed"],
+            needs_clarification={
+                "field": clarification.field,
+                "reason": clarification.reason,
+                "product_id": clarification.product_id,
+                "product_name": clarification.product_name,
+                "candidates": [
+                    {
+                        "variant_sku": str(c.get("variant_sku") or ""),
+                        "storage": str(c.get("storage") or ""),
+                        "color": str(c.get("color") or ""),
+                        "price": c.get("price"),
+                        "stock_qty": c.get("stock_qty"),
+                    }
+                    for c in clarification.candidates
+                ],
+            },
+            conversation_id=conversation_id,
+        )
+        await update_state_from_turn(
+            state=state,
+            raw_query=payload.query,
+            active_product=primary_product,
+            confirmed_storage=(
+                entities.storage[0] if entities.storage else state.confirmed_storage
+            ),
+            confirmed_color=(
+                entities.colors[0] if entities.colors else state.confirmed_color
+            ),
+            pending_clarification=clarification.field,
+            last_turn_kind="pricing",
+            snapshot_version=int(build.snapshot_version or 0),
+        )
+        message_id = await _persist_message(
+            user=user, payload=payload, response=clr_resp,
+            conversation_id=conversation_id,
+        )
+        if message_id:
+            clr_resp.message_id = message_id
+        yield {"type": "citations", "items": []}
+        yield {"type": "final", "response": clr_resp}
+        return
+
+    # ----- Existing answer branch ------------------------------------
     # the rules half of the prompt is delivered as a *system*
     # message. The same text inside the user turn was read as quoted
     # material: the model answered with the banned openers verbatim and
@@ -813,13 +1277,34 @@ async def _run_ask_pipeline(
             warnings=list(validation.warnings),
             recommended_products=recommended_products,
             corrected_fields=corrected_fields,
+            conversation_id=conversation_id,
         )
         message_id = await _persist_message(
             user=user, payload=payload, response=ok_resp,
-            conversation_id=None,
+            conversation_id=conversation_id,
         )
         if message_id:
             ok_resp.message_id = message_id
+        await update_state_from_turn(
+            state=state,
+            raw_query=payload.query,
+            active_product=primary_product,
+            confirmed_storage=(
+                entities.storage[0] if entities.storage else state.confirmed_storage
+            ),
+            confirmed_color=(
+                entities.colors[0] if entities.colors else state.confirmed_color
+            ),
+            pending_clarification=None,
+            last_turn_kind=(
+                "pricing" if intent_pricing
+                else "stock" if IntentKind.STOCK in entities.intents
+                else "warranty" if IntentKind.WARRANTY in entities.intents
+                else "compatibility" if IntentKind.COMPATIBILITY in entities.intents
+                else "qa"
+            ),
+            snapshot_version=int(build.snapshot_version or 0),
+        )
         yield {"type": "final", "response": ok_resp}
         return
 
@@ -838,13 +1323,32 @@ async def _run_ask_pipeline(
         model_used=llm_result.model_used,
         warnings=[f"llm_unavailable:{llm_result.error_class or 'unknown'}"],
         recommended_products=recommended_products,
+        conversation_id=conversation_id,
     )
     fallback_message_id = await _persist_message(
         user=user, payload=payload, response=fallback_resp,
-        conversation_id=None,
+        conversation_id=conversation_id,
     )
     if fallback_message_id:
         fallback_resp.message_id = fallback_message_id
+    await update_state_from_turn(
+        state=state,
+        raw_query=payload.query,
+        active_product=primary_product,
+        confirmed_storage=(
+            entities.storage[0] if entities.storage else state.confirmed_storage
+        ),
+        confirmed_color=(
+            entities.colors[0] if entities.colors else state.confirmed_color
+        ),
+        pending_clarification=None,
+        last_turn_kind=(
+            "pricing" if intent_pricing
+            else "stock" if IntentKind.STOCK in entities.intents
+            else "qa"
+        ),
+        snapshot_version=int(build.snapshot_version or 0),
+    )
     yield {"type": "final", "response": fallback_resp}
 
 

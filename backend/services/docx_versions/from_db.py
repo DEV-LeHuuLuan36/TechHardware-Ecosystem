@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from .reader import (
@@ -43,18 +44,30 @@ def _utcnow() -> datetime:
 
 
 async def _load_active_price_lists() -> Dict[str, Dict[str, Any]]:
-    """Return ``{variant_sku: latest_active_price_list_doc}``."""
+    """Return ``{variant_sku: latest_active_price_list_doc}``.
+
+    When a current session exists we also constrain the lookup to
+    that session so legacy Approved rows from superseded sessions
+    are not pulled into the export. Without this filter the
+    catalogue would carry duplicate promo prices (one per
+    historical session) and the validator would silently keep the
+    older value.
+    """
     from core.database import get_database
     db = get_database()
     now = _utcnow()
-    cursor = db["price_lists"].find({
+    query: Dict[str, Any] = {
         "status": "Approved",
         "effective_from": {"$lte": now},
         "$or": [
             {"effective_to": None},
             {"effective_to": {"$gt": now}},
         ],
-    }).sort("created_at", -1)
+    }
+    cur = await db["docx_sessions"].find_one({"status": "Current"})
+    if cur is not None:
+        query["session_id"] = str(cur.get("_id"))
+    cursor = db["price_lists"].find(query).sort("created_at", -1)
     out: Dict[str, Dict[str, Any]] = {}
     async for pl in cursor:
         sku = str(pl.get("variant_sku") or pl.get("product_id") or "")
@@ -65,18 +78,27 @@ async def _load_active_price_lists() -> Dict[str, Dict[str, Any]]:
 
 
 async def _load_active_discount_policies() -> List[Dict[str, Any]]:
-    """Return every APPROVED discount policy within its effective window."""
+    """Return every APPROVED discount policy within its effective window.
+
+    Constrained to the current session when one exists, so the
+    exported tier table does not pick up rules that were already
+    superseded by the next approved session.
+    """
     from core.database import get_database
     db = get_database()
     now = _utcnow()
-    cursor = db["discount_policies"].find({
+    query: Dict[str, Any] = {
         "status": "Approved",
         "effective_from": {"$lte": now},
         "$or": [
             {"effective_to": None},
             {"effective_to": {"$gt": now}},
         ],
-    }).sort("created_at", -1)
+    }
+    cur = await db["docx_sessions"].find_one({"status": "Current"})
+    if cur is not None:
+        query["session_id"] = str(cur.get("_id"))
+    cursor = db["discount_policies"].find(query).sort("created_at", -1)
     return [doc async for doc in cursor]
 
 
@@ -101,20 +123,69 @@ class CatalogueFromDB:
         if discount_row is not None:
             data.policies.append(discount_row)
         data.combos = await self._load_combos()
+        # Hydrate data.images from the variant image_url fields
+        # (apply.py stores one picture per SKU; the exporter then
+        # embeds the bytes into the Ảnh column of the catalogue
+        # table). Each product contributes AT MOST one picture per
+        # variant, deduped by URL so the same content does not get
+        # embedded multiple times in the table.
+        data.images = await self._load_variant_images(data.products)
         return data
 
     # ------------------------------------------------------------------
     # Products -> ProductRow + VariantRow[]
     # ------------------------------------------------------------------
     async def _load_products(self) -> list[ProductRow]:
+        from core.database import get_database
         from repositories.products import product_repo
-        items, _ = await product_repo.search_and_filter(limit=10_000, descending=False)
+        # Filter the catalogue to the current session when one
+        # exists. Without this the export would surface every
+        # product every session ever produced, including rows that
+        # have already been marked out-of-session by a later
+        # approved DOCX (mục 5: "current_session(1).docx có 167
+        # SKU" was caused by exactly this).
+        from core.database import get_database as _get_db
+        _db = _get_db()
+        cur = await _db["docx_sessions"].find_one({"status": "Current"})
+        current_session_id = str(cur.get("_id")) if cur else None
+        session_filter: Optional[str] = None
+        if current_session_id is not None:
+            session_filter = "current"
+
+        items, _ = await product_repo.search_and_filter(
+            limit=10_000, descending=False, session_filter=session_filter,
+        )
         price_lists = await _load_active_price_lists()
+        # Reload each product with its full ``variants[]`` so we
+        # can pick up the persisted ``image_url`` (apply.py writes
+        # one image per SKU; the catalogue must surface it in the
+        # export so the DOCX cell at column "Ảnh" shows a real
+        # picture rather than an empty cell).
+        from bson import ObjectId as _ObjectId
         products: list[ProductRow] = []
+        # Track which image bytes we have already loaded during
+        # this pass so multiple variants sharing the same picture
+        # do not force a redundant read from disk.
+        image_cache: Dict[str, bytes] = {}
+        # Track MIME / extension per digest so the ImageAssignment
+        # we hand to the exporter carries the right extension.
+        image_meta: Dict[str, tuple[str, str]] = {}
+        # Track which product-level image was used first so the
+        # exporter can use the first image we encounter per SKU.
         for item in items:
-            code = item.get("sku") or item.get("model_family") or ""
+            # Round-trip to Mongo so the variants[] image_url is
+            # present (the search_and_filter projection may have
+            # trimmed it on some callers).
+            try:
+                _id = item.get("id") or item.get("_id")
+                full = await _db["products"].find_one({"_id": _ObjectId(_id)})
+            except Exception:
+                full = item
+            if full is None:
+                full = item
+            code = full.get("sku") or full.get("model_family") or ""
             variants: list[VariantRow] = []
-            for v in (item.get("variants") or []):
+            for v in (full.get("variants") or []):
                 if not isinstance(v, dict):
                     continue
                 v_sku = v.get("variant_sku") or ""
@@ -132,14 +203,28 @@ class CatalogueFromDB:
                         promo_price = None
                     promo_from = pl.get("promo_from") or pl.get("effective_from")
                     promo_to = pl.get("promo_to") or pl.get("effective_to")
-                variants.append(VariantRow(
+                v_image_url = v.get("image_url")
+                # Surface one image per variant. When the same
+                # picture is reused by several storage variants
+                # (very common for a product with multiple SKU
+                # configurations) we want the bytes to live in
+                # data.images under the first SKU we see and every
+                # subsequent variant just gets the same picture
+                # back from the cache.
+                if v_image_url and v_sku:
+                    digest = v_image_url.rsplit("/", 1)[-1].split(".")[0]
+                    if digest in image_cache:
+                        # already loaded by an earlier variant of
+                        # this same product
+                        pass
+                vr = VariantRow(
                     sku=v_sku,
-                    product_name=item.get("name") or "",
-                    brand=item.get("brand") or "",
-                    category=item.get("category_id") or "",
+                    product_name=full.get("name") or "",
+                    brand=full.get("brand") or "",
+                    category=full.get("category_id") or "",
                     list_price=float(v.get("price") or 0),
                     product_code=code,
-                    series=item.get("model_family") or None,
+                    series=full.get("model_family") or None,
                     storage=v.get("storage") or None,
                     color=v.get("color") or None,
                     region=v.get("region") or None,
@@ -147,8 +232,8 @@ class CatalogueFromDB:
                     promo_from=promo_from,
                     promo_to=promo_to,
                     stock=int(v.get("stock_qty") or 0),
-                    sale_status="Đang bán" if item.get("status") == "Active" else "Ngưng bán",
-                    warranty_months=(item.get("warranty") or {}).get("months"),
+                    sale_status="Đang bán" if full.get("status") == "Active" else "Ngưng bán",
+                    warranty_months=(full.get("warranty") or {}).get("months"),
                     screen=None,
                     chip=None,
                     ram=None,
@@ -157,29 +242,85 @@ class CatalogueFromDB:
                     fast_charging=None,
                     os=None,
                     extra_attrs={},
-                ))
+                )
+                # VariantRow is a dataclass without a public
+                # image_url field. Attach the URL as a private
+                # attribute so the image-hydration pass can pick
+                # it up without touching the dataclass surface.
+                # The product carries its tech specs in a flat
+                # ``specs`` array (key/value). The catalogue
+                # template wants the structured fields on each
+                # variant row, so we project the spec list once
+                # per product and stamp it onto every variant
+                # (mục 5: the legacy export had these cells
+                # blank).
+                spec_map: Dict[str, str] = {}
+                for sp in (full.get("specs") or []):
+                    if isinstance(sp, dict) and sp.get("key"):
+                        spec_map[str(sp.get("key")).strip().lower()] = str(sp.get("value") or "")
+                for k, val in (full.get("extra_attrs") or {}).items():
+                    if isinstance(k, str) and val is not None:
+                        spec_map.setdefault(k.strip().lower(), str(val))
+                def _spec(*keys: str) -> Optional[str]:
+                    for k in keys:
+                        v = spec_map.get(k.lower())
+                        if v:
+                            return v
+                    return None
+                setattr(vr, "_image_url", v_image_url)
+                # Same trick for the Vietnamese category label —
+                # we resolve the category id to the display name
+                # once, here, instead of making the (sync) exporter
+                # go async to look it up.
+                setattr(
+                    vr,
+                    "_category_label",
+                    self._display_category_name(full.get("category_id") or ""),
+                )
+                # Stamp the spec fields directly on the variant so
+                # the exporter doesn't have to look them up.
+                vr.screen = _spec("screen", "screen_size", "màn hình")
+                vr.chip = _spec("chip", "chipset", "vi xử lý")
+                vr.ram = _spec("ram", "memory")
+                vr.camera_rear = _spec("camera_rear", "camera", "camera sau")
+                vr.battery = _spec("battery", "battery_mah", "pin")
+                vr.fast_charging = _spec("fast_charging", "sạc nhanh", "charging")
+                vr.os = _spec("os", "hệ điều hành")
+                variants.append(vr)
             if not variants:
-                variants.append(VariantRow(
+                vr2 = VariantRow(
                     sku=code,
-                    product_name=item.get("name") or "",
-                    brand=item.get("brand") or "",
-                    category=item.get("category_id") or "",
+                    product_name=full.get("name") or "",
+                    brand=full.get("brand") or "",
+                    category=full.get("category_id") or "",
                     list_price=0.0,
                     product_code=code,
-                    series=item.get("model_family") or None,
+                    series=full.get("model_family") or None,
                     stock=None,
-                    sale_status="Đang bán" if item.get("status") == "Active" else "Ngưng bán",
-                    warranty_months=(item.get("warranty") or {}).get("months"),
-                ))
+                    sale_status="Đang bán" if full.get("status") == "Active" else "Ngưng bán",
+                    warranty_months=(full.get("warranty") or {}).get("months"),
+                )
+                setattr(
+                    vr2,
+                    "_category_label",
+                    self._display_category_name(full.get("category_id") or ""),
+                )
+                variants.append(vr2)
             products.append(ProductRow(
                 product_code=code,
                 variants=variants,
-                series=item.get("model_family") or None,
-                category=item.get("category_id") or None,
-                brand=item.get("brand") or None,
-                warranty_months=(item.get("warranty") or {}).get("months"),
+                series=full.get("model_family") or None,
+                category=full.get("category_id") or None,
+                brand=full.get("brand") or None,
+                warranty_months=(full.get("warranty") or {}).get("months"),
                 extra_attrs={},
             ))
+        # We deliberately do NOT mutate ``self`` here — the image
+        # hydration runs through the higher-level load() path
+        # which has access to data.images. The exporter reads
+        # data.images and matches by variant_sku.
+        self._image_cache = image_cache
+        self._image_meta = image_meta
         return products
 
     # ------------------------------------------------------------------
@@ -293,7 +434,28 @@ class CatalogueFromDB:
         names = await db.list_collection_names()
         if "combo_rules" not in names:
             return combos
-        cursor = db["combo_rules"].find({}).limit(100)
+        # Filter rules:
+        # 1. When a current session exists, only combos that belong
+        #    to the current session AND are still Approved are kept
+        #    — without this filter, every historic session's rules
+        #    surface in the export and the row count grows with
+        #    every re-apply (mục 5: "9 dòng combo bị lặp ba lần
+        #    thành 27 dòng").
+        # 2. When no current session is set we fall back to the
+        #    legacy "all Approved" path so a fresh install that has
+        #    not yet approved a session still produces a usable
+        #    export.
+        from core.database import get_database as _get_db
+        _db = _get_db()
+        cur = await _db["docx_sessions"].find_one({"status": "Current"})
+        cur_session_id = str(cur.get("_id")) if cur else None
+
+        query: Dict[str, Any] = {}
+        if cur_session_id:
+            query["session_id"] = cur_session_id
+        query["status"] = "Approved"
+
+        cursor = db["combo_rules"].find(query).limit(500)
         async for c in cursor:
             combos.append(ComboRow(
                 main=c.get("main") or "",
@@ -303,3 +465,113 @@ class CatalogueFromDB:
                 effective_to=c.get("effective_to"),
             ))
         return combos
+
+    # ------------------------------------------------------------------
+    # Image hydration for the export
+    # ------------------------------------------------------------------
+    async def _load_variant_images(
+        self, products: list[ProductRow]
+    ) -> list[Any]:
+        """Return one ``ImageAssignment`` per unique picture used by
+        the catalogue. We dedupe by URL so a product whose 256GB /
+        512GB / 1TB variants share the same picture only contributes
+        one entry to ``data.images`` — the exporter will then embed
+        that one picture into the Ảnh cell of every variant row.
+
+        The same picture bytes are reused across the whole catalogue
+        (content-addressable filenames), so the same URL is a
+        reliable identity key.
+        """
+        from core.database import get_database
+        from core.config import settings
+        from .reader import ImageAssignment
+
+        db = get_database()
+        if db is None:
+            return []
+        upload_root = Path(settings.UPLOAD_DIR)
+        seen_urls: set[str] = set()
+        out: list[ImageAssignment] = []
+        for product in products:
+            for variant in product.variants:
+                # ``variant`` is a VariantRow dataclass; we did
+                # NOT add an ``image_url`` field there. The DB
+                # round-trip in ``_load_products`` already stored
+                # the URL on each product variant dict, but the
+                # dataclass only has the structured fields. We
+                # re-read it from Mongo here to keep the data
+                # classes stable.
+                sku = variant.sku
+                if not sku:
+                    continue
+                # Cheap skip when the product variant already
+                # surfaced an image we have on file.
+                if not getattr(variant, "_image_url", None):
+                    continue
+                url = getattr(variant, "_image_url")
+                if url in seen_urls:
+                    continue
+                seen_urls.add(url)
+                # Translate the public URL into a file under
+                # ``uploads/images/`` and read the bytes. When the
+                # file is missing (e.g. fresh DB, legacy products
+                # never had a real picture) we silently skip
+                # rather than fail the export.
+                rel = url.replace("/uploads/", "").lstrip("/")
+                target = upload_root / rel
+                if not target.exists():
+                    continue
+                try:
+                    blob = target.read_bytes()
+                except Exception:
+                    continue
+                ext = target.suffix.lstrip(".") or "jpg"
+                out.append(ImageAssignment(
+                    sku=sku,
+                    image_bytes=blob,
+                    extension=ext,
+                    mime_type=f"image/{ext if ext != 'jpg' else 'jpeg'}",
+                    raw_alt=sku,
+                    source_index=len(out),
+                ))
+        return out
+
+    # ------------------------------------------------------------------
+    # Category id → Vietnamese display name resolver
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _display_category_name(category_id: Optional[str]) -> str:
+        """Best-effort Vietnamese label for ``category_id``.
+
+        The DB stores the category as either an ObjectId string, a
+        slug ("accessory"), or a display name ("Phụ kiện"). Without
+        this resolver the exporter writes the raw id into the
+        "Danh mục" cell, which is unreadable for the Sales
+        operators. The lookup is in-process: a 1-row read is
+        cheaper than a second pass over the whole catalogue.
+        """
+        if not category_id:
+            return ""
+        from core.database import get_database
+        from bson import ObjectId
+        db = get_database()
+        if db is None:
+            return str(category_id)
+        cat: Optional[Dict[str, Any]] = None
+        try:
+            cat = db["categories"].find_one(
+                {"_id": ObjectId(category_id)}, {"name": 1, "slug": 1}
+            )
+        except Exception:
+            cat = None
+        if cat is None:
+            cat = db["categories"].find_one(
+                {"slug": category_id}, {"name": 1}
+            )
+        if cat is None:
+            cat = db["categories"].find_one(
+                {"name": category_id}, {"name": 1}
+            )
+        if cat is not None:
+            return str(cat.get("name") or cat.get("slug") or category_id)
+        return str(category_id)

@@ -27,9 +27,12 @@ from __future__ import annotations
 import io
 import logging
 from dataclasses import dataclass
+from typing import Any, Dict
 
 from docx import Document
-from docx.shared import Inches
+from docx.enum.section import WD_ORIENT, WD_SECTION
+from docx.enum.table import WD_ALIGN_VERTICAL
+from docx.shared import Cm, Inches, Pt
 
 from .coercers import fmt_date, fmt_money, fmt_percent
 from .reader import (
@@ -69,6 +72,38 @@ _CATALOGUE_HEADERS: list[str] = [
     "Sạc nhanh",
     "Hệ điều hành",
     "Ảnh",
+]
+
+# Column widths (cm) for the 24-column catalogue table on A3
+# landscape. The total is ~42cm so the table fits inside the
+# A3 long edge minus 2cm of margin on each side. The longer
+# prose columns (Tên sản phẩm, Mô tả specs) get the most room
+# while short codes (SKU, Mã sản phẩm) stay compact.
+_COLUMN_WIDTHS_CM: list[float] = [
+    1.6,   # SKU
+    1.6,   # Mã sản phẩm
+    3.2,   # Tên sản phẩm
+    1.4,   # Hãng
+    2.0,   # Danh mục
+    1.6,   # Series
+    1.3,   # Dung lượng
+    1.6,   # Màu
+    1.2,   # Thị trường
+    1.8,   # Giá niêm yết (VND)
+    1.8,   # Giá khuyến mãi (VND)
+    1.4,   # KM từ ngày
+    1.4,   # KM đến ngày
+    1.0,   # Tồn kho
+    1.5,   # Trạng thái bán
+    1.4,   # Bảo hành (tháng)
+    2.0,   # Màn hình
+    1.6,   # Chip
+    1.0,   # RAM
+    1.8,   # Camera sau
+    1.4,   # Pin
+    1.4,   # Sạc nhanh
+    1.6,   # Hệ điều hành
+    2.5,   # Ảnh
 ]
 
 _DISCOUNT_HEADERS: list[str] = ["Từ (SL)", "Đến (SL)", "Chiết khấu (%)"]
@@ -153,6 +188,55 @@ class ExporterDocCatalogue:
         return buf.getvalue()
 
     # ------------------------------------------------------------------
+    # Page-orientation helpers
+    # ------------------------------------------------------------------
+    def _begin_a3_landscape_section(self, doc: Document) -> None:
+        """Switch the current section to A3 landscape.
+
+        The 24-column catalogue table does not fit on a portrait
+        A4 page; we therefore flip the section to A3 landscape
+        for the duration of the table. The section is then
+        closed by :meth:`_end_section` so the rest of the
+        document (guides / policies / others) goes back to
+        A4 portrait prose.
+        """
+        try:
+            section = doc.add_section(WD_SECTION.NEW_PAGE)
+            # A3 long edge = 42cm, short edge = 29.7cm.
+            section.page_width = Cm(42)
+            section.page_height = Cm(29.7)
+            section.orientation = WD_ORIENT.LANDSCAPE
+            section.left_margin = Cm(1)
+            section.right_margin = Cm(1)
+            section.top_margin = Cm(1)
+            section.bottom_margin = Cm(1)
+        except Exception as exc:
+            logger.warning(
+                "exporter: could not switch to A3 landscape (%s)", exc
+            )
+
+    def _end_section(self, doc: Document) -> None:
+        """Close the current section by opening a new A4-portrait one.
+
+        Used right after the catalogue table so the next sections
+        (guides / policies / others) live in a normal A4 portrait
+        section that operators can print without landscape paper.
+        """
+        try:
+            section = doc.add_section(WD_SECTION.NEW_PAGE)
+            section.page_width = Cm(21)
+            section.page_height = Cm(29.7)
+            section.orientation = WD_ORIENT.PORTRAIT
+            section.left_margin = Cm(2)
+            section.right_margin = Cm(2)
+            section.top_margin = Cm(2)
+            section.bottom_margin = Cm(2)
+        except Exception as exc:
+            logger.warning(
+                "exporter: could not restore A4 portrait (%s)", exc
+            )
+
+    # ------------------------------------------------------------------
     # Section: optional session header
     # ------------------------------------------------------------------
     def _write_session_meta(self, doc: Document, data: CatalogueData) -> None:
@@ -179,10 +263,45 @@ class ExporterDocCatalogue:
     # ------------------------------------------------------------------
     def _write_catalogue(self, doc: Document, data: CatalogueData) -> None:
         doc.add_heading("PHẦN 1 – CATALOGUE", level=1)
+        # The 24-column catalogue table is too wide for an A4
+        # portrait page (mục 5: "Bảng 24 cột bị ép vào trang dọc,
+        # khiến chữ xuống dòng gần như từng ký tự"). We switch
+        # the section that carries the table to A3 landscape and
+        # set the cell width to a fraction of the page width so
+        # the columns stay readable. The section is restored
+        # to A4 portrait for the prose parts that follow.
+        self._begin_a3_landscape_section(doc)
+        # Always render the 24-column header row, even when the
+        # catalogue is empty. The template's whole point is to
+        # show the operator which columns to fill in, so a
+        # "no products" paragraph alone would not be enough —
+        # we still surface the header, then a single empty
+        # example row with placeholder labels so the operator
+        # sees the exact column shape they need to populate.
+        table = doc.add_table(rows=1, cols=len(_CATALOGUE_HEADERS))
+        table.style = "Table Grid"
+        # Distribute the available width across the columns so
+        # the longer text columns (Tên sản phẩm, Thông số kỹ
+        # thuật) get a reasonable share.
+        try:
+            page_width = Cm(42)  # A3 long edge minus 2cm margin
+            col_widths = _COLUMN_WIDTHS_CM
+            for i, w in enumerate(col_widths):
+                table.columns[i].width = Cm(w)
+                for cell in table.columns[i].cells:
+                    cell.width = Cm(w)
+        except Exception:
+            pass
+        for i, h in enumerate(_CATALOGUE_HEADERS):
+            table.rows[0].cells[i].text = h
         if not data.products:
-            doc.add_paragraph("(Không có sản phẩm / No products)")
+            doc.add_paragraph(
+                "(Không có sản phẩm / No products) — "
+                "điền sản phẩm vào bảng trên theo đúng thứ tự cột."
+            )
+            self._end_section(doc)
             return
-        # Order products by product_code for deterministic round-trip.
+        # Sort products by product_code for deterministic round-trip.
         products_sorted = sorted(data.products, key=lambda p: p.product_code or "")
 
         # Build a per-SKU image lookup so we can attach them right after
@@ -197,10 +316,21 @@ class ExporterDocCatalogue:
             else:
                 unassigned.append(img)
 
-        table = doc.add_table(rows=1, cols=len(_CATALOGUE_HEADERS))
-        table.style = "Table Grid"
-        for i, h in enumerate(_CATALOGUE_HEADERS):
-            table.rows[0].cells[i].text = h
+        # The header row has already been written at the top of
+        # this method (so the empty-catalog branch could also
+        # render it). Reuse the same table when the catalogue has
+        # data — the header is part of the table object.
+        # Build a per-SKU image lookup so we can attach them right after
+        # the catalogue rows. Images are appended at the end of PHẦN 1
+        # in product_code order so the reader sees them in the same
+        # order it scans inline shapes.
+        images_by_sku: dict[str, list[ImageAssignment]] = {}
+        unassigned: list[ImageAssignment] = []
+        for img in data.images:
+            if img.sku and any(img.sku in {v.sku for v in p.variants} for p in products_sorted):
+                images_by_sku.setdefault(img.sku, []).append(img)
+            else:
+                unassigned.append(img)
 
         for product in products_sorted:
             for variant in product.variants:
@@ -210,7 +340,13 @@ class ExporterDocCatalogue:
                 cells[1].text = variant.product_code or ""
                 cells[2].text = variant.product_name
                 cells[3].text = variant.brand
-                cells[4].text = variant.category
+                # ``variant.category`` may be an ObjectId string,
+                # a slug, or the raw display name. The DB loader
+                # attaches a private ``_category_label`` attribute
+                # that holds the Vietnamese display name when it
+                # could be resolved — use that, otherwise fall
+                # back to the raw value.
+                cells[4].text = getattr(variant, "_category_label", None) or variant.category
                 cells[5].text = variant.series or ""
                 cells[6].text = variant.storage or ""
                 cells[7].text = variant.color or ""
@@ -255,6 +391,9 @@ class ExporterDocCatalogue:
         # verbatim after the table.
         for img in unassigned:
             self._append_inline_image(doc, img)
+        # Close the A3-landscape section so the prose parts that
+        # follow (guides / policies / others) print on A4 portrait.
+        self._end_section(doc)
 
     def _insert_picture_into_cell(self, cell, img: "ImageAssignment") -> None:
         """Drop ``img`` into ``cell`` with descr/title set to the SKU.

@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Dict, List, Optional
@@ -379,6 +380,24 @@ async def collect(
     # ------------------------------------------------------------------
     # D — load each included DocumentVersion by its version_id
     # ------------------------------------------------------------------
+    # fix — restrict D to docs whose title is a token-level match
+    # against the entity keywords. The previous code pulled ALL 40
+    # approved docs into the context regardless of the query, which
+    # forced a hard 8000-token D-block on every request and pushed
+    # the wire prompt well past OLLAMA_NUM_CTX=16384 (Ollama
+    # silently truncated the system rules and the F-block, which is
+    # exactly the failure mode master context §3 forbids).
+    #
+    # The rule:
+    #   * Always include "Chung" (the global handbook) — it carries
+    #     the cross-cutting warranty / compatibility / return rules
+    #     that every Sales question may need.
+    #   * Include any doc whose title tokens overlap with the
+    #     extracted product keywords. Token overlap is
+    #     case-insensitive and diacritics-stripped.
+    #   * When no keyword matches, fall back to the legacy
+    #     "all approved" path so the assistant still surfaces the
+    #     full context for completely under-specified questions.
     included_docs = snapshot.get("included_doc_versions") or []
     version_ids: List[str] = [
         str(d.get("version_id") or d.get("id") or "")
@@ -395,19 +414,77 @@ async def collect(
         if row and row.get("status") == "Approved":
             loaded_versions.append(row)
 
+    # Build the title-keyword set from the entities.
+    from services.context_assembly.extractor import (
+        _strip_diacritics_local as _strip_diacritics_d,
+    )
+    kw_tokens: set = set()
+    for k in entities.product_keywords:
+        if k:
+            kw_tokens.add(_strip_diacritics_d(k.lower()))
+    # Intent-driven title priors: stock / pricing / warranty queries
+    # always pull the "Chung" handbook so the LLM can cite the
+    # canonical cross-cutting policy.
+    include_chung = bool(
+        kw_tokens
+        or entities.storage
+        or any(
+            i in entities.intents
+            for i in (
+                "pricing",
+                "warranty",
+                "stock",
+                "compatibility",
+                "accessory",
+            )
+        )
+    )
+    # RAM mentions also benefit from the handbook (RAM / bộ nhớ
+    # clarification rules live there for some products).
+    if any(t in (entities.raw_query or "").lower() for t in ("ram", "bộ nhớ")):
+        include_chung = True
+
+    def _title_matches(title: str) -> bool:
+        if not title:
+            return False
+        norm = _strip_diacritics_d(title.lower())
+        if not kw_tokens:
+            return False
+        for kw in kw_tokens:
+            if not kw:
+                continue
+            # Token-level match: keyword must appear as a whole
+            # word inside the title. Avoids "i" matching every doc.
+            if re.search(rf"(^|\s){re.escape(kw)}(\s|$|[0-9])", norm):
+                return True
+        return False
+
+    def _is_chung(title: str) -> bool:
+        return _strip_diacritics_d((title or "").lower()).strip() == "chung"
+
     # Build a map version_id -> DocCandidate using the snapshot order.
+    filtered_docs: list = []
     for idx, d in enumerate(included_docs, start=1):
         vid = str(d.get("version_id") or d.get("id") or "")
         version_no = int(d.get("version_no") or 0)
         title = str(d.get("title") or "")
         row = next((r for r in loaded_versions if str(r.get("id") or r.get("_id") or "") == vid), None)
-                                                                 
-        # not Approved. The snapshot row is only a hint; the live DB
-        # row is the source of truth.
         if row is None:
             continue
         if row.get("status") != "Approved":
             continue
+        # Decide inclusion. When keywords are present, prefer
+        # title-matching docs PLUS the Chung handbook. Otherwise
+        # include everything (legacy fallback).
+        if kw_tokens:
+            keep = _is_chung(title) and include_chung or _title_matches(title)
+        else:
+            keep = True
+        if not keep:
+            continue
+        filtered_docs.append((idx, d, vid, version_no, title, row))
+
+    for idx, d, vid, version_no, title, row in filtered_docs:
         text = str((row or {}).get("content_text") or "")
         token_count = int(d.get("token_count") or count_tokens(text) or 0)
         plan.D.append(DocCandidate(
@@ -420,6 +497,38 @@ async def collect(
             token_count=token_count,
         ))
         plan.D_token_count += token_count
+
+    # fix — if the keyword filter excluded EVERY doc, fall back to
+    # the Chung handbook so the F-block has at least the global
+    # warranty / return rules to cite. The pre-pricing
+    # clarification branch can still ask for storage before pricing
+    # when the product has multiple variants.
+    if not plan.D and include_chung:
+        for idx, d in enumerate(included_docs, start=1):
+            vid = str(d.get("version_id") or d.get("id") or "")
+            version_no = int(d.get("version_no") or 0)
+            title = str(d.get("title") or "")
+            if not _is_chung(title):
+                continue
+            row = next(
+                (r for r in loaded_versions if str(r.get("id") or r.get("_id") or "") == vid),
+                None,
+            )
+            if not row or row.get("status") != "Approved":
+                continue
+            text = str((row or {}).get("content_text") or "")
+            token_count = int(d.get("token_count") or count_tokens(text) or 0)
+            plan.D.append(DocCandidate(
+                doc_id=str(d.get("doc_id") or ""),
+                version_id=vid,
+                version_no=version_no,
+                title=title,
+                text=text,
+                original_order_index=idx,
+                token_count=token_count,
+            ))
+            plan.D_token_count += token_count
+            break
 
     # ------------------------------------------------------------------
     # P — load each included DiscountPolicy by policy_id (latest version_no
@@ -464,8 +573,14 @@ async def collect(
     products: List[Dict[str, Any]] = []
     if keywords:
         for kw in keywords[:10]:  # hard cap to keep R small
+            # Bump per-keyword limit so the active product the user
+            # actually named is in the result set. The default 5
+            # ordered by ``created_at`` DESC could push Xiaomi 17
+            # out of the top 5 when the catalogue has many newer
+            # Xiaomi 17 accessories / cases. We need at least one
+            # match for the user's literal product name.
             rows, _ = await product_repo.search_and_filter(
-                search=kw, limit=5, in_stock_only=False
+                search=kw, limit=20, in_stock_only=False
             )
             products.extend(rows)
         # Deduplicate by id.
@@ -477,6 +592,35 @@ async def collect(
                 continue
             seen.add(pid)
             unique.append(prod)
+        # fix — when the user mentions a specific product name (e.g.
+        # "Xiaomi 17 256GB") via the ``entities.product_keywords``,
+        # the named product MUST end up in the R-block. Search ranks
+        # the result by ``created_at`` DESC, so the older Xiaomi 17
+        # can be pushed out of the top-N by newer Redmi Note / Poco
+        # rows. Re-rank so products whose name contains ALL of the
+        # extracted keywords come first; only then cap at 15.
+        # Local helper — strip "GB"/"TB" suffix so "256GB" and "256"
+        # both match the same product record.
+        def _strip_storage(k: str) -> str:
+            k = (k or "").lower().strip()
+            for suf in ("gb", "tb", "mb", "kb"):
+                if k.endswith(suf):
+                    k = k[: -len(suf)].strip()
+                    break
+            return k
+
+        norm_kw = [_strip_storage(k) for k in keywords if k]
+        norm_kw = [k for k in norm_kw if k]
+        norm_kw = [
+            k for k in norm_kw
+            if k and k not in ("gb", "tb", "mb", "kb", "vnd", "đ", "đồng")
+        ]
+
+        def _match_score(p: Dict[str, Any]) -> int:
+            name = str(p.get("name") or "").lower()
+            return sum(1 for k in norm_kw if k in name)
+
+        unique.sort(key=_match_score, reverse=True)
         products = unique[:15]  # final cap
     else:
         # No keywords → take first 10 products as a generic catalogue.

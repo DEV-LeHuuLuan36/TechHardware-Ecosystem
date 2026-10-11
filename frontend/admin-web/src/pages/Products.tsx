@@ -212,6 +212,23 @@ export const Products: React.FC = () => {
 
   const handleOpenEdit = (p: AdminProduct) => {
     const firstVariant = (p.variants && p.variants[0]) || null;
+    // The API may have left ``p.images`` empty when the session
+    // was applied before the catalogue rewrite. Fall back to the
+    // canonical image sources: the product-level ``thumbnail``
+    // (1 representative picture per product) and the per-variant
+    // ``image_url``. Deduplicate so we never render the same
+    // picture three times in the edit dialog.
+    const seen = new Set<string>();
+    const imageSources: string[] = [];
+    const push = (url: string | null | undefined) => {
+      if (!url) return;
+      if (seen.has(url)) return;
+      seen.add(url);
+      imageSources.push(url);
+    };
+    push(p.thumbnail);
+    for (const v of p.variants || []) push((v as any).image_url);
+    for (const url of p.images || []) push(url);
     setEditingId(p.id);
     setFormData({
       name: p.name,
@@ -224,7 +241,7 @@ export const Products: React.FC = () => {
       is_featured: !!p.is_featured,
       short_desc: p.short_desc ?? '',
       description: p.description ?? '',
-      images_text: (p.images || []).join('\n'),
+      images_text: imageSources.join('\n'),
       warranty_months: p.warranty?.months ?? 12,
       warranty_type: p.warranty?.type ?? 'ChinhHang',
       variant_sku: firstVariant?.variant_sku ?? '',
@@ -295,7 +312,20 @@ export const Products: React.FC = () => {
       is_featured: formData.is_featured,
       short_desc: formData.short_desc || formData.name,
       description: formData.description,
-      images: formData.images_text.split('\n').map((s) => s.trim()).filter(Boolean),
+      images: (() => {
+        // Dedupe so we never store 3 identical URLs on the
+        // product. The dedup preserves first-seen order which
+        // matches the visual order in the dialog.
+        const seen = new Set<string>();
+        const out: string[] = [];
+        for (const raw of formData.images_text.split('\n')) {
+          const s = raw.trim();
+          if (!s || seen.has(s)) continue;
+          seen.add(s);
+          out.push(s);
+        }
+        return out;
+      })(),
       accessory_fits: [],
       specs,
       warranty: {
@@ -327,7 +357,20 @@ export const Products: React.FC = () => {
   // Uploaded images are appended to the existing list as relative paths
   // that resolve to /api/v1/uploads/... via the static mount.
   const currentImageList = useMemo(
-    () => (formData.images_text || '').split('\n').map((s) => s.trim()).filter(Boolean),
+    () => {
+      // Dedupe in render: 3 identical boxes look broken in the
+      // dialog and confuse the operator. The dedup keeps the
+      // first occurrence (the canonical picture).
+      const seen = new Set<string>();
+      const out: string[] = [];
+      for (const raw of (formData.images_text || '').split('\n')) {
+        const s = raw.trim();
+        if (!s || seen.has(s)) continue;
+        seen.add(s);
+        out.push(s);
+      }
+      return out;
+    },
     [formData.images_text],
   );
 
@@ -488,7 +531,6 @@ export const Products: React.FC = () => {
                 <th className="p-4 font-semibold">{t('products.colStock')}</th>
                 <th className="p-4 font-semibold">{t('products.colSaleStatus')}</th>
                 <th className="p-4 font-semibold">{t('products.colStockStatus')}</th>
-                <th className="p-4 font-semibold">{t('products.colVariants')}</th>
                 <th className="p-4 font-semibold">{t('products.colWarranty')}</th>
                 <th className="p-4 font-semibold text-right">{t('products.actions')}</th>
               </tr>
@@ -496,13 +538,13 @@ export const Products: React.FC = () => {
             <tbody className="divide-y divide-slate-800/60 text-slate-300">
               {loading ? (
                 <tr>
-                  <td colSpan={9} className="p-8 text-center text-slate-400">
+                  <td colSpan={8} className="p-8 text-center text-slate-400">
                     {t('products.loading')}
                   </td>
                 </tr>
               ) : pageRows.length === 0 ? (
                 <tr>
-                  <td colSpan={9} className="p-8 text-center text-slate-500">
+                  <td colSpan={8} className="p-8 text-center text-slate-500">
                     {t('products.empty')}
                   </td>
                 </tr>
@@ -575,27 +617,6 @@ export const Products: React.FC = () => {
                             ? t('products.stockStatusInStock')
                             : t('products.stockStatusOutOfStock')}
                         </span>
-                      </td>
-                      <td className="p-4">
-                        <div className="flex flex-wrap gap-1">
-                          {p.variants?.slice(0, 3).map((v) => (
-                            <span
-                              key={v.variant_sku}
-                              className="bg-blue-500/10 text-blue-400 text-[10px] px-1.5 py-0.5 rounded border border-blue-500/20 font-mono"
-                              title={v.variant_sku}
-                            >
-                              {v.storage || v.color || v.variant_sku}
-                            </span>
-                          ))}
-                          {p.variants?.length > 3 && (
-                            <span className="text-[10px] text-slate-500">
-                              +{p.variants.length - 3}
-                            </span>
-                          )}
-                          {!cheapest && (
-                            <span className="text-[10px] text-slate-500">{t('products.noVariants')}</span>
-                          )}
-                        </div>
                       </td>
                       <td className="p-4 text-emerald-400 font-semibold">
                         {p.warranty ? `${p.warranty.months}M` : '—'}
@@ -735,11 +756,11 @@ export const Products: React.FC = () => {
               {/* Variant Section */}
               <div className="p-4 rounded-xl bg-slate-950 border border-slate-800 space-y-3">
                 <div className="font-bold text-cyan-400 flex items-center gap-1.5">
-                  <Layers className="w-3.5 h-3.5" /> Primary Variant
+                  <Layers className="w-3.5 h-3.5" /> {t('products.variantHeader')}
                 </div>
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
                   <div className="space-y-1">
-                    <label className="text-slate-400">Variant SKU *</label>
+                    <label className="text-slate-400">{t('products.variantSku')}</label>
                     <input
                       type="text"
                       required
@@ -748,11 +769,11 @@ export const Products: React.FC = () => {
                         setFormData({ ...formData, variant_sku: e.target.value })
                       }
                       className="w-full px-2.5 py-1.5 bg-slate-900 border border-slate-700 rounded text-white font-mono"
-                      placeholder="STORAGE-COLOR-REGION"
+                      placeholder={t('products.variantSkuPlaceholder')}
                     />
                   </div>
                   <div className="space-y-1">
-                    <label className="text-slate-400">Storage</label>
+                    <label className="text-slate-400">{t('products.variantStorage')}</label>
                     <input
                       type="text"
                       value={formData.variant_storage}
@@ -760,11 +781,11 @@ export const Products: React.FC = () => {
                         setFormData({ ...formData, variant_storage: e.target.value })
                       }
                       className="w-full px-2.5 py-1.5 bg-slate-900 border border-slate-700 rounded text-white"
-                      placeholder="256GB"
+                      placeholder={t('products.variantStoragePlaceholder')}
                     />
                   </div>
                   <div className="space-y-1">
-                    <label className="text-slate-400">Color</label>
+                    <label className="text-slate-400">{t('products.variantColor')}</label>
                     <input
                       type="text"
                       value={formData.variant_color}
@@ -772,11 +793,11 @@ export const Products: React.FC = () => {
                         setFormData({ ...formData, variant_color: e.target.value })
                       }
                       className="w-full px-2.5 py-1.5 bg-slate-900 border border-slate-700 rounded text-white"
-                      placeholder="Titanium Blue"
+                      placeholder={t('products.variantColorPlaceholder')}
                     />
                   </div>
                   <div className="space-y-1">
-                    <label className="text-slate-400">Region</label>
+                    <label className="text-slate-400">{t('products.variantRegion')}</label>
                     <input
                       type="text"
                       value={formData.variant_region}
@@ -787,7 +808,7 @@ export const Products: React.FC = () => {
                     />
                   </div>
                   <div className="space-y-1">
-                    <label className="text-slate-400">Price (₫) *</label>
+                    <label className="text-slate-400">{t('products.variantPrice')}</label>
                     <input
                       type="number"
                       step="1000"
@@ -803,7 +824,7 @@ export const Products: React.FC = () => {
                     />
                   </div>
                   <div className="space-y-1">
-                    <label className="text-slate-400">Stock Qty *</label>
+                    <label className="text-slate-400">{t('products.variantStock')}</label>
                     <input
                       type="number"
                       required
@@ -823,11 +844,11 @@ export const Products: React.FC = () => {
               {/* Warranty Section */}
               <div className="p-4 rounded-xl bg-slate-950 border border-slate-800 space-y-3">
                 <div className="font-bold text-cyan-400 flex items-center gap-1.5">
-                  <Wrench className="w-3.5 h-3.5" /> Warranty
+                  <Wrench className="w-3.5 h-3.5" /> {t('products.warrantyHeader')}
                 </div>
                 <div className="grid grid-cols-2 gap-3">
                   <div className="space-y-1">
-                    <label className="text-slate-400">Months</label>
+                    <label className="text-slate-400">{t('products.warrantyMonths')}</label>
                     <input
                       type="number"
                       min={0}
@@ -843,7 +864,7 @@ export const Products: React.FC = () => {
                     />
                   </div>
                   <div className="space-y-1">
-                    <label className="text-slate-400">Type</label>
+                    <label className="text-slate-400">{t('products.warrantyType')}</label>
                     <select
                       value={formData.warranty_type}
                       onChange={(e) =>
@@ -854,8 +875,8 @@ export const Products: React.FC = () => {
                       }
                       className="w-full px-2.5 py-1.5 bg-slate-900 border border-slate-700 rounded text-white"
                     >
-                      <option value="ChinhHang">ChinhHang (official)</option>
-                      <option value="NhapKhau">NhapKhau (imported)</option>
+                      <option value="ChinhHang">{t('products.warrantyOfficial')}</option>
+                      <option value="NhapKhau">{t('products.warrantyImported')}</option>
                     </select>
                   </div>
                 </div>
@@ -864,8 +885,11 @@ export const Products: React.FC = () => {
               {/* Specs */}
               <div className="space-y-1.5">
                 <label className="text-slate-300 font-semibold">
-                  Specifications (one per line, format <code>key=value</code>)
+                  {t('products.specsLabel')}
                 </label>
+                <p className="text-[11px] text-slate-500">
+                  {t('products.specsHelp')}
+                </p>
                 <textarea
                   rows={4}
                   value={formData.specs_text}
@@ -935,14 +959,14 @@ export const Products: React.FC = () => {
                   onClick={() => setIsModalOpen(false)}
                   className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 font-semibold rounded-lg"
                 >
-                  Cancel
+                  {t('common.cancel')}
                 </button>
                 <button
                   type="submit"
                   disabled={saving}
                   className="px-5 py-2 bg-blue-600 hover:bg-blue-500 disabled:bg-slate-800 text-white font-bold rounded-lg shadow cursor-pointer"
                 >
-                  {saving ? 'Saving...' : 'Save Device'}
+                  {saving ? t('products.saving') : t('products.save')}
                 </button>
               </div>
             </form>
@@ -987,8 +1011,20 @@ export const Products: React.FC = () => {
  *  cropped with object-cover. If no image is set we show a
  *  deterministic placeholder so the row never goes solid black. */
 const ProductImageCell: React.FC<{ product: AdminProduct }> = ({ product }) => {
-  const src = product.thumbnail || product.images?.[0] || '';
-  if (!src) {
+  // Pick ONE representative picture per product so the row never
+  // shows three identical tiles. We prefer the explicit
+  // ``thumbnail``; when the catalogue was loaded with the legacy
+  // "no images" payload we fall back to the first variant's
+  // ``image_url``. Per-variant URLs collide for storage variants
+  // sharing the same picture — that's the expected behaviour and
+  // is why we only render one cell per row.
+  const variantImage =
+    (product.variants || []).find((v) => (v as any).image_url)
+      ?.image_url || '';
+  const candidate = product.thumbnail
+    || (product.images && product.images.length > 0 ? product.images[0] : '')
+    || variantImage;
+  if (!candidate) {
     return (
       <div
         className="w-10 h-10 rounded bg-slate-900 border border-slate-800 flex items-center justify-center text-slate-600"
@@ -1000,7 +1036,7 @@ const ProductImageCell: React.FC<{ product: AdminProduct }> = ({ product }) => {
   }
   return (
     <img
-      src={productImageUrl(src)}
+      src={productImageUrl(candidate)}
       alt={product.name}
       loading="lazy"
       className="w-10 h-10 rounded bg-slate-950 p-1 border border-slate-800 object-cover"

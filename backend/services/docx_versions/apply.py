@@ -116,13 +116,25 @@ async def _persist_image(img: ImageAssignment) -> Optional[str]:
     """Write the image to disk and return its public URL.
 
     Returns None when the image has no SKU to bind to or no bytes to
-    write. Re-running is safe: same path → same URL."""
+    write. Re-running is safe: identical bytes always map to the
+    same path (content-addressable filename), so a re-apply of the
+    same session does NOT create duplicate files on disk.
+
+    The filename is ``<md5>.<ext>`` — NOT ``<sku>_<md5>.<ext>``.
+    The SKU was previously part of the filename so different
+    variants sharing the same picture would each save their own
+    copy (``IPH18P-256_a1b2.jpg`` + ``IPH18P-512_a1b2.jpg`` +
+    ``IPH18P-1TB_a1b2.jpg``). That guarantee that disk usage
+    grew on every re-apply and that the operator could see
+    three identical images on disk. Content-addressable storage
+    collapses those into a single file that every variant can
+    share.
+    """
     if not img or not img.image_bytes or not img.sku:
         return None
-    sku = _sanitise_sku(img.sku)
     ext = _image_ext(img)
-    digest = hashlib.md5(img.image_bytes).hexdigest()[:8]
-    fname = f"{sku}_{digest}.{ext}"
+    digest = hashlib.md5(img.image_bytes).hexdigest()
+    fname = f"{digest}.{ext}"
     target = _image_dir() / fname
     target.write_bytes(img.image_bytes)
     return f"/uploads/images/{fname}"
