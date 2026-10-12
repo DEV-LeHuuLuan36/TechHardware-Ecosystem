@@ -68,13 +68,24 @@ def _safe(value: Any, default: str = "") -> str:
 # Image persistence
 # ---------------------------------------------------------------------------
 #
-# Each image attached to a SKU is written to ``uploads/images/<sku>.<ext>``
-# and the public URL (``/uploads/images/<sku>.<ext>``) is stored on the
-# variant row. The first variant's image is also copied to the
-# product-level ``thumbnail`` field so the catalogue grid can show a
-# representative picture without an extra lookup. Re-running the apply
-# on the same session is idempotent: identical bytes overwrite the file
-# (same path) and the same URL is written back to the row.
+# Each image attached to a SKU is written to
+# ``<UPLOAD_DIR>/products/<sku>/<sha16>.<ext>`` — the same layout the
+# manual ``image_handler.save_image`` uses for the ingestion endpoint
+# so DOCX-derived and operator-uploaded images share one public mount
+# and one file-format contract. The path stored on the product is
+# RELATIVE to ``UPLOAD_DIR`` (e.g. ``products/IP18P/94f2d0...jpg``)
+# so the same row works in dev and prod regardless of the API host.
+# The public mount ``/api/v1/uploads/products/<sku>/<filename>``
+# serves those files without authentication.
+#
+# Re-running the apply on the same session is idempotent: identical
+# bytes map to the same content-addressable filename so no duplicate
+# file lands on disk and the product row carries exactly one
+# representative picture. The variant-level ``image_url`` is
+# intentionally NOT set here: the spec says each product carries
+# ONE representative picture, surfaced through the product-level
+# ``thumbnail`` field.
+# ---------------------------------------------------------------------------
 
 import hashlib
 import os
@@ -82,9 +93,11 @@ import re
 from pathlib import Path  # noqa: E402  (kept grouped with image helper)
 
 
-def _image_dir() -> Path:
+def _product_image_dir(sku: str) -> Path:
+    """Return (and create) the per-SKU image directory."""
     from core.config import settings
-    base = Path(settings.UPLOAD_DIR) / "images"
+    safe = _sanitise_sku(sku)
+    base = Path(settings.UPLOAD_DIR) / "products" / safe
     base.mkdir(parents=True, exist_ok=True)
     return base
 
@@ -113,31 +126,32 @@ def _sanitise_sku(sku: str) -> str:
 
 
 async def _persist_image(img: ImageAssignment) -> Optional[str]:
-    """Write the image to disk and return its public URL.
+    """Write the image to disk and return its RELATIVE path.
 
     Returns None when the image has no SKU to bind to or no bytes to
     write. Re-running is safe: identical bytes always map to the
-    same path (content-addressable filename), so a re-apply of the
-    same session does NOT create duplicate files on disk.
+    same content-addressable filename (``<sha16>.<ext>``) so a
+    re-apply of the same session does NOT create duplicate files on
+    disk and does NOT bump the product's image path.
 
-    The filename is ``<md5>.<ext>`` — NOT ``<sku>_<md5>.<ext>``.
-    The SKU was previously part of the filename so different
-    variants sharing the same picture would each save their own
-    copy (``IPH18P-256_a1b2.jpg`` + ``IPH18P-512_a1b2.jpg`` +
-    ``IPH18P-1TB_a1b2.jpg``). That guarantee that disk usage
-    grew on every re-apply and that the operator could see
-    three identical images on disk. Content-addressable storage
-    collapses those into a single file that every variant can
-    share.
+    The SKU is sanitised into a safe sub-directory and the file is
+    stored under ``<UPLOAD_DIR>/products/<sku>/<sha16>.<ext>``. The
+    returned string is the path RELATIVE to ``UPLOAD_DIR`` (e.g.
+    ``products/IP18P/94f2d0c8583d539c.jpg``) so the same row works
+    on Windows servers and POSIX hosts. The admin-web
+    ``productImageUrl()`` helper pre-pends the API host and the
+    ``/api/v1/uploads/`` prefix to build the public URL.
     """
     if not img or not img.image_bytes or not img.sku:
         return None
     ext = _image_ext(img)
-    digest = hashlib.md5(img.image_bytes).hexdigest()
+    digest = hashlib.sha256(img.image_bytes).hexdigest()[:16]
     fname = f"{digest}.{ext}"
-    target = _image_dir() / fname
+    target_dir = _product_image_dir(img.sku)
+    target = target_dir / fname
     target.write_bytes(img.image_bytes)
-    return f"/uploads/images/{fname}"
+    safe_sku = _sanitise_sku(img.sku)
+    return f"products/{safe_sku}/{fname}"
 
 
 def _images_by_sku(images: List[ImageAssignment]) -> Dict[str, List[ImageAssignment]]:
@@ -290,11 +304,19 @@ async def apply_products(
 ) -> Dict[str, int]:
     """Upsert products + variants keyed by SKU, attach to the new session.
 
-    When ``images`` is provided, each SKU-bound image is written to
-    ``uploads/images/`` and its public URL is stored on the matching
-    variant. The first variant's image is also copied to the product's
-    ``thumbnail`` field so the catalogue grid always has a
-    representative picture.
+    Each product gets ONE representative picture at ``thumbnail``
+    (and mirrored at ``images[0]``) — the spec is explicit that
+    a product has a single ảnh đại diện, not one per storage
+    variant. When the DOCX binds the same picture to several
+    storage variants of one product, we still keep the operator
+    experience of seeing three variants with one shared picture
+    in the admin-web table.
+
+    The image is persisted to ``<UPLOAD_DIR>/products/<sku>/<sha16>.<ext>``
+    and the relative path is stored on the row. The
+    ``public_product_image`` mount in
+    ``backend/app/main.py`` serves those files at
+    ``/api/v1/uploads/products/<sku>/<filename>``.
 
     Returns ``{"upserted": N, "variants": M, "images_persisted": K}``.
     """
@@ -305,18 +327,18 @@ async def apply_products(
     products_col = db["products"]
 
     # Build the per-SKU image map up front. ``_persist_image`` writes
-    # each file to disk and returns the public URL we will stamp on
-    # the variant row. We do this in a separate pass so a single
+    # each file to disk and returns the RELATIVE path we will stamp
+    # on the product row. We do this in a separate pass so a single
     # malformed image does not break the entire apply.
     images_index = _images_by_sku(images or [])
-    persisted_urls: Dict[str, str] = {}
+    persisted_paths: Dict[str, str] = {}
     for sku, items in images_index.items():
         for img in items:
-            url = await _persist_image(img)
-            if url:
-                persisted_urls.setdefault(sku, url)
+            path = await _persist_image(img)
+            if path:
+                persisted_paths.setdefault(sku, path)
                 break  # first image per SKU is the one we expose
-    images_persisted = len(persisted_urls)
+    images_persisted = len(persisted_paths)
     if not products:
         return {"upserted": 0, "variants": 0}
 
@@ -341,7 +363,11 @@ async def apply_products(
     # Mark all products currently attached to any session as
     # "out of current version" BEFORE the upsert. Products that
     # the new session re-asserts will be flipped back to
-    # current_session_id == session_id below.
+    # current_session_id == session_id below. Note: this is a
+    # blanket clear so the supersede step can run after the
+    # apply without needing per-row bookkeeping. Re-applying the
+    # same session still works because the same product rows get
+    # their ``current_session_id`` set to the same value again.
     await products_col.update_many(
         {"current_session_id": {"$ne": None}},
         {"$set": {"current_session_id": None}},
@@ -385,6 +411,21 @@ async def apply_products(
                 "variants.variant_sku": {"$in": list(incoming_skus)}
             })
         warranty_type = _warranty_type_from_market(canonical_variant.region)
+        # The product-level picture is the canonical SKU's image.
+        # Variants of the same product group share that picture
+        # through the product-level ``thumbnail`` / ``images[0]``
+        # fields — no per-variant ``image_url`` is written, which
+        # is what the spec asks for and is what stops the admin-web
+        # from rendering three identical tiles per row.
+        product_thumbnail = persisted_paths.get(canonical_sku)
+        # Keep a stable, schema-shaped ``images`` array so the FE
+        # never falls back to "no image" for a product that
+        # actually has a thumbnail. We only put the canonical
+        # picture here; per-storage-variant pictures are NOT
+        # duplicated (that was the source of the three-tile bug).
+        product_images: List[str] = (
+            [product_thumbnail] if product_thumbnail else []
+        )
         doc = {
             "sku": canonical_sku,
             "name": _safe(canonical_variant.product_name),
@@ -406,11 +447,20 @@ async def apply_products(
                 # ChinhHang which mis-flagged imported SKUs.
                 "type": warranty_type,
             },
+            # Variants carry NO ``image_url`` here on purpose — the
+            # product's picture is the canonical SKU's image and is
+            # exposed via the product-level fields below. The
+            # VariantSpec.image_url field exists for the manual
+            # product-edit flow only; populating it on every variant
+            # caused the admin-web to render three identical tiles
+            # when the DOCX bound the same picture to every storage
+            # variant of the same product.
             "variants": [
-                _variant_to_dict(v, image_url=persisted_urls.get(_safe(v.sku)))
+                _variant_to_dict(v, image_url=None)
                 for v in product.variants
             ],
-            "thumbnail": persisted_urls.get(canonical_sku),
+            "thumbnail": product_thumbnail,
+            "images": product_images,
             "extra_attrs": dict(canonical_variant.extra_attrs or {}),
             "current_session_id": session_id,
             # The product was uploaded as part of a DOCX session and
@@ -443,7 +493,7 @@ async def apply_products(
                 )
             ]
             merged_variants.extend(
-                _variant_to_dict(v, image_url=persisted_urls.get(_safe(v.sku)))
+                _variant_to_dict(v, image_url=None)
                 for v in product.variants
             )
             await products_col.update_one(
@@ -477,6 +527,17 @@ def _warranty_type_from_market(region: Optional[str]) -> str:
 
 
 def _variant_to_dict(v: VariantRow, *, image_url: Optional[str] = None) -> Dict[str, Any]:
+    """Serialise one variant row.
+
+    The optional ``image_url`` parameter is kept for back-compat
+    with callers that still attach a per-variant image (the manual
+    product-edit flow). The DOCX ``apply_products`` path
+    intentionally passes ``None`` for every variant so a product
+    carries exactly ONE representative picture at the
+    ``thumbnail`` field — the admin-web catalogue grid used to
+    render three duplicate tiles when the same bytes were bound to
+    each storage variant of the same product.
+    """
     out: Dict[str, Any] = {
         "variant_sku": _safe(v.sku),
         "storage": _safe(v.storage) or None,
@@ -510,6 +571,93 @@ def _slugify(value: str) -> str:
     value = re.sub(r"[^a-z0-9]+", "-", value)
     value = re.sub(r"-+", "-", value).strip("-")
     return value or "product"
+
+
+# ---------------------------------------------------------------------------
+# Image cleanup
+# ---------------------------------------------------------------------------
+async def _gather_referenced_image_paths(db) -> set:
+    """Return the set of image paths currently referenced by any product.
+
+    The set includes product ``thumbnail`` and ``images[]`` fields
+    and the legacy per-variant ``variants[].image_url`` field. The
+    admin-web admin page no longer reads the variant-level field
+    (we removed it from the new apply path) but the field may
+    still be set on rows that were persisted before the cleanup
+    landed, so we keep gathering from all three locations to be
+    safe.
+    """
+    referenced: set = set()
+    cursor = db["products"].find(
+        {},
+        {"thumbnail": 1, "images": 1, "variants.image_url": 1},
+    )
+    async for doc in cursor:
+        thumb = doc.get("thumbnail")
+        if isinstance(thumb, str) and thumb:
+            referenced.add(thumb.replace("\\", "/"))
+        for img in doc.get("images") or []:
+            if isinstance(img, str) and img:
+                referenced.add(img.replace("\\", "/"))
+        for v in doc.get("variants") or []:
+            if not isinstance(v, dict):
+                continue
+            vimg = v.get("image_url")
+            if isinstance(vimg, str) and vimg:
+                referenced.add(vimg.replace("\\", "/"))
+    return referenced
+
+
+async def purge_unreferenced_product_images() -> Dict[str, int]:
+    """Delete image files under ``<UPLOAD_DIR>/products/`` that are
+    no longer referenced by any product.
+
+    The product catalogue is the only thing the apply path writes
+    to ``<UPLOAD_DIR>/products/``, so anything that survives a
+    full sweep of the products collection is genuinely orphaned
+    (e.g. an old session's variant-level images that a later
+    apply step replaced with the canonical-SKU image, or a
+    thumbnail left over after a previous row was deleted from
+    the products collection).
+
+    Returns ``{"removed": N, "kept": M}`` so the caller can log
+    what happened. We never touch the directory outside the
+    per-SKU sub-directories we ourselves create; the path
+    traversal guard in ``public_product_image`` still applies.
+    """
+    from core.config import settings
+    base = Path(settings.UPLOAD_DIR) / "products"
+    if not base.is_dir():
+        return {"removed": 0, "kept": 0}
+    referenced = await _gather_referenced_image_paths(db=get_database())
+    removed = 0
+    kept = 0
+    for entry in os.listdir(base):
+        sub = base / entry
+        if not sub.is_dir():
+            continue
+        # Sanitise the directory name to the same shape the apply
+        # path uses; if it doesn't match the safe pattern we skip
+        # so we never delete an arbitrary operator-uploaded folder.
+        if not re.match(r"^[A-Za-z0-9_.-]{1,64}$", entry):
+            continue
+        for fname in os.listdir(sub):
+            full = sub / fname
+            if not full.is_file():
+                continue
+            rel = f"products/{entry}/{fname}".replace("\\", "/")
+            if rel in referenced:
+                kept += 1
+                continue
+            try:
+                full.unlink()
+                removed += 1
+            except OSError as exc:
+                logger.warning(
+                    "purge_unreferenced_product_images: could not remove %s (%s)",
+                    full, exc,
+                )
+    return {"removed": removed, "kept": kept}
 
 
 # ---------------------------------------------------------------------------

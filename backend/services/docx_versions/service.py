@@ -594,6 +594,19 @@ class DocxSessionService:
             "applied_counts": applied.get("counts", {}),
         })
 
+        # Clean up image files that are no longer referenced by ANY
+        # product. The new apply has finished writing
+        # ``<UPLOAD_DIR>/products/<sku>/<sha16>.<ext>`` and every
+        # previous content-addressable file that the new apply
+        # didn't keep is by definition orphaned. We run AFTER the
+        # status flip so the supersede step's reference scans see
+        # the freshly-upserted product rows.
+        try:
+            from .apply import purge_unreferenced_product_images
+            await purge_unreferenced_product_images()
+        except Exception as exc:
+            logger.warning("approve: image cleanup failed: %s", exc)
+
         # Rebuild the knowledge snapshot.
         from services.knowledge_builder import knowledge_builder
         snapshot: Optional[Dict[str, Any]] = None

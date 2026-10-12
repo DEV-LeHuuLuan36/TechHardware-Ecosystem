@@ -27,18 +27,32 @@ const API_BASE_URL =
  * The backend serves images under
  *   /api/v1/uploads/products/<sku>/<filename>
  * without authentication (see backend/app/main.py::
- * public_product_image). Storing only the relative path in MongoDB
- * means the same row works in dev (admin-web on 5174) and prod — but
- * a bare relative path resolves against the FE's own origin, so the
- * browser fetches 127.0.0.1:5174/api/v1/... which 404s. Always go
- * through this helper so the URL points at the API host. */
+ * public_product_image). Stored values in MongoDB are RELATIVE to
+ * ``UPLOAD_DIR`` so the same row works in dev (admin-web on 5174)
+ * and prod. Common shapes the API can return:
+ *
+ *   - ``products/<sku>/<hash>.<ext>``     (newly persisted)
+ *   - ``products\<sku>\<hash>.<ext>``     (legacy Windows-path build)
+ *   - ``/uploads/products/<sku>/...``     (legacy absolute-from-root)
+ *   - ``https://...``                     (already absolute, returned as-is)
+ *
+ * The bare relative path resolves against the FE's own origin (the
+ * 5174 admin-web host), which 404s, so the URL must be rewritten to
+ * the API host. We always go through this helper.
+ */
 export function productImageUrl(path: string | null | undefined): string {
   if (!path) return '';
   if (/^https?:\/\//i.test(path)) return path;
-  const cleaned = path.replace(/^uploads\//, '');
-  const prefix = cleaned.startsWith('/') ? cleaned : `/${cleaned}`;
-  if (prefix.startsWith('/api/v1/')) return `${API_BASE_URL}${prefix}`;
-  return `${API_BASE_URL}/api/v1/uploads/${prefix.replace(/^\/+/, '')}`;
+  // Strip "uploads/" or "/uploads/" so the path is relative to
+  // UPLOAD_DIR; collapse backslashes (legacy Windows-path entries)
+  // into forward slashes; collapse any leading slashes.
+  let rel = path.replace(/\\/g, '/').replace(/^\/?(uploads\/)?/, '');
+  // rel is now something like "products/<sku>/<hash>.<ext>".
+  // The public mount lives at /api/v1/uploads/<rel>. If rel is
+  // already prefixed with "products/" we keep it; otherwise we
+  // still wrap it under /uploads/ as a fallback so legacy data
+  // keeps rendering.
+  return `${API_BASE_URL}/api/v1/uploads/${rel.replace(/^\/+/, '')}`;
 }
 
 export default formatVND;

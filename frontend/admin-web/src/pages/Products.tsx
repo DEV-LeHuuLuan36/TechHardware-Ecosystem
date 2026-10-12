@@ -35,6 +35,11 @@ interface VariantSpec {
   region?: string | null;
   price: number;
   stock_qty: number;
+  // Optional per-variant image. The DOCX apply path no longer
+  // sets this; legacy rows may still carry it. The admin-web
+  // uses the product-level ``thumbnail`` for the grid and
+  // modal so this field is read-only here.
+  image_url?: string | null;
 }
 
 interface ProductSpec {
@@ -71,6 +76,11 @@ interface AdminProduct {
   rating: number;
   review_count: number;
   created_at?: string;
+  // The DOCX session that last set this product's
+  // ``current_session_id``. The admin-web grid uses this value
+  // (plus the API ``current_session_id`` field) to decide
+  // whether the row belongs to the currently-approved session.
+  current_session_id?: string | null;
 }
 
 function cheapestVariant(p: AdminProduct): VariantSpec | null {
@@ -212,23 +222,23 @@ export const Products: React.FC = () => {
 
   const handleOpenEdit = (p: AdminProduct) => {
     const firstVariant = (p.variants && p.variants[0]) || null;
-    // The API may have left ``p.images`` empty when the session
-    // was applied before the catalogue rewrite. Fall back to the
-    // canonical image sources: the product-level ``thumbnail``
-    // (1 representative picture per product) and the per-variant
-    // ``image_url``. Deduplicate so we never render the same
-    // picture three times in the edit dialog.
-    const seen = new Set<string>();
-    const imageSources: string[] = [];
-    const push = (url: string | null | undefined) => {
-      if (!url) return;
-      if (seen.has(url)) return;
-      seen.add(url);
-      imageSources.push(url);
-    };
-    push(p.thumbnail);
-    for (const v of p.variants || []) push((v as any).image_url);
-    for (const url of p.images || []) push(url);
+    // One representative picture per product. We prefer the explicit
+    // ``thumbnail``; when the catalogue was loaded with the legacy
+    // "no images" payload we fall back to the first variant's
+    // ``image_url``. Per-variant URLs collide for storage variants
+    // sharing the same picture — that's the expected behaviour and
+    // is why we render ONE cell, not three identical ones. The
+    // ``images`` field is not used as a source for the edit dialog
+    // because the previous implementation surfaced three duplicate
+    // boxes (one per storage variant of the same picture).
+    const variantImage =
+      (p.variants || []).find((v) => (v as any).image_url)
+        ?.image_url || '';
+    const representative =
+      p.thumbnail ||
+      (p.images && p.images.length > 0 ? p.images[0] : '') ||
+      variantImage ||
+      '';
     setEditingId(p.id);
     setFormData({
       name: p.name,
@@ -241,7 +251,9 @@ export const Products: React.FC = () => {
       is_featured: !!p.is_featured,
       short_desc: p.short_desc ?? '',
       description: p.description ?? '',
-      images_text: imageSources.join('\n'),
+      // Always a single line so the modal renders exactly one image
+      // box per product.
+      images_text: representative,
       warranty_months: p.warranty?.months ?? 12,
       warranty_type: p.warranty?.type ?? 'ChinhHang',
       variant_sku: firstVariant?.variant_sku ?? '',
@@ -312,19 +324,35 @@ export const Products: React.FC = () => {
       is_featured: formData.is_featured,
       short_desc: formData.short_desc || formData.name,
       description: formData.description,
-      images: (() => {
-        // Dedupe so we never store 3 identical URLs on the
-        // product. The dedup preserves first-seen order which
-        // matches the visual order in the dialog.
+      // The product carries ONE representative picture. The legacy
+      // textarea accepted multiple lines and stored them as
+      // ``images[]``; we now collapse the textarea to a single
+      // string and use the same value for ``thumbnail`` and
+      // ``images[0]`` so the catalogue row never has three
+      // duplicate tiles in the modal. The image helper writes the
+      // file under ``uploads/products/<sku>/<sha16>.<ext>``; the
+      // path stored in the DB is RELATIVE to ``UPLOAD_DIR`` so the
+      // same row works in dev and prod.
+      thumbnail: (() => {
         const seen = new Set<string>();
-        const out: string[] = [];
+        for (const raw of formData.images_text.split('\n')) {
+          const s = raw.trim();
+          if (!s) continue;
+          if (seen.has(s)) continue;
+          seen.add(s);
+          return s;
+        }
+        return '';
+      })(),
+      images: (() => {
+        const seen = new Set<string>();
         for (const raw of formData.images_text.split('\n')) {
           const s = raw.trim();
           if (!s || seen.has(s)) continue;
           seen.add(s);
-          out.push(s);
+          return [s];
         }
-        return out;
+        return [];
       })(),
       accessory_fits: [],
       specs,

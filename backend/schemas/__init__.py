@@ -191,6 +191,14 @@ class VariantSpec(BaseModel):
     region: str | None = None  # "VN" | "US" | "JP" | ...
     price: float = Field(..., ge=0)
     stock_qty: int = Field(..., ge=0)
+    # Relative path to the variant's image (legacy field kept for
+    # back-compat with manual product edits). The catalogue image
+    # surface is the product-level ``thumbnail`` / ``images[]``;
+    # this field is exposed verbatim so the FE can show per-variant
+    # tiles when an operator assigned a unique picture. Values use
+    # forward slashes regardless of platform so the same row works
+    # on Windows (server) and the FE host.
+    image_url: str | None = None
 
 
 class WarrantySpec(BaseModel):
@@ -261,6 +269,14 @@ class ProductResponse(ProductBase):
     rating: float = 5.0
     review_count: int = 0
     created_at: datetime | None = None
+    # The id of the DOCX session whose apply step last set this
+    # product's ``current_session_id``. The FE uses this value to
+    # decide whether the row belongs to the currently-approved
+    # session ("Thuộc phiên hiện tại" vs "Không thuộc phiên hiện
+    # tại") — without it every product would render as
+    # out-of-session because the comparison short-circuited on
+    # ``undefined``.
+    current_session_id: str | None = None
 
 # ================= COMPATIBILITY =================
 class BuildItem(BaseModel):
@@ -560,6 +576,22 @@ class AssistantAskRequest(BaseModel):
         "generate this once per chat session and reuse it across "
         "turns. The backend will create the row on the first call "
         "and return it in every response.",
+    )
+    #: T4.4-S0 §3 — request id supplied by the client (UUID hex) to
+    #: identify a single turn across retries. The same triple
+    #: (user_id, conversation_id, request_id) MUST NOT produce two
+    #: messages or two Ollama calls: a retry is short-circuited and
+    #: the previously persisted assistant message is returned. When
+    #: omitted, the backend generates one and surfaces it on every
+    #: event (``meta.request_id``, ``final.request_id``,
+    #: ``error.request_id``). Max 64 chars; do not include
+    #: secrets / PII.
+    request_id: str | None = Field(
+        default=None,
+        max_length=64,
+        description="Client-generated turn id. Same value across "
+        "retries is a no-op (the existing assistant message is "
+        "returned). Omit to let the backend assign one.",
     )
 
 

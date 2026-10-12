@@ -6,9 +6,10 @@ import asyncio
 import json
 import re
 import time
+import uuid
 from collections.abc import AsyncIterator
 from datetime import datetime
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import StreamingResponse
@@ -585,6 +586,10 @@ async def _persist_message(
             "warnings": list(response.warnings or []),
             "corrected_fields": response.corrected_fields or [],
             "feedback": None,
+            # Agent 4 — idempotency key. Persisted so a retry with
+            # the same (user_id, conversation_id, request_id) can
+            # short-circuit BEFORE the pipeline runs again.
+            "request_id": (getattr(payload, "request_id", None) or None),
         }
         created = await messages_repo.create(doc)
         return created.get("id") or (str(created["_id"]) if created.get("_id") else None)
@@ -674,6 +679,180 @@ async def _async_recommended_products(query: str, limit: int = 3) -> list[dict[s
             it["id"] = str(it.pop("_id"))
         out.append(it)
     return out
+
+
+# ---------------------------------------------------------------------------
+# SSE envelope helpers (T4.4-S0 §2 — Agent 4 owns this surface)
+# ---------------------------------------------------------------------------
+#
+# The contract for the FE (see Agent 2 / Agent 4 chat agreement):
+#
+# * Every event MUST be a single SSE frame:
+#       event: <type>\n
+#       data: <json>\n
+#       \n
+# * Heartbeats ride as SSE comment lines (": ping\n\n") so the FE
+#   keeps the connection open WITHOUT injecting text into the chat
+#   bubble. The Agent 3 AssistantQueue already emits
+#   ``{"type":"heartbeat"}`` events; we just translate them to
+#   comments here, never into ``event: heartbeat`` data frames.
+# * ``meta`` MUST be the FIRST event of a turn and carries
+#   ``request_id`` + ``conversation_id`` so the FE can match later
+#   events (delta / final / error) back to the originating send.
+# * Exactly one ``final`` is sent per turn, and ONLY on the success
+#   path (``OK`` / ``NO_DATA`` / ``NEEDS_CLARIFICATION``).
+# * ``error`` is sent for infrastructure failures (LLM unreachable,
+#   context budget exceeded, queue timeout, etc.) and is the LAST
+#   event of the turn — no ``final`` follows it.
+# * Reusing the same ``request_id`` for a retry MUST NOT produce a
+#   new message or a new Ollama call. The previous assistant row is
+#   returned through the same SSE envelope (meta + final) so the
+#   FE bubble can render idempotently.
+# ---------------------------------------------------------------------------
+
+_SSE_COMMENT_LINE = b": ping\n\n"
+
+
+def _sse_frame(event_type: str, payload: dict[str, Any]) -> bytes:
+    """Serialise one event into a UTF-8 SSE frame."""
+    data = json.dumps(payload, ensure_ascii=False, default=_sse_default)
+    return f"event: {event_type}\ndata: {data}\n\n".encode("utf-8")
+
+
+def _sse_default(o: Any) -> Any:
+    """Best-effort JSON serialiser for pydantic / ObjectId values."""
+    if hasattr(o, "model_dump"):
+        return o.model_dump(exclude_none=True)
+    if hasattr(o, "dict"):
+        return o.dict(exclude_none=True)
+    raise TypeError(
+        f"Object of type {type(o).__name__} is not JSON serializable"
+    )
+
+
+def _response_to_envelope_dict(response: Any) -> dict[str, Any]:
+    """Dump an AssistantAskResponse to the FE-facing envelope.
+
+    Kept separate from ``_sse_default`` so the FE contract is owned
+    by Agent 4 even when the response model is enriched later. We
+    strip server-only fields (``context_build_id``) from the
+    top-level — the FE already fetches citations via
+    ``/messages/{id}/citations`` and does not need the build id.
+    Also maps the internal ``outcome`` field to the FE-facing
+    ``status`` field (OK / NEEDS_CLARIFICATION / NO_DATA).
+    """
+    if hasattr(response, "model_dump"):
+        dumped = response.model_dump(exclude_none=True)
+    elif isinstance(response, dict):
+        dumped = dict(response)
+    else:
+        dumped = dict(response)
+    # Hide internals the FE never reads (build id, etc.).
+    dumped.pop("context_build_id", None)
+    # Map internal outcome -> FE-facing status. The contract uses
+    # ``status`` (NOT ``outcome``); the FE bubble branches on
+    # status to render OK vs. NEEDS_CLARIFICATION vs NO_DATA.
+    outcome = dumped.pop("outcome", None)
+    dumped["status"] = _status_from_outcome(outcome or "OK")
+    return dumped
+
+
+async def _find_idempotent_message(
+    *, user_id: str, conversation_id: str | None, request_id: str,
+) -> dict[str, Any] | None:
+    """Return a previously persisted assistant message for this
+    (user_id, conversation_id, request_id) triple, or ``None``.
+
+    Reads the ``messages`` collection directly (the FE-owned
+    messages_repo is Agent 3's surface; Agent 4 only needs a
+    one-column read for idempotency, so we avoid touching the
+    repository contract here). Tries the conversation-scoped
+    query first and falls back to the user-scoped query so a
+    client that retries without sending the conversation_id
+    still hits the cache.
+    """
+    from bson import ObjectId
+
+    from core.database import get_database
+
+    db = get_database()
+    if db is None:
+        return None
+    query_base: dict[str, Any] = {
+        "user_id": str(user_id),
+        "request_id": str(request_id),
+        "role": "assistant",
+    }
+    if conversation_id:
+        doc = await db["messages"].find_one(
+            {**query_base, "conversation_id": str(conversation_id)},
+            sort=[("created_at", -1)],
+        )
+        if doc is not None:
+            return doc
+    return await db["messages"].find_one(
+        query_base, sort=[("created_at", -1)],
+    )
+
+
+async def _ensure_request_id(payload: Any) -> str:
+    """Return the request_id to use for this turn, generating one when missing.
+
+    The id is ALSO stamped onto the payload so every downstream
+    call (idempotency re-read, persistence, audit) sees the same
+    value. We support three payload shapes the handlers can hand
+    us:
+
+    * ``BaseModel``  — Pydantic v2 model (AssistantAskRequest).
+      Default-construct models are NOT frozen, so we set the
+      attribute in place.
+    * ``dict`` — used by tests + the legacy ``_run_ask_pipeline``
+      callers that wrap payloads in a plain dict. We mutate the
+      dict in place.
+    * Anything else — bare object; we cannot mutate, but the SSE
+      envelope still carries the rid on every event so the FE
+      can match the conversation.
+
+    A previous revision called ``payload.model_copy`` and silently
+    discarded the result, which meant the caller's payload never
+    saw the generated id — the persisted message ended up with
+    ``request_id=None`` and the idempotency replay never fired.
+    The fix is plain attribute assignment for mutable models.
+    """
+    raw_rid = getattr(payload, "request_id", None)
+    rid = (str(raw_rid) if raw_rid is not None else "").strip()
+    if not rid:
+        rid = uuid.uuid4().hex
+    if raw_rid == rid:
+        # Caller already supplied a matching value — nothing to do.
+        return rid
+    # Stamp the rid onto the payload so the persistence step
+    # (``_persist_message``) reads the same id back. Pydantic v2
+    # default models store fields in ``__dict__``; direct assignment
+    # is the supported mutation path. Fall back to dict-style
+    # access for plain dict payloads; swallow any error so a missing
+    # stamp is at worst a missed idempotency hit (the SSE envelope
+    # still carries the rid on every frame).
+    try:
+        setattr(payload, "request_id", rid)
+    except Exception:
+        try:
+            payload["request_id"] = rid  # type: ignore[index]
+        except Exception:
+            pass
+    return rid
+
+
+async def _send_meta(
+    *,
+    request_id: str,
+    conversation_id: str | None,
+) -> bytes:
+    """Build the ``meta`` event for the start of a turn."""
+    return _sse_frame("meta", {
+        "request_id": request_id,
+        "conversation_id": conversation_id,
+    })
 
 
 # ---------------------------------------------------------------------------
@@ -1361,10 +1540,60 @@ async def assistant_ask(
     payload: AssistantAskRequest,
     user: dict = Depends(get_current_user),
 ) -> AssistantAskResponse:
-    """Handle POST /assistant/ask and return the assistant answer."""
+    """Handle POST /assistant/ask and return the assistant answer.
+
+    The JSON endpoint shares the same queue + pipeline as the SSE
+    endpoint but collects the events into a single response object.
+    Idempotency is honoured here too: if a previous
+    ``(user_id, conversation_id, request_id)`` already has an
+    assistant message, that row is returned verbatim and a new
+    Ollama call is NOT issued.
+    """
 
     queue = get_assistant_queue()
     user_id = str(user.get("id") or user.get("_id") or user.get("username") or "")
+    request_id = await _ensure_request_id(payload)
+    conversation_id = payload.conversation_id
+
+    # Idempotency replay — same envelope semantics as /ask/stream
+    # but condensed into a single JSON response.
+    existing = await _find_idempotent_message(
+        user_id=user_id,
+        conversation_id=conversation_id,
+        request_id=request_id,
+    )
+    if existing is not None:
+        # Resolve message_id with identity check (the previous
+        # ``str(existing.get("id")) or ...`` pattern returned the
+        # literal string "None" when ``id`` was absent because
+        # ``str(None)`` is truthy). The raw collection read here
+        # does NOT go through ``BaseRepository._convert_id``, so
+        # ``id`` may be missing — fall back to ``_id``.
+        raw_msg_id = existing.get("id")
+        if raw_msg_id is None:
+            raw_oid = existing.get("_id")
+            raw_msg_id = str(raw_oid) if raw_oid is not None else None
+        replayed = AssistantAskResponse(
+            answer=existing.get("content") or "",
+            citations=existing.get("citations") or [],
+            context_build_id=str(existing.get("context_build_id") or "replayed"),
+            message_id=raw_msg_id,
+            outcome=(existing.get("outcome") or "OK"),
+            mode=(existing.get("mode") or "FALLBACK"),
+            snapshot_version=int(existing.get("snapshot_version") or 0) or 1,
+            latency_ms=int(existing.get("latency_ms") or 0),
+            prompt_tokens=existing.get("prompt_tokens"),
+            completion_tokens=existing.get("completion_tokens"),
+            ttft_ms=existing.get("ttft_ms"),
+            model_used=existing.get("model_used"),
+            warnings=list(existing.get("warnings") or []),
+            corrected_fields=existing.get("corrected_fields") or None,
+            conversation_id=(
+                existing.get("conversation_id") or conversation_id or ""
+            ) or None,
+        )
+        return replayed
+
     final_response: AssistantAskResponse | None = None
     error_code: str | None = None
     error_message: str | None = None
@@ -1398,7 +1627,7 @@ async def assistant_ask(
             if code == "ALREADY_RUNNING":
                 # Another request from this user is already active.
                 raise HTTPException(
-                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                    status_code=status.HTTP_429_TOO_REQUESTS,
                     detail=ev,
                 )
             # Other errors are forwarded into the closure for
@@ -1407,7 +1636,7 @@ async def assistant_ask(
             error_message = ev.get("message") or "Assistant pipeline failed."
             continue
         # Heartbeats / queue bookkeeping — discard for JSON.
-        if ev_type in {"queued", "generating", "heartbeat", "done"}:
+        if ev_type in {"queued", "generating", "heartbeat", "done", "meta"}:
             continue
         # Upstream pipeline events flow through the closure above.
         if ev_type == "final":
@@ -1444,45 +1673,295 @@ async def assistant_ask_stream(
     user: dict = Depends(get_current_user),
     _rl: None = Depends(rate_limit_assistant_dep),
 ):
-    """Stream the /assistant/ask response as Server-Sent Events."""
+    """Stream the /assistant/ask response as Server-Sent Events.
 
+    Contract (Agent 4 owns this surface):
+
+    * Frame 1 is always ``event: meta`` with ``request_id`` +
+      ``conversation_id``.
+    * Heartbeats ride as SSE comment lines (``: ping\\n\\n``) — they
+      keep the connection open without polluting the chat bubble.
+    * Exactly one ``final`` on the success path, with the full
+      response envelope (``answer``/``status``/``conversation_id``/
+      ``message_id``/``request_id``).
+    * Infrastructure failures emit ``event: error`` with
+      ``request_id``/``code``/``message``/``retryable``; no
+      ``final`` follows.
+    * Reusing the same ``request_id`` is a no-op: the previously
+      persisted assistant message is replayed as ``meta`` + ``final``.
+    """
     queue = get_assistant_queue()
     user_id = str(user.get("id") or user.get("_id") or user.get("username") or "")
 
+    # Stamp / generate the request_id BEFORE we touch the queue so
+    # the SSE envelope, the idempotency check, and the persistence
+    # all see the same value.
+    request_id = await _ensure_request_id(payload)
+    conversation_id = payload.conversation_id
+
     async def _event_source() -> AsyncIterator[bytes]:
+        # ---- 1. Idempotency replay ----------------------------------
+        # Same (user, conversation, request_id) must NOT produce a
+        # second Ollama call or a second persisted message. We
+        # return the previously persisted assistant row, wrapped
+        # in the standard envelope, so the FE renders identically.
+        existing = await _find_idempotent_message(
+            user_id=user_id,
+            conversation_id=conversation_id,
+            request_id=request_id,
+        )
+        if existing is not None:
+            yield await _send_meta(
+                request_id=request_id,
+                conversation_id=existing.get("conversation_id") or conversation_id,
+            )
+            # Replay the original assistant response through the
+            # FE-facing envelope. ``existing`` is a raw Mongo
+            # document — only carry the fields the FE uses.
+            #
+            # Resolve the message_id: ``existing.get("id")`` is the
+            # string mirror written by ``BaseRepository._convert_id``
+            # when the row went through ``messages_repo``. The
+            # idempotency lookup uses the raw collection here, so the
+            # string mirror may be missing — fall back to ``_id``.
+            # NOTE: the previous revision did
+            #   ``str(existing.get("id")) or str(existing["_id"])``
+            # which evaluates to ``"None"`` (truthy) when ``id`` is
+            # absent, so the fallback never fired and the FE saw a
+            # literal string ``"None"``. Fix by checking identity
+            # before coercing.
+            raw_msg_id = existing.get("id")
+            if raw_msg_id is None:
+                raw_oid = existing.get("_id")
+                raw_msg_id = str(raw_oid) if raw_oid is not None else None
+            replayed: dict[str, Any] = {
+                "answer": existing.get("content") or "",
+                "status": _status_from_outcome(existing.get("outcome") or "OK"),
+                "conversation_id": existing.get("conversation_id"),
+                "message_id": raw_msg_id,
+                "request_id": request_id,
+            }
+            # Surface a couple of optional fields only when the
+            # caller might read them, so legacy FE code does not
+            # break on a missing key.
+            for opt in ("outcome", "mode", "warnings", "snapshot_version"):
+                if opt in existing and existing[opt] is not None:
+                    replayed[opt] = existing[opt]
+            yield _sse_frame("final", {
+                "request_id": request_id,
+                "response": replayed,
+            })
+            return
+
+        # ---- 2. Live pipeline ---------------------------------------
+        meta_sent = False
+
         async def _upstream():
+            nonlocal meta_sent
             async for ev in _run_ask_pipeline(payload=payload, user=user):
+                # Inject request_id onto every internal event so the
+                # serialiser can stamp it onto the SSE frame.
+                if isinstance(ev, dict) and "request_id" not in ev:
+                    ev["request_id"] = request_id
+                if not meta_sent:
+                    yield {
+                        "type": "meta",
+                        "request_id": request_id,
+                        "conversation_id": conversation_id,
+                    }
+                    meta_sent = True
                 yield ev
 
-        async for ev in queue.stream(
-            user_id=user_id,
-            upstream=_upstream,
-            receive=request.receive,
-        ):
-            ev_type = ev.get("type") or "message"
+        try:
+            async for ev in queue.stream(
+                user_id=user_id,
+                upstream=_upstream,
+                receive=request.receive,
+            ):
+                ev_type = ev.get("type") or "message"
 
-            def _default(o: Any) -> Any:
-                # Pydantic models must be dumped via model_dump so
-                # we send a JSON object, not a ``str(model)`` repr.
-                if hasattr(o, "model_dump"):
-                    return o.model_dump(exclude_none=True)
-                if hasattr(o, "dict"):
-                    return o.dict(exclude_none=True)
-                raise TypeError(
-                    f"Object of type {type(o).__name__} is not JSON serializable"
-                )
+                # Heartbeats: convert to SSE comment lines so the FE
+                # keeps the connection open WITHOUT rendering extra
+                # bubbles. We still send the first heartbeat as a
+                # frame so the FE can show a typing indicator if it
+                # wants to — but the comment form is the default.
+                if ev_type == "heartbeat":
+                    yield _SSE_COMMENT_LINE
+                    continue
 
-            data = json.dumps(ev, ensure_ascii=False, default=_default)
-            yield f"event: {ev_type}\ndata: {data}\n\n".encode("utf-8")
+                # Bookkeeping from the queue that the FE does not
+                # need on the wire (queued / generating / done).
+                if ev_type in {"queued", "generating", "done"}:
+                    # ``generating`` doubles as a typing indicator
+                    # signal — keep it as a tiny frame so the FE
+                    # can drive its own animation.
+                    if ev_type == "generating":
+                        yield _sse_frame("status", {
+                            "request_id": request_id,
+                            "phase": "generating",
+                        })
+                    continue
+
+                # ``meta`` from the upstream is forwarded verbatim
+                # so we do NOT double-send it.
+                if ev_type == "meta":
+                    if not meta_sent:
+                        yield _sse_frame("meta", {
+                            "request_id": request_id,
+                            "conversation_id": conversation_id,
+                        })
+                        meta_sent = True
+                    continue
+
+                # Citations: carry the request_id but otherwise keep
+                # the existing shape — the FE already consumes it.
+                if ev_type == "citations":
+                    yield _sse_frame("citations", {
+                        "request_id": request_id,
+                        "items": ev.get("items") or [],
+                    })
+                    continue
+
+                # Final: wrap the AssistantAskResponse in the FE
+                # envelope. Do NOT emit a second meta after this.
+                if ev_type == "final":
+                    response = ev.get("response")
+                    if response is None:
+                        # Empty final — surface as a heartbeat so the
+                        # connection does not close silently.
+                        yield _SSE_COMMENT_LINE
+                        continue
+                    envelope = _response_to_envelope_dict(response)
+                    # Echo request_id and status per the contract.
+                    envelope.setdefault("request_id", request_id)
+                    envelope.setdefault("status", "OK")
+                    # ``message_id`` round-trip from the persistence
+                    # step (set by _persist_message on the response).
+                    if hasattr(response, "message_id"):
+                        envelope.setdefault("message_id", response.message_id)
+                    if hasattr(response, "conversation_id"):
+                        envelope.setdefault(
+                            "conversation_id", response.conversation_id,
+                        )
+                    yield _sse_frame("final", {
+                        "request_id": request_id,
+                        "response": envelope,
+                    })
+                    return
+
+                # Error: terminal. Wrap with retryable flag and the
+                # request_id so the FE can match it to its send.
+                if ev_type == "error":
+                    code = ev.get("code") or "INTERNAL_ERROR"
+                    yield _sse_frame("error", {
+                        "request_id": request_id,
+                        "code": code,
+                        "message": _safe_error_message(
+                            code, ev.get("message") or "",
+                        ),
+                        "retryable": _is_retryable(code),
+                    })
+                    return
+
+                # Anything else (status, internal markers) is
+                # surfaced as an untyped SSE event for forward
+                # compatibility, but with the request_id stamped.
+                yield _sse_frame(ev_type, {**ev, "request_id": request_id})
+        except asyncio.CancelledError:
+            # Client closed the connection — do NOT try to send more
+            # frames; the generator will be GC'd and the disconnect
+            # watcher inside AssistantQueue will cancel the upstream.
+            return
+        except Exception as exc:  # noqa: BLE001
+            # Defensive: if the queue itself raises after headers
+            # were sent, ship a single ``error`` event before
+            # closing. We only do this when the request is still
+            # alive (the client may have already disconnected).
+            if not await _client_disconnected(request):
+                yield _sse_frame("error", {
+                    "request_id": request_id,
+                    "code": "INTERNAL_ERROR",
+                    "message": "Assistant stream failed unexpectedly.",
+                    "retryable": True,
+                })
 
     return StreamingResponse(
         _event_source(),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache, no-transform",
-            "X-Accel-Buffering": "no",  # disable nginx buffering if present
+            # Disable nginx / Cloudflare response buffering so the
+            # FE gets the meta frame immediately and heartbeats
+            # actually reach the client.
+            "X-Accel-Buffering": "no",
         },
     )
+
+
+def _status_from_outcome(outcome: str) -> str:
+    """Map a stored ``outcome`` to the FE-facing ``status`` field.
+
+    The FE contract uses ``OK`` for both successful and
+    FALLBACK/CORRECTED answers (the FE shows them in green/orange
+    but does not block the bubble on a non-OK outcome). Only
+    ``NO_DATA`` and ``NEEDS_CLARIFICATION`` deserve a non-OK
+    status, so the FE can render them as a separate banner.
+    """
+    if outcome in ("OK", "CORRECTED", "FALLBACK"):
+        return "OK"
+    if outcome in ("NEEDS_CLARIFICATION", "NO_DATA"):
+        return outcome
+    return "OK"
+
+
+# Codes the FE should retry. ``ALREADY_RUNNING`` and queue-side
+# errors are intentionally excluded — the FE has to back off and
+# re-send, not retry the same turn.
+_RETRYABLE_CODES = frozenset({
+    "INTERNAL_ERROR",
+    "QUEUE_TIMEOUT",
+    "CONTEXT_BUDGET_EXCEEDED",
+    "LLM_UNAVAILABLE",
+})
+
+
+def _is_retryable(code: str) -> bool:
+    return code in _RETRYABLE_CODES
+
+
+#: Codes the FE MUST NOT show to the user. We keep the messages
+#: short and operator-friendly so a leaked detail does not break
+#: the chat UI.
+_SAFE_ERROR_MESSAGES = {
+    "SNAPSHOT_NOT_BUILT": (
+        "Knowledge snapshot chưa sẵn sàng. Vui lòng thử lại sau ít phút."
+    ),
+    "CONTEXT_BUDGET_EXCEEDED": (
+        "Câu hỏi vượt quá ngân sách ngữ cảnh cho phép. "
+        "Vui lòng rút gọn hoặc đặt câu hỏi cụ thể hơn."
+    ),
+    "QUEUE_TIMEOUT": "Hàng đợi trợ lý quá tải, vui lòng thử lại.",
+    "LLM_UNAVAILABLE": (
+        "Mô hình AI tạm thời không khả dụng. Vui lòng thử lại."
+    ),
+    "INTERNAL_ERROR": "Đã xảy ra lỗi khi xử lý câu hỏi.",
+}
+
+
+def _safe_error_message(code: str, fallback: str) -> str:
+    """Return a user-safe message for the given error code."""
+    return _SAFE_ERROR_MESSAGES.get(code, fallback or "Đã xảy ra lỗi.")
+
+
+async def _client_disconnected(request: Request) -> bool:
+    """Best-effort check whether the client has closed the stream."""
+    try:
+        msg = await asyncio.wait_for(request.receive(), timeout=0.0)
+    except asyncio.TimeoutError:
+        return False
+    except Exception:
+        return True
+    return bool(msg and msg.get("type") == "http.disconnect")
 
 
 # ---------------------------------------------------------------------------

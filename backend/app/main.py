@@ -321,6 +321,14 @@ async def root():
 _UPLOAD_DIR = settings.UPLOAD_DIR
 _PRODUCT_IMAGES_DIR = os.path.join(_UPLOAD_DIR, "products")
 os.makedirs(_PRODUCT_IMAGES_DIR, exist_ok=True)
+# Legacy image directory: pre-fix apply path wrote to
+# ``<UPLOAD_DIR>/images/<md5>.<ext>``. We keep a read-only mount so
+# any in-flight row that still points at the old path keeps
+# rendering until the next apply re-emits the product with the
+# new content-addressable layout. New rows MUST use the
+# ``products/<sku>/<sha16>.<ext>`` shape.
+_LEGACY_IMAGES_DIR = os.path.join(_UPLOAD_DIR, "images")
+os.makedirs(_LEGACY_IMAGES_DIR, exist_ok=True)
 
 
 @app.get("/api/v1/uploads/products/{sku}/{filename}")
@@ -370,6 +378,48 @@ async def public_product_image(sku: str, filename: str):
     path = os.path.join(_PRODUCT_IMAGES_DIR, sku, filename)
     path = os.path.normpath(path)
     base = os.path.normpath(_PRODUCT_IMAGES_DIR)
+    if not (path == base or path.startswith(base + os.sep)):
+        return JSONResponse({"error": {"code": "NOT_FOUND", "message": "Image not found"}}, status_code=404)
+    if not os.path.isfile(path):
+        return JSONResponse({"error": {"code": "NOT_FOUND", "message": "Image not found"}}, status_code=404)
+    media_type_map = {
+        ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
+        ".gif": "image/gif", ".webp": "image/webp", ".bmp": "image/bmp",
+    }
+    return FileResponse(path, media_type=media_type_map.get(ext, "application/octet-stream"))
+
+
+# ---------------------------------------------------------------------------
+# Legacy image mount: serves files under <UPLOAD_DIR>/images/<name>.<ext>
+# ---------------------------------------------------------------------------
+# The pre-fix DOCX apply path wrote images to
+# ``<UPLOAD_DIR>/images/<md5>.<ext>`` and stamped the URL
+# ``/uploads/images/<md5>.<ext>`` on the product. Any product row
+# that was applied before the fix and that has not yet been
+# re-applied still carries that URL. We serve the legacy directory
+# at ``/api/v1/uploads/images/<filename>`` so the admin-web
+# catalogue keeps rendering the picture while the operator decides
+# to upload a new session. Files are matched against the same
+# ``[A-Za-z0-9_.-]{1,128}`` whitelist and the
+# ``png|jpg|jpeg|gif|webp|bmp`` extension list as the products
+# mount so the legacy mount is not a generic directory reader.
+# ---------------------------------------------------------------------------
+@app.get("/api/v1/uploads/images/{filename}")
+async def public_legacy_image(filename: str):
+    import re as _re
+    if not _re.match(r"^[A-Za-z0-9_.-]{1,128}$", filename):
+        return JSONResponse({"error": {"code": "NOT_FOUND", "message": "Image not found"}}, status_code=404)
+    if "%" in filename:
+        return JSONResponse({"error": {"code": "NOT_FOUND", "message": "Image not found"}}, status_code=404)
+    if ".." in filename:
+        return JSONResponse({"error": {"code": "NOT_FOUND", "message": "Image not found"}}, status_code=404)
+    allowed_ext = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp"}
+    ext = os.path.splitext(filename)[1].lower()
+    if ext not in allowed_ext:
+        return JSONResponse({"error": {"code": "NOT_FOUND", "message": "Image not found"}}, status_code=404)
+    path = os.path.join(_LEGACY_IMAGES_DIR, filename)
+    path = os.path.normpath(path)
+    base = os.path.normpath(_LEGACY_IMAGES_DIR)
     if not (path == base or path.startswith(base + os.sep)):
         return JSONResponse({"error": {"code": "NOT_FOUND", "message": "Image not found"}}, status_code=404)
     if not os.path.isfile(path):
