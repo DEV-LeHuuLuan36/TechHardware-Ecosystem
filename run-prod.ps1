@@ -18,6 +18,21 @@ $ErrorActionPreference = "Continue"
 $root = $PSScriptRoot
 if (-not $root) { $root = Get-Location }
 
+# --- OLLAMA model store ---------------------------------------------------
+# Pin the kho at the canonical path. The Ollama UI on the desktop
+# and any ``ollama serve`` started by this script MUST agree on
+# the same directory; otherwise a ``ollama pull`` from one and a
+# load from the other can land in different folders.
+$OllamaModelsDir = "C:\Users\lehuu\.ollama"
+if (Test-Path $OllamaModelsDir) {
+    [Environment]::SetEnvironmentVariable("OLLAMA_MODELS", $OllamaModelsDir, "User")
+    $env:OLLAMA_MODELS = $OllamaModelsDir
+    [Environment]::SetEnvironmentVariable("OLLAMA_HOST", "127.0.0.1:11434", "User")
+    $env:OLLAMA_HOST = "127.0.0.1:11434"
+} else {
+    Write-Host "  CANH BAO  Khong tim thay kho OLLAMA tai $OllamaModelsDir." -ForegroundColor Yellow
+}
+
 Write-Host ""
 Write-Host "==============================================" -ForegroundColor Yellow
 Write-Host "  MOI TRUONG PROD" -ForegroundColor Yellow
@@ -90,7 +105,12 @@ if ($ollama) {
     }
 } else {
     Write-Host "  THIEU Ollama chua chay" -ForegroundColor Yellow
-    Start-Process -FilePath "ollama" -ArgumentList "serve" -WindowStyle Hidden
+    $ollamaEnv = @{
+        OLLAMA_MODELS = $OllamaModelsDir
+        OLLAMA_HOST   = "127.0.0.1:11434"
+        PATH          = $env:PATH
+    }
+    Start-Process -FilePath "ollama" -ArgumentList "serve" -WindowStyle Hidden -Environment $ollamaEnv
     Start-Sleep -Seconds 4
 }
 
@@ -137,6 +157,16 @@ foreach ($app in @("admin-web", "sales-web")) {
 }
 
 # --- Backend prod ---
+$backendEnv = @{
+    PATH            = $env:PATH
+    ENV             = "prod"
+    OLLAMA_MODELS   = $OllamaModelsDir
+    OLLAMA_HOST     = "127.0.0.1:11434"
+    OLLAMA_BASE_URL = "http://127.0.0.1:11434"
+    OLLAMA_MODEL    = "llama3.1:8b"
+    OLLAMA_NUM_CTX  = "16384"
+    OLLAMA_KEEP_ALIVE = "-1"
+}
 Write-Host ""
 Write-Host "=== Khoi dong ===" -ForegroundColor Cyan
 
@@ -146,7 +176,7 @@ Start-Process powershell -ArgumentList @(
     "`$env:ENV='prod'; " +
     "Write-Host 'BACKEND PROD  http://127.0.0.1:8000  (Atlas)' -ForegroundColor Yellow; " +
     "python -m uvicorn app.main:app --port 8000"
-)
+) -Environment $backendEnv
 Write-Host "  + Backend prod   http://127.0.0.1:8000" -ForegroundColor Green
 Start-Sleep -Seconds 4
 

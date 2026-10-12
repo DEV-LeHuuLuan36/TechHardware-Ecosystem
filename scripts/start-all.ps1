@@ -35,6 +35,34 @@ $ProjectRoot = Split-Path -Parent $ScriptDir
 $RunDir = Join-Path $env:TEMP "ipksa-run"
 $PidFile = Join-Path $RunDir "pids.json"
 
+# --- OLLAMA env constants -------------------------------------------------
+# The Ollama model store must point at the user's local kho. We
+# hard-code the path here (NOT in the Ollama installer default
+# which may be a different drive) and force-scope the env var on
+# User so every shell that inherits it agrees on the same kho.
+# The script ALSO exports the same value to any ollama.exe it
+# starts so a missing/overridden Machine-scope entry cannot push
+# Ollama to a different store mid-flight.
+$OllamaModelsDir = "C:\Users\lehuu\.ollama"
+if (-not (Test-Path $OllamaModelsDir)) {
+    Write-Host "[!] OLLAMA model store not found at $OllamaModelsDir" -ForegroundColor Yellow
+    Write-Host "    Set OLLAMA_MODELS to the correct kho before starting the stack." -ForegroundColor Yellow
+}
+
+# Persist to User scope so the Ollama UI (which inherits the
+# user's environment from explorer.exe) and any wt.exe tab the
+# script opens see the same kho. Machine-scope is left alone:
+# the admin's choice of store lives at the User boundary for
+# this workstation.
+[Environment]::SetEnvironmentVariable("OLLAMA_MODELS", $OllamaModelsDir, "User")
+$env:OLLAMA_MODELS = $OllamaModelsDir
+# Also lock the bind address so Ollama is only reachable on the
+# loopback. The spec says the Ollama server must never be
+# exposed to the public network — the dev UI sits on the same
+# box and the backend on 127.0.0.1:11434 talks to it directly.
+[Environment]::SetEnvironmentVariable("OLLAMA_HOST", "127.0.0.1:11434", "User")
+$env:OLLAMA_HOST = "127.0.0.1:11434"
+
 if (-not (Test-Path $RunDir)) {
     New-Item -ItemType Directory -Path $RunDir -Force | Out-Null
 }
@@ -112,11 +140,44 @@ Write-Host ""
 if (-not $SkipOllama) {
     if (Test-Port 11434) {
         Write-Host "[skip] Ollama already listening on 11434" -ForegroundColor DarkGray
+        # Defensive: when an Ollama is already up, make sure THIS
+        # process (and any tab the script opens) agrees on the
+        # model store. A different ``OLLAMA_MODELS`` between the
+        # background server and the script would silently split
+        # pulls from the operator's kho.
+        [Environment]::SetEnvironmentVariable("OLLAMA_MODELS", $OllamaModelsDir, "User")
+        $env:OLLAMA_MODELS = $OllamaModelsDir
     } else {
         $ollama = Get-Command ollama -ErrorAction SilentlyContinue
         if ($ollama) {
-            Open-InTabOrWindow "Ollama" "ollama serve"
-            Write-Host "[+] Ollama      scheduled (ollama serve)" -ForegroundColor Green
+            # Pin OLLAMA_MODELS and OLLAMA_HOST on the spawned
+            # process so the binary cannot drift to a different
+            # kho (machine-scope override, stale user-scope entry
+            # on another admin profile, etc.). The PowerShell
+            # tab inherits the env we set above, but Start-Process
+            # with explicit -Environment is the only contract
+            # guaranteed to take effect on every Windows version.
+            $ollamaEnv = @{
+                OLLAMA_MODELS = $OllamaModelsDir
+                OLLAMA_HOST   = "127.0.0.1:11434"
+                PATH          = $env:PATH
+            }
+            if ($DryRun) {
+                Write-Host ("[dry-run] tab  Ollama ollama serve (OLLAMA_MODELS={0})" -f $OllamaModelsDir) -ForegroundColor DarkGray
+            } else {
+                $wt = Get-Command wt.exe -ErrorAction SilentlyContinue
+                if ($wt) {
+                    $ollamaCmd = "`$env:OLLAMA_MODELS='$OllamaModelsDir'; `$env:OLLAMA_HOST='127.0.0.1:11434'; ollama serve"
+                    Start-Process wt.exe -ArgumentList @("-w", "0", "new-tab", "--title", "Ollama", "powershell", "-NoExit", "-Command", $ollamaCmd)
+                } else {
+                    $psi = New-Object System.Diagnostics.ProcessStartInfo
+                    $psi.FileName = "powershell.exe"
+                    $psi.Arguments = "-NoExit -Command `$Host.UI.RawUI.WindowTitle='Ollama'; `$env:OLLAMA_MODELS='$OllamaModelsDir'; `$env:OLLAMA_HOST='127.0.0.1:11434'; ollama serve"
+                    $psi.UseShellExecute = $true
+                    [System.Diagnostics.Process]::Start($psi) | Out-Null
+                }
+            }
+            Write-Host "[+] Ollama      scheduled (ollama serve; OLLAMA_MODELS=$OllamaModelsDir)" -ForegroundColor Green
         } else {
             Write-Host "[!] Ollama binary not found in PATH. Skipping." -ForegroundColor Yellow
         }

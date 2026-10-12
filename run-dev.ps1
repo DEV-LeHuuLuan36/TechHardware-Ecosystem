@@ -6,6 +6,23 @@ $ErrorActionPreference = "Continue"
 $root = $PSScriptRoot
 if (-not $root) { $root = Get-Location }
 
+# --- OLLAMA model store ---------------------------------------------------
+# Always pin OLLAMA_MODELS to the user's local kho so the
+# background ``ollama serve`` started below and the Ollama UI
+# (inherited from explorer.exe) both agree on the same place
+# to read/pull. Without this, an old Machine-scope entry or a
+# second admin profile could split the operator's collection
+# across two stores.
+$OllamaModelsDir = "C:\Users\lehuu\.ollama"
+if (Test-Path $OllamaModelsDir) {
+    [Environment]::SetEnvironmentVariable("OLLAMA_MODELS", $OllamaModelsDir, "User")
+    $env:OLLAMA_MODELS = $OllamaModelsDir
+    [Environment]::SetEnvironmentVariable("OLLAMA_HOST", "127.0.0.1:11434", "User")
+    $env:OLLAMA_HOST = "127.0.0.1:11434"
+} else {
+    Write-Host "  CANH BAO  Khong tim thay kho OLLAMA tai $OllamaModelsDir." -ForegroundColor Yellow
+}
+
 Write-Host ""
 Write-Host "=== Kiem tra dieu kien ===" -ForegroundColor Cyan
 
@@ -32,7 +49,14 @@ if ($ollama) {
     Write-Host "  OK    Ollama dang chay tren 11434" -ForegroundColor Green
 } else {
     Write-Host "  THIEU Ollama chua chay. Dang khoi dong nen..." -ForegroundColor Yellow
-    Start-Process -FilePath "ollama" -ArgumentList "serve" -WindowStyle Hidden
+    # Pass the env explicitly so a Machine-scope override cannot
+    # redirect the new server to a different kho.
+    $ollamaEnv = @{
+        OLLAMA_MODELS = $OllamaModelsDir
+        OLLAMA_HOST   = "127.0.0.1:11434"
+        PATH          = $env:PATH
+    }
+    Start-Process -FilePath "ollama" -ArgumentList "serve" -WindowStyle Hidden -Environment $ollamaEnv
     Start-Sleep -Seconds 4
 }
 
@@ -40,12 +64,21 @@ Write-Host ""
 Write-Host "=== Mo 3 cua so ===" -ForegroundColor Cyan
 
 # --- Backend ---
+$backendEnv = @{
+    PATH            = $env:PATH
+    OLLAMA_MODELS   = $OllamaModelsDir
+    OLLAMA_HOST     = "127.0.0.1:11434"
+    OLLAMA_BASE_URL = "http://127.0.0.1:11434"
+    OLLAMA_MODEL    = "llama3.1:8b"
+    OLLAMA_NUM_CTX  = "16384"
+    OLLAMA_KEEP_ALIVE = "-1"
+}
 Start-Process powershell -ArgumentList @(
     "-NoExit", "-Command",
     "Set-Location '$root\backend'; " +
     "Write-Host 'BACKEND  http://127.0.0.1:8000' -ForegroundColor Green; " +
     "python -m uvicorn app.main:app --reload --port 8000"
-)
+) -Environment $backendEnv
 Write-Host "  + Backend      http://127.0.0.1:8000/docs" -ForegroundColor Green
 Start-Sleep -Seconds 3
 
