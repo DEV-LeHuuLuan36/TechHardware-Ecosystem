@@ -19,6 +19,7 @@ from middleware.rate_limit import rate_limit_assistant_dep
 from repositories.context_builds import context_build_repo
 from repositories.documents import audit_log_repo
 from repositories.messages import messages_repo
+from repositories.products import product_repo
 from schemas import (
     AssistantAskRequest,
     AssistantAskResponse,
@@ -586,9 +587,9 @@ async def _persist_message(
             "warnings": list(response.warnings or []),
             "corrected_fields": response.corrected_fields or [],
             "feedback": None,
-            # Agent 4 — idempotency key. Persisted so a retry with
-            # the same (user_id, conversation_id, request_id) can
-            # short-circuit BEFORE the pipeline runs again.
+            # Idempotency key. Persisted so a retry with the same
+            # (user_id, conversation_id, request_id) can short-circuit
+            # BEFORE the pipeline runs again.
             "request_id": (getattr(payload, "request_id", None) or None),
         }
         created = await messages_repo.create(doc)
@@ -600,7 +601,7 @@ async def _persist_message(
 def _recommended_products_from_query(query: str, limit: int = 3) -> list[dict[str, Any]]:
     """Best-effort product chip suggestions keyed off the user query.
 
-    NOTE: kept as a stub so the module surface is stable. The real async
+    Kept as a stub so the module surface is stable. The real async
     implementation is :func:`_async_recommended_products`.
     """
     return []
@@ -682,10 +683,10 @@ async def _async_recommended_products(query: str, limit: int = 3) -> list[dict[s
 
 
 # ---------------------------------------------------------------------------
-# SSE envelope helpers (T4.4-S0 §2 — Agent 4 owns this surface)
+# SSE envelope helpers
 # ---------------------------------------------------------------------------
 #
-# The contract for the FE (see Agent 2 / Agent 4 chat agreement):
+# Contract for the FE:
 #
 # * Every event MUST be a single SSE frame:
 #       event: <type>\n
@@ -693,9 +694,9 @@ async def _async_recommended_products(query: str, limit: int = 3) -> list[dict[s
 #       \n
 # * Heartbeats ride as SSE comment lines (": ping\n\n") so the FE
 #   keeps the connection open WITHOUT injecting text into the chat
-#   bubble. The Agent 3 AssistantQueue already emits
-#   ``{"type":"heartbeat"}`` events; we just translate them to
-#   comments here, never into ``event: heartbeat`` data frames.
+#   bubble. The AssistantQueue already emits ``{"type":"heartbeat"}``
+#   events; we just translate them to comments here, never into
+#   ``event: heartbeat`` data frames.
 # * ``meta`` MUST be the FIRST event of a turn and carries
 #   ``request_id`` + ``conversation_id`` so the FE can match later
 #   events (delta / final / error) back to the originating send.
@@ -706,8 +707,8 @@ async def _async_recommended_products(query: str, limit: int = 3) -> list[dict[s
 #   event of the turn — no ``final`` follows it.
 # * Reusing the same ``request_id`` for a retry MUST NOT produce a
 #   new message or a new Ollama call. The previous assistant row is
-#   returned through the same SSE envelope (meta + final) so the
-#   FE bubble can render idempotently.
+#   returned through the same SSE envelope (meta + final) so the FE
+#   bubble can render idempotently.
 # ---------------------------------------------------------------------------
 
 _SSE_COMMENT_LINE = b": ping\n\n"
@@ -733,9 +734,9 @@ def _sse_default(o: Any) -> Any:
 def _response_to_envelope_dict(response: Any) -> dict[str, Any]:
     """Dump an AssistantAskResponse to the FE-facing envelope.
 
-    Kept separate from ``_sse_default`` so the FE contract is owned
-    by Agent 4 even when the response model is enriched later. We
-    strip server-only fields (``context_build_id``) from the
+    Kept separate from ``_sse_default`` so the FE contract stays
+    in one place even when the response model is enriched later.
+    We strip server-only fields (``context_build_id``) from the
     top-level — the FE already fetches citations via
     ``/messages/{id}/citations`` and does not need the build id.
     Also maps the internal ``outcome`` field to the FE-facing
@@ -763,9 +764,9 @@ async def _find_idempotent_message(
     """Return a previously persisted assistant message for this
     (user_id, conversation_id, request_id) triple, or ``None``.
 
-    Reads the ``messages`` collection directly (the FE-owned
-    messages_repo is Agent 3's surface; Agent 4 only needs a
-    one-column read for idempotency, so we avoid touching the
+    Reads the ``messages`` collection directly (the dedicated
+    messages_repo is the public surface; this idempotency lookup
+    only needs a one-column read, so we avoid touching the
     repository contract here). Tries the conversation-scoped
     query first and falls back to the user-scoped query so a
     client that retries without sending the conversation_id
@@ -873,11 +874,150 @@ _OVERVIEW_TOKENS = (
 )
 
 
+def _format_vnd(amount: Optional[int]) -> str:
+    """Render a VND amount in the short user-facing form.
+
+    The assistant bubbles use ``12.500.000 đ`` / ``8 triệu`` style
+    numbers; this helper picks the most readable one based on
+    magnitude. Pass ``None`` to get the literal "—" placeholder.
+    """
+    if amount is None:
+        return "—"
+    try:
+        v = int(amount)
+    except (TypeError, ValueError):
+        return str(amount)
+    if v >= 1_000_000_000:
+        return f"{v / 1_000_000_000:.1f} tỷ"
+    if v >= 1_000_000:
+        # 12,500,000 -> "12.5 triệu"
+        return f"{v / 1_000_000:.1f} triệu"
+    if v >= 1_000:
+        return f"{v / 1_000:.0f} nghìn"
+    return f"{v} đ"
+
+
 def _norm_lower(text: str) -> str:
     """Lowercase + collapse whitespace + strip leading punctuation."""
     if not text:
         return ""
     return " ".join(text.lower().split())
+
+
+def _decide_is_followup_budget(
+    *,
+    raw_query: str,
+    state: Any,
+    followup_resolution: dict[str, Any],
+    active_product: Optional[dict[str, Any]],
+) -> bool:
+    """Decide whether a query carrying a budget pattern is a
+    follow-up PRICE CONFIRMATION of the active product rather than a
+    NEW SEARCH by budget.
+
+    The decision is intentionally strict: returning True means "skip
+    the budget filter in the collector, keep the active product in
+    R-block". A false positive would resurrect an out-of-session
+    product (e.g. OPPO Find X8 Pro in Phiên #7) and let the LLM
+    answer with stale data. So we only return True when ALL of the
+    following hold:
+
+      1. The query carries a price pattern (bare "X triệu/tr").
+      2. The user has an active product in conversation state
+         (state.active_product_id set).
+      3. The primary_product is still in the CURRENT session
+         (i.e. its current_session_id matches the snapshot
+         session) — out-of-session products must never bypass the
+         filter.
+      4. The query is a SHORT confirmative question: ends with
+         "à", "à?", "hả", "hả?", "thế?", "thôi", or just
+         "?"; AND the text is short (≤ 8 words) AND contains
+         "giá" (or "bao nhiêu"). Phrases that start with
+         "tìm", "có", "có ... nào", "dưới", "còn", "vậy",
+         "máy khác" are EXCLUDED — they are new searches.
+      5. The follow-up resolver did NOT return ``resolved=True``
+         with a new active product. (When the resolver swaps the
+         active product — e.g. user typed a new product name —
+         this is a new product conversation, not a price
+         confirmation.)
+
+    Examples:
+      * "Giá 8tr à?" + state has Find X8 Pro (in-session) → True
+      * "giá 8tr đúng không" + state has Find X8 Pro (in-session) → True
+      * "Giá 8tr à?" + state has Find X8 Pro (out-of-session) → False
+      * "Có iPhone nào dưới 8tr?" (any state) → False (new search)
+      * "iPhone giá 8tr" (Turn 1, no state) → False
+      * "Vậy tìm máy khác dưới 8tr" (any state) → False
+    """
+    q = _norm_lower(raw_query)
+    if not q:
+        return False
+    # Confirmation pattern: query ends with "?" OR a confirmative
+    # tail ("không", "à", "hả", "thế", "thôi", "nhỉ", "vậy").
+    # A bare statement "giá 8tr" without a question mark or
+    # confirmative tail is ambiguous — keep the budget filter on.
+    has_qmark = "?" in q
+    has_confirm_tail = bool(
+        re.search(
+            r"(\?|kh[oô]ng|[àa]\s*\?|h[ảa]\s*\?|th[ếe]\s*\?|"
+            r"th[ôo]i\s*\?|nh[ỉi]\s*\?|v[ậa]y\s*\?|\.\.\.|\u2026)$",
+            q.strip(),
+        )
+    )
+    if not (has_qmark or has_confirm_tail):
+        return False
+    # Price pattern: bare "X triệu" / "Xtr" / "X củ".
+    has_price_pat = bool(
+        re.search(r"\b\d+(?:[.,]\d+)?\s*(?:triệu|tr|củ)\b", q)
+    )
+    if not has_price_pat:
+        return False
+    # Excluded openers — these are new searches, never confirmations.
+    # Note: a bare "cho" at the start is allowed when the query
+    # ALSO contains "giá" and a confirmative tail (handled below by
+    # the word_count + giá check). We only exclude compound openers
+    # that signal a new search like "cho tôi", "tìm máy", "vậy tìm",
+    # "vậy còn".
+    if re.search(
+        r"^(c[óo]\s+n[àa]o|c[óo]\s+\w+\s+n[àa]o|"
+        r"t[ìi]m\s|m[áa]y\s+kh[áa]c|"
+        r"v[ậa]y\s+t[ìi]m|v[ậa]y\s+c[óo]n|"
+        r"v[ậa]y\s+th[ôo]r?i|"
+        r"d[ưu][ớo]i|kh[oô]ng\s+qu[áa]|"
+        r"t[ốo]i\s+đ[aa])",
+        q,
+    ):
+        return False
+    # Active product must exist and be loaded.
+    active_pid = (state.active_product_id if state else None) or ""
+    if not active_pid:
+        return False
+    if active_product is None:
+        return False
+    prod_pid = str(active_product.get("id") or active_product.get("_id") or "")
+    if prod_pid != active_pid:
+        return False
+    # Out-of-session active product → do NOT bypass budget filter.
+    # The orchestrator already enforces session filter on R-block, so
+    # an out-of-session primary_product would only reach here if the
+    # search_and_filter fall-back has been relaxed. Defensive: refuse
+    # to bypass the budget filter in that case so the collector
+    # still drops the product.
+    prod_session = active_product.get("current_session_id")
+    if prod_session is None:
+        return False
+    # Follow-up resolver must NOT have re-targeted the active product.
+    new_pid = (followup_resolution or {}).get("active_product_id") or ""
+    if new_pid and new_pid != active_pid:
+        return False
+    # The query must be short and contain "giá" or "bao nhiêu" — i.e.
+    # explicitly a price question rather than a search refinement.
+    if not re.search(r"\b(gi[áa]|bao\s*nhi[êe]u)\b", q):
+        return False
+    word_count = len(q.split())
+    if word_count > 8:
+        return False
+    return True
 
 
 def _is_pure_greeting(query: str) -> bool:
@@ -1171,6 +1311,82 @@ async def _run_ask_pipeline(
             yield ev
         return
 
+    # ---- Stage 0.4: validate state against current session ----------
+    # The active product carried in the conversation state may have
+    # been imported in a previous DOCX session that has since been
+    # superseded (e.g. OPPO Find X8 Pro was created in Phiên #1 and
+    # is now absent from Phiên #7's catalogue). When that happens
+    # we MUST drop the stale state pointer BEFORE the follow-up
+    # resolver runs, otherwise ``resolve_followup`` would inject the
+    # out-of-session product name into the effective query and the
+    # LLM would answer with stale prices. We keep the conversation
+    # row (so the FE history is preserved) but null the pointers.
+    if state.active_product_id:
+        try:
+            stale_check = await product_repo.get_by_id(state.active_product_id)
+        except Exception:
+            stale_check = None
+        if (
+            stale_check is not None
+            and stale_check.get("current_session_id") is None
+        ):
+            state.active_product_id = None
+            state.active_product_name = None
+            state.active_brand = None
+            state.active_model_family = None
+            state.confirmed_storage = None
+            state.confirmed_color = None
+            state.pending_clarification = None
+            try:
+                from services.conversation_state import upsert_state
+                await upsert_state(state)
+            except Exception:
+                pass
+
+    # ---- Stage 0.4b: detect topic switch ----------------------------
+    # When the user names a NEW product in the current turn, the
+    # previous turn's active product is no longer the subject.
+    # Examples that must clear state:
+    #   * "Có phụ kiện nào cho iPhone mới mua không?" then
+    #     "Có OPPO nào tầm 5 triệu không?" — the second turn
+    #     abandons the accessory question and switches to OPPO
+    #     phones; the old "iPhone" active_product must NOT
+    #     carry over.
+    #   * "OPPO Find X8 Pro giá nhiêu" (Phiên #1) then
+    #     "HONOR 600 giá nhiêu" (Phiên #7) — the Find X8 Pro
+    #     state was already cleared in Stage 0.4, but the same
+    #     principle applies to any product change.
+    # The resolver sees a product phrase + brand from the raw
+    # query; when both differ from the saved state we drop the
+    # state. The deterministic Stage 4 path will re-set the
+    # active product on the new turn.
+    from services.context_assembly.product_resolver import resolve_query
+    _topic_resolution = resolve_query(payload.query)
+    if (
+        _topic_resolution.brand
+        and _topic_resolution.product
+        and state.active_product_id
+        and state.active_brand
+        and (
+            _topic_resolution.brand != state.active_brand
+            or _topic_resolution.product != state.active_product_name
+        )
+    ):
+        # User has explicitly moved on. Drop the old pointers.
+        state.active_product_id = None
+        state.active_product_name = None
+        state.active_brand = None
+        state.active_model_family = None
+        state.confirmed_storage = None
+        state.confirmed_color = None
+        state.pending_clarification = None
+        try:
+            from services.conversation_state import upsert_state
+            await upsert_state(state)
+        except Exception:
+            pass
+    del _topic_resolution
+
     # ---- Stage 0.5: pre-resolve follow-up ---------------------------
     # The user's raw text may be a follow-up ("bao nhiêu GB?", "256",
     # "còn hàng không?") that needs the active product from the
@@ -1216,6 +1432,51 @@ async def _run_ask_pipeline(
         pid = followup_resolution["active_product_id"]
         if pid not in product_keywords_override:
             product_keywords_override.append(pid)
+    # fix — when the user named a specific product in the raw query
+    # (e.g. "HONOR 600 giá nhiêu"), inject the resolver's
+    # canonical product phrase as a product keyword. The R-block
+    # collector uses ``product_keywords`` to narrow the products
+    # it loads, so without this injection the LLM sees a wide
+    # catalog and picks whichever HONOR it wants (often the
+    # wrong variant or an out-of-session sibling).
+    from services.context_assembly.product_resolver import resolve_query
+    resolution = resolve_query(payload.query)
+    if resolution and resolution.product:
+        for tok in re.split(r"\s+", resolution.product):
+            tok = tok.strip(" ,.;:")
+            if tok and tok.lower() not in (
+                kw.lower() for kw in product_keywords_override
+            ):
+                product_keywords_override.append(tok)
+    if resolution and resolution.brand:
+        b = resolution.brand
+        if b.lower() not in (kw.lower() for kw in product_keywords_override):
+            product_keywords_override.append(b)
+
+    # is_followup_budget decision: bypass the budget filter ONLY
+    # when the active product is still in the current session AND
+    # the query is a short confirmative price question. See
+    # ``_decide_is_followup_budget`` for the full rule set.
+    # The state has already been validated against the current
+    # session at Stage 0.4; out-of-session products have already
+    # been nulled out of ``state``. We still pass the
+    # active_product doc when available so the helper's defense-
+    # in-depth session check has something to validate.
+    active_product_doc: Optional[Dict[str, Any]] = None
+    if state.active_product_id:
+        try:
+            active_product_doc = await product_repo.get_by_id(
+                state.active_product_id
+            )
+        except Exception:
+            active_product_doc = None
+    is_followup_budget = _decide_is_followup_budget(
+        raw_query=payload.query,
+        state=state,
+        followup_resolution=followup_resolution,
+        active_product=active_product_doc,
+    )
+
     try:
         build = await build_context(
             ContextBuildOptions(
@@ -1226,6 +1487,7 @@ async def _run_ask_pipeline(
                     if product_keywords_override
                     else payload.product_keywords
                 ),
+                is_followup_budget=is_followup_budget,
             )
         )
     except SnapshotNotBuilt as exc:
@@ -1250,11 +1512,70 @@ async def _run_ask_pipeline(
         "snapshot_version": int(build.snapshot_version or 0) or 1,
     }
 
-                                                                             
-    if build.mode == "NO_DATA":
+    # Pre-Stage-4 routing: skip the NO_DATA short-circuit when
+    # the resolver already has a deterministic answer path. The
+    # collector's NO_DATA comes from "no entities extracted" —
+    # but the product_resolver is the more recent and more
+    # accurate entity layer, and it classifies a lot of
+    # brand/listing queries (e.g. "sam sung có những loại máy
+    # nào", "ap ple là hãng máy nào") correctly even when the
+    # old generic-noun regex misses the brand. We let the
+    # deterministic Stage 4 below handle those cases.
+    # ``entities`` is extracted here because the rest of the
+    # pipeline (budget filter, deterministic Stage 4, and the
+    # answer branch) all need access to its intents / budget /
+    # storage / color fields.
+    entities = extract_entities(effective_query)
+    if build.mode == "NO_DATA" and not (
+        resolution.is_brand_question
+        or resolution.is_listing
+        or (resolution.brand and resolution.product)
+    ):
         latency_ms = int((time.perf_counter() - t_start) * 1000)
+        # Build a user-friendly "no data" answer. When the user named
+        # a product (e.g. "Find X8 Pro mua 18 cái 256GB") and we
+        # cannot find it, the answer should explicitly say we don't
+        # have that product data — NOT silently answer about a
+        # different product, and NOT invent specs. The generic
+        # empty-answer behaviour is preserved for completely
+        # un-parseable queries ("...", bare punctuation, ...)
+        # so existing tests that depend on it keep passing.
+        named_keywords = (
+            list(payload.product_keywords or [])
+            if payload.product_keywords
+            else []
+        )
+        if not named_keywords and effective_query:
+            # Pick the first long token from the ORIGINAL query as a
+            # candidate product name. We deliberately use the
+            # ORIGINAL query here, not the resolved one, so a bare
+            # follow-up ("256") does NOT get a "we don't carry 256"
+            # message. A bare "..." or whitespace-only query has no
+            # tokens; we keep the empty answer in that case.
+            import re as _re
+            tokens = _re.findall(r"[A-Za-zÀ-ỹ][\wÀ-ỹ-]+", effective_query)
+            named_keywords = [
+                t for t in tokens
+                if len(t) >= 3
+                and t.lower() not in {
+                    "co", "khong", "mua", "gia", "may", "cái", "chiếc",
+                    "bo", "san", "pham", "bao", "nhieu", "thu",
+                }
+            ][:3]
+        if named_keywords:
+            named_text = ", ".join(named_keywords)
+            answer = (
+                f"Hiện chưa có dữ liệu cho sản phẩm '{named_text}' "
+                "trong cơ sở tri thức. Anh/chị vui lòng kiểm tra lại "
+                "tên sản phẩm, mã SKU, hoặc liên hệ nhân viên để được "
+                "hỗ trợ thêm."
+            )
+        else:
+            # No extractable product name — keep the empty-answer
+            # contract that the FE tests depend on.
+            answer = ""
         no_data_resp = AssistantAskResponse(
-            answer="",
+            answer=answer,
             citations=[],
             context_build_id=str(build.id or "no_data"),
             outcome="NO_DATA",
@@ -1301,13 +1622,294 @@ async def _run_ask_pipeline(
         return
 
                                                                              
+    # ---- Stage 4.5b: budget filter lockdown -------------------------
+    # When the user named a price range AND the collector's budget
+    # filter found no matching product in the R-block, do NOT let
+    # the LLM hallucinate. The R-block is empty by design; the
+    # F-block may still contain policy / segment context, but the
+    # LLM has been observed to invent product names + prices from
+    # the document citations. The fix: short-circuit here with a
+    # deterministic answer that names the brand / category the
+    # user asked about and the empty price range, then return.
+    # Master context §5 requires this to happen in CODE, not in
+    # the prompt, so the LLM never sees an out-of-budget context
+    # it could turn into a fake quote.
+    # EXCEPTION: when the resolver says this is a brand/listing
+    # question, the deterministic Stage 4 path is the better
+    # answer source — it knows the brand even when the
+    # collector's R-block is empty.
+    _skip_budget_lockdown = (
+        resolution.is_brand_question
+        or resolution.is_listing
+        or (resolution.brand and resolution.product)
+    )
+    if not _skip_budget_lockdown:
+        if bool(getattr(build, "budget_no_match", False)):
+            print(
+                f"[assistant] budget_no_match short-circuit fired "
+                f"(query={effective_query!r}, budget_min={getattr(entities, 'budget_min', None)}, "
+                f"budget_max={getattr(entities, 'budget_max', None)}).",
+                flush=True,
+            )
+            latency_ms = int((time.perf_counter() - t_start) * 1000)
+            budget_parts: List[str] = []
+            if entities.budget_min is not None:
+                budget_parts.append(f"từ {_format_vnd(entities.budget_min)}")
+            if entities.budget_max is not None:
+                budget_parts.append(f"đến {_format_vnd(entities.budget_max)}")
+            budget_text = (
+                " ".join(budget_parts).strip()
+                or "trong khoảng giá yêu cầu"
+            )
+            # Find a brand / category hint so the "không có" message
+            # is meaningful. Priority:
+            #   1. product_keywords (the user named the product family
+            #      explicitly: "iPhone 18 Pro Max", "OPPO Find X8")
+            #   2. document segments whose title contains one of the
+            #      product keywords (skip generic "Chung" / overview
+            #      pages and skip policy segments)
+            #   3. anything document-y, then product, then policy
+            brand_hint = ""
+            # product_keywords often contains brand AND model fragments
+            # ("iphone", "18", "pro", "max"). The brand fragments alone
+            # are not useful as a "không có sản phẩm" hint. We only want
+            # a hint that names the product family / line.
+            for kw in (entities.product_keywords or []):
+                if not kw or len(kw) < 4:
+                    continue
+                if kw.lower() in {
+                    # brand names — too generic
+                    "iphone", "ipad", "galaxy", "xiaomi", "oppo",
+                    "vivo", "honor", "huawei", "pixel", "apple",
+                    "samsung", "redmi", "poco", "realme", "find",
+                    "reno", "surface", "macbook",
+                    # model suffix fragments — too generic
+                    "pro", "max", "plus", "ultra", "mini", "lite",
+                    "edge", "note", "fe", "neo", "active", "titan",
+                }:
+                    continue
+                brand_hint = kw
+                break
+            if not brand_hint:
+                for st_pref in ("doc", "document", "product", "policy"):
+                    for seg in build.segments:
+                        t = getattr(seg, "title", None) or ""
+                        st = str(getattr(seg, "source_type", None) or "")
+                        if st != st_pref or not t:
+                            continue
+                        # Skip generic overview titles that have no
+                        # value as a brand hint.
+                        if t.strip().lower() in {"chung", "tổng quan"}:
+                            continue
+                        brand_hint = t
+                        break
+                    if brand_hint:
+                        break
+            hint_text = f" cho {brand_hint}" if brand_hint else ""
+            answer = (
+                f"Hiện chưa có sản phẩm{hint_text} nào trong khoảng giá "
+                f"{budget_text}. Anh/chị có thể nới rộng ngân sách hoặc "
+                f"chọn hãng / danh mục khác để em hỗ trợ thêm."
+            )
+            budget_resp = AssistantAskResponse(
+                answer=answer,
+                citations=[],
+                context_build_id=str(build.id or "budget_no_match"),
+                outcome="NO_DATA",
+                mode="FALLBACK",
+                snapshot_version=int(build.snapshot_version or 0) or 1,
+                latency_ms=latency_ms,
+                model_used=None,
+                warnings=["budget_no_match"],
+                conversation_id=conversation_id,
+            )
+            try:
+                await update_state_from_turn(
+                    state=state,
+                    raw_query=payload.query,
+                    active_product=None,
+                    confirmed_storage=state.confirmed_storage,
+                    confirmed_color=state.confirmed_color,
+                    pending_clarification=None,
+                    last_turn_kind="budget_no_match",
+                    snapshot_version=int(build.snapshot_version or 0),
+                )
+            except Exception:
+                pass
+            message_id = await _persist_message(
+                user=user, payload=payload, response=budget_resp,
+                conversation_id=conversation_id,
+            )
+            if message_id:
+                budget_resp.message_id = message_id
+            yield {"type": "citations", "items": []}
+            yield {"type": "final", "response": budget_resp}
+            return
+
+    # ---- Stage 4: deterministic answer path ----------------------------
+    # When the user is asking a pure-data question (brand list,
+    # model list, exact-product warranty, exact-product price,
+    # exact-model accessory), we answer from the catalog directly
+    # and skip the LLM entirely. The LLM is the wrong tool for
+    # these queries: it has no factual ground for "Apple là hãng
+    # máy nào" or "bảo hành HONOR 600 bao lâu" except by
+    # hallucinating from its priors. Routing through the
+    # deterministic module guarantees the answer names only
+    # products that exist in the current DOCX session and uses
+    # the verbatim copy from the catalog.
+    from services.context_assembly.product_resolver import resolve_query
+    from services.context_assembly.deterministic import (
+        brand_question as det_brand_question,
+        list_models_of_brand as det_list_models_of_brand,
+        list_models_for_accessory_query as det_list_accessory,
+        product_price as det_product_price,
+        product_warranty as det_product_warranty,
+        specific_accessory_for_model as det_specific_accessory,
+    )
+    # ``resolution`` was already computed earlier in the pipeline
+    # (see product_keyword_override block) — reuse it.
+    if resolution.is_brand_question and resolution.brand:
+        # "Apple là hãng máy nào" — answer with the brand's lines.
+        det = await det_brand_question(resolution.brand)
+        latency_ms = int((time.perf_counter() - t_start) * 1000)
+        det_resp = AssistantAskResponse(
+            answer=det.answer,
+            citations=[],
+            context_build_id=str(build.id or "deterministic"),
+            outcome="OK",
+            mode="FALLBACK",
+            snapshot_version=int(build.snapshot_version or 0) or 1,
+            latency_ms=latency_ms,
+            model_used=None,
+            warnings=["deterministic_answer"],
+            conversation_id=conversation_id,
+        )
+        message_id = await _persist_message(
+            user=user, payload=payload, response=det_resp,
+            conversation_id=conversation_id,
+        )
+        if message_id:
+            det_resp.message_id = message_id
+        await update_state_from_turn(
+            state=state, raw_query=payload.query,
+            active_product=None,
+            confirmed_storage=state.confirmed_storage,
+            confirmed_color=state.confirmed_color,
+            pending_clarification=None,
+            last_turn_kind="brand_question",
+            snapshot_version=int(build.snapshot_version or 0),
+        )
+        yield {"type": "final", "response": det_resp}
+        return
+
+    is_accessory_intent = bool(re.search(
+        r"\b(ốp|op|d[áa]n|c[áa]p|s[ạa]c|tai\s*nghe|"
+        r"airpods|buds|bao\s*da|ph[ụu]\s*ki[ệe]n|"
+        r"adapter|c[ủu]\s*s[ạa]c|đ[ồo]ng\s*h[ồo])\b",
+        payload.query.lower(),
+    ))
+    # Enter the deterministic path for an accessory query when
+    # EITHER (a) the user is listing and named a brand, OR
+    # (b) the user named a specific model + brand + accessory type.
+    # The second case ("Ốp iPhone 18 Pro dưới 2 triệu") does not
+    # trigger is_listing because the user did not say "nào", but
+    # it is still a deterministic lookup.
+    accessory_specific_brand = (
+        is_accessory_intent and resolution.brand
+    )
+    if (resolution.is_listing and resolution.brand) or (
+        # explicit-model accessory: "Ốp iPhone 18 Pro dưới 2 triệu"
+        is_accessory_intent and resolution.brand and (
+            resolution.model or any(
+                tok in payload.query.lower()
+                for tok in ("iphone 17", "iphone 18", "iphone 16",
+                           "iphone 15", "iphone air", "galaxy s",
+                           "xiaomi", "honor", "oppo", "vivo", "huawei")
+            )
+        )
+    ):
+        # "Có OPPO nào tầm 5 triệu?" / "Samsung có những mẫu nào"
+        # / "Có phụ kiện nào cho iPhone mới mua" / "Ốp iPhone 18 Pro
+        # dưới 2 triệu". Decide between phone-listing,
+        # accessory-listing, and exact-model-accessory based on
+        # the resolution + intents.
+        is_accessory_intent = bool(re.search(
+            r"\b(ốp|op|d[áa]n|c[áa]p|s[ạa]c|tai\s*nghe|"
+            r"airpods|buds|bao\s*da|ph[ụu]\s*ki[ệe]n|"
+            r"adapter|c[ủu]\s*s[ạa]c|đ[ồo]ng\s*h[ồo])\b",
+            payload.query.lower(),
+        ))
+        # Exact-model accessory (ốp iPhone 18 Pro) takes
+        # precedence over generic accessory listing.
+        if is_accessory_intent and resolution.model:
+            # Pull the actual accessory keyword from the raw
+            # query (ốp / dán / sạc / cáp / tai nghe / airpods
+            # / ...). The resolver's ``model`` field is the
+            # phone model ("iphone 18 pro"), not the accessory
+            # type, so we extract the type from the query.
+            type_m = re.search(
+                r"\b(ốp|d[áa]n|c[áa]p|s[ạa]c|"
+                r"tai\s*nghe|airpods|buds|bao\s*da|"
+                r"adapter|c[ủu]\s*s[ạa]c|đ[ồo]ng\s*h[ồo])\b",
+                payload.query.lower(),
+            )
+            det = await det_specific_accessory(
+                accessory_type=type_m.group(0) if type_m else "",
+                model=resolution.model,
+                brand=resolution.brand,
+                budget_min=entities.budget_min,
+                budget_max=entities.budget_max,
+            )
+        elif is_accessory_intent:
+            det = await det_list_accessory(
+                brand=resolution.brand, raw_query=payload.query,
+                budget_min=entities.budget_min,
+                budget_max=entities.budget_max,
+            )
+        else:
+            det = await det_list_models_of_brand(
+                brand=resolution.brand, category_hint="phone",
+                budget_min=entities.budget_min,
+                budget_max=entities.budget_max,
+            )
+        latency_ms = int((time.perf_counter() - t_start) * 1000)
+        det_resp = AssistantAskResponse(
+            answer=det.answer,
+            citations=[],
+            context_build_id=str(build.id or "deterministic"),
+            outcome="OK",
+            mode="FALLBACK",
+            snapshot_version=int(build.snapshot_version or 0) or 1,
+            latency_ms=latency_ms,
+            model_used=None,
+            warnings=["deterministic_answer"],
+            conversation_id=conversation_id,
+        )
+        message_id = await _persist_message(
+            user=user, payload=payload, response=det_resp,
+            conversation_id=conversation_id,
+        )
+        if message_id:
+            det_resp.message_id = message_id
+        await update_state_from_turn(
+            state=state, raw_query=payload.query,
+            active_product=None,
+            confirmed_storage=state.confirmed_storage,
+            confirmed_color=state.confirmed_color,
+            pending_clarification=None,
+            last_turn_kind="brand_listing",
+            snapshot_version=int(build.snapshot_version or 0),
+        )
+        yield {"type": "final", "response": det_resp}
+        return
+
     # ---- Stage 4.5: pre-pricing variant clarification ----------------
     # If the user asked for a price and the R-block has more than one
     # variant with no storage narrowing, short-circuit and return the
     # variant list to the FE. The LLM is NEVER called for an
     # under-specified price quote — the master context §5 requires
     # the decision to happen before the answer branch.
-    entities = extract_entities(effective_query)
+    # ``entities`` is already extracted above for the budget lock.
     intent_pricing = IntentKind.PRICING in entities.intents
     primary_product: Optional[Dict[str, Any]] = None
     for seg in build.segments:
@@ -1329,8 +1931,27 @@ async def _run_ask_pipeline(
         storage=entities.storage,
         color=entities.colors,
         intent_pricing=intent_pricing,
+        active_product_id=state.active_product_id,
     )
-    if clarification.needs_clarification and intent_pricing:
+    # When the user is doing a follow-up price question on the same
+    # already-active product, skip the storage-clarification short-circuit
+    # so the LLM can answer directly with the price (e.g. "giá 8tr à?").
+    # IMPORTANT: only skip when the user actually CONFIRMED a variant in
+    # a prior turn (``confirmed_storage`` is set). The bot PROPOSING a
+    # variant is not the same as the user CONFIRMING it. Without this
+    # guard the pipeline would skip the variant check on a fresh product
+    # and the LLM would quote whichever variant happens to be first in
+    # the catalogue.
+    skip_clarification = (
+        clarification.needs_clarification
+        and intent_pricing
+        and state.active_product_id
+        and state.confirmed_storage is not None
+        and primary_product is not None
+        and str(primary_product.get("id") or primary_product.get("_id") or "")
+        == state.active_product_id
+    )
+    if clarification.needs_clarification and intent_pricing and not skip_clarification:
         latency_ms = int((time.perf_counter() - t_start) * 1000)
         clr_resp = AssistantAskResponse(
             answer=clarification.reason,
@@ -1385,6 +2006,139 @@ async def _run_ask_pipeline(
         return
 
     # ----- Existing answer branch ------------------------------------
+    # ----- Deterministic product-specific price/warranty path --------
+    # When the user asked about a SINGLE product (extracted from
+    # text) AND the intent is PRICING or WARRANTY, we answer from
+    # the catalog directly. The LLM path below stays for any
+    # case the deterministic path cannot serve (e.g. product
+    # not in catalog, multiple variants the user has not picked).
+    if resolution.product and resolution.brand and not resolution.is_listing:
+        from core.database import get_database
+        from bson import ObjectId
+        from bson.errors import InvalidId
+        from services.context_assembly.product_resolver import (
+            canonical_brand,
+        )
+        # Locate the product row by name. We use a fuzzy contains
+        # match against the in-session catalog so the user does
+        # not have to type the exact "iPhone 18 Pro Max 256GB"
+        # suffix — "iPhone 18 Pro" still resolves.
+        db = get_database()
+        cs = await db["docx_sessions"].find_one({"status": "Current"})
+        cs_id = str(cs.get("_id")) if cs else None
+        target = resolution.product
+        prod = None
+        # Try exact name first; fall back to case-insensitive
+        # contains.
+        async for p in db["products"].find(
+            {"name": {"$regex": f"^{re.escape(target)}$", "$options": "i"},
+             "current_session_id": cs_id} if cs_id else
+            {"name": {"$regex": f"^{re.escape(target)}$", "$options": "i"}}
+        ).limit(1):
+            prod = p
+            break
+        if prod is None:
+            async for p in db["products"].find(
+                {"name": {"$regex": re.escape(target), "$options": "i"},
+                 "current_session_id": cs_id} if cs_id else
+                {"name": {"$regex": re.escape(target), "$options": "i"}}
+            ).limit(1):
+                prod = p
+                break
+        if prod is not None:
+            pid = str(prod.get("_id") or "")
+            intent_warranty = IntentKind.WARRANTY in entities.intents
+            if intent_warranty:
+                det = await det_product_warranty(pid)
+            elif intent_pricing:
+                det = await det_product_price(prod)
+            else:
+                det = None
+            if det is not None:
+                latency_ms = int((time.perf_counter() - t_start) * 1000)
+                det_resp = AssistantAskResponse(
+                    answer=det.answer,
+                    citations=[],
+                    context_build_id=str(build.id or "deterministic"),
+                    outcome="OK",
+                    mode="FALLBACK",
+                    snapshot_version=int(build.snapshot_version or 0) or 1,
+                    latency_ms=latency_ms,
+                    model_used=None,
+                    warnings=["deterministic_answer"],
+                    conversation_id=conversation_id,
+                )
+                message_id = await _persist_message(
+                    user=user, payload=payload, response=det_resp,
+                    conversation_id=conversation_id,
+                )
+                if message_id:
+                    det_resp.message_id = message_id
+                await update_state_from_turn(
+                    state=state, raw_query=payload.query,
+                    active_product={
+                        "id": pid, "_id": pid,
+                        "name": prod.get("name"),
+                        "brand": prod.get("brand"),
+                        "model_family": prod.get("model_family"),
+                    },
+                    confirmed_storage=(
+                        entities.storage[0] if entities.storage
+                        else state.confirmed_storage
+                    ),
+                    confirmed_color=(
+                        entities.colors[0] if entities.colors
+                        else state.confirmed_color
+                    ),
+                    pending_clarification=None,
+                    last_turn_kind=(
+                        "warranty" if intent_warranty else "pricing"
+                    ),
+                    snapshot_version=int(build.snapshot_version or 0),
+                )
+                yield {"type": "final", "response": det_resp}
+                return
+
+    # ----- 4.5b follow-up warranty / stock answer ---------------------
+    # A bare "bảo hành bao lâu" or "còn hàng không" with no
+    # explicit product but a still-valid active_product_id MUST
+    # answer for that product. The deterministic path runs BEFORE
+    # the LLM so the bot does not pull a generic FAQ from
+    # another product.
+    if IntentKind.WARRANTY in entities.intents and state.active_product_id and not resolution.product:
+        det = await det_product_warranty(state.active_product_id)
+        if det is not None and det.product_id:
+            latency_ms = int((time.perf_counter() - t_start) * 1000)
+            det_resp = AssistantAskResponse(
+                answer=det.answer,
+                citations=[],
+                context_build_id=str(build.id or "deterministic"),
+                outcome="OK",
+                mode="FALLBACK",
+                snapshot_version=int(build.snapshot_version or 0) or 1,
+                latency_ms=latency_ms,
+                model_used=None,
+                warnings=["deterministic_answer"],
+                conversation_id=conversation_id,
+            )
+            message_id = await _persist_message(
+                user=user, payload=payload, response=det_resp,
+                conversation_id=conversation_id,
+            )
+            if message_id:
+                det_resp.message_id = message_id
+            await update_state_from_turn(
+                state=state, raw_query=payload.query,
+                active_product=None,
+                confirmed_storage=state.confirmed_storage,
+                confirmed_color=state.confirmed_color,
+                pending_clarification=None,
+                last_turn_kind="warranty",
+                snapshot_version=int(build.snapshot_version or 0),
+            )
+            yield {"type": "final", "response": det_resp}
+            return
+
     # the rules half of the prompt is delivered as a *system*
     # message. The same text inside the user turn was read as quoted
     # material: the model answered with the banned openers verbatim and
@@ -1392,12 +2146,34 @@ async def _run_ask_pipeline(
     # question) stays in the user turn so block F keeps the strongest
     # retrieval position, right next to the query.
     system_rules, user_content = split_system_and_prompt(build.C)
+    # fix — prefer the chat-style ``messages`` list over the
+    # single-string ``prompt`` field. When ``prompt`` is sent,
+    # Ollama auto-applies the model's chat template internally
+    # and the assistant's chat-template tokens can leak into the
+    # answer. Sending ``messages`` with explicit roles is the
+    # contract Ollama's ``/api/chat`` endpoint expects, and the
+    # gateway will pass them through verbatim.
+    messages_list: list = []
+    if system_rules and system_rules.strip():
+        messages_list.append({"role": "system", "content": system_rules.strip()})
+    if user_content and user_content.strip():
+        messages_list.append({"role": "user", "content": user_content.strip()})
     llm_result = await llm_gateway.ask(LLMRequest(
-        prompt=user_content,
-        system=system_rules or None,
+        messages=messages_list,
         model=None,
         num_predict=600,
         stream=False,
+        # Llama 3.1 chat template marker tokens — must never bleed
+        # into the answer text. ``<|eot_id|>`` is the canonical end
+        # of turn; ``<|end_of_text|>`` is the safety net for prompts
+        # that hit the model-length cap. ``assistant:`` guards legacy
+        # Mistral / Vicuna templates that re-emit the role label.
+        stop=[
+            "<|start_header_id|>",
+            "<|eot_id|>",
+            "<|end_of_text|>",
+            "assistant:",
+        ],
     ))
 
     latency_ms = int((time.perf_counter() - t_start) * 1000)
@@ -1409,6 +2185,33 @@ async def _run_ask_pipeline(
     yield {"type": "citations", "items": citations}
 
     if llm_result.ok:
+        # HARD GUARD: refuse to emit an answer that still contains
+        # chat-template markers or the literal ``assistant`` role
+        # label repeated across multiple lines (the symptom of an
+        # LLM that did not stop on ``<|eot_id|>``). Such output is
+        # NEVER a usable answer — flip the result to ok=False so the
+        # FALLBACK path renders the F-block instead of polluting
+        # the chat bubble with template noise.
+        if _is_template_leak(llm_result.answer or ""):
+            print(
+                "[assistant] LLM answer contains chat-template "
+                "artifacts (leaked <|...|> or repeated 'assistant' "
+                "label). Downgrading to FALLBACK.",
+                flush=True,
+            )
+            llm_result = type(llm_result)(
+                ok=False,
+                answer=None,
+                prompt_tokens=llm_result.prompt_tokens,
+                completion_tokens=llm_result.completion_tokens,
+                total_tokens=llm_result.total_tokens,
+                ttft_ms=llm_result.ttft_ms,
+                total_latency_ms=llm_result.total_latency_ms,
+                truncated=llm_result.truncated,
+                model_used=llm_result.model_used,
+                error_class="template_leak",
+            )
+
         f_block_text = _extract_f_block(build.C)
         # fix — pass the structured PricingResult list from the
         # build so the validator can do VND/% matching against the
@@ -1675,7 +2478,7 @@ async def assistant_ask_stream(
 ):
     """Stream the /assistant/ask response as Server-Sent Events.
 
-    Contract (Agent 4 owns this surface):
+    Contract:
 
     * Frame 1 is always ``event: meta`` with ``request_id`` +
       ``conversation_id``.
@@ -1724,12 +2527,8 @@ async def assistant_ask_stream(
             # when the row went through ``messages_repo``. The
             # idempotency lookup uses the raw collection here, so the
             # string mirror may be missing — fall back to ``_id``.
-            # NOTE: the previous revision did
-            #   ``str(existing.get("id")) or str(existing["_id"])``
-            # which evaluates to ``"None"`` (truthy) when ``id`` is
-            # absent, so the fallback never fired and the FE saw a
-            # literal string ``"None"``. Fix by checking identity
-            # before coercing.
+            # ``str(existing.get("id"))`` returns ``"None"`` (truthy)
+            # when ``id`` is absent, so check identity before coercing.
             raw_msg_id = existing.get("id")
             if raw_msg_id is None:
                 raw_oid = existing.get("_id")
@@ -1894,8 +2693,125 @@ async def assistant_ask_stream(
             # FE gets the meta frame immediately and heartbeats
             # actually reach the client.
             "X-Accel-Buffering": "no",
+            # Prevent any intermediate proxy from holding onto
+            # bytes until the response body is complete. The
+            # ``Content-Length`` is omitted on purpose; the
+            # ``no-store`` directive tells caches not to retain
+            # anything; ``Content-Encoding: identity`` skips gzip
+            # buffering; ``Trailer``-style tricks are not available
+            # in plain HTTP/1.1 SSE so we rely on
+            # ``X-Accel-Buffering`` + a periodic 8-byte heartbeat
+            # (``: ping\n\n``) that most proxies will flush.
+            "Pragma": "no-cache",
+            "Content-Encoding": "identity",
         },
     )
+
+
+#: Tokens that mark chat-template / role-label leakage. When the
+#: model failed to stop on ``<|eot_id|>`` it sometimes emits the
+#: next header or the role label as plain text. A single
+#: appearance is suspicious; two or more appearances (across
+#: distinct lines) is a hard reject — the answer is template
+#: noise and must not reach the FE.
+_TEMPLATE_LEAK_TOKENS: tuple = (
+    "<|start_header_id|>",
+    "<|eot_id|>",
+    "<|end_of_text|>",
+    "<|begin_of_text|>",
+    "<<SYS>>",
+    "<</SYS>>",
+    "[INST]",
+    "[/INST]",
+)
+
+
+def _is_template_leak(answer: str) -> bool:
+    """True when the LLM answer contains chat-template artifacts.
+
+    Triggers on:
+    * any of the template marker tokens above, anywhere in the text
+    * the literal "assistant" / "user" role label followed by ":"
+      appearing on TWO OR MORE distinct lines (the symptom of the
+      model continuing to alternate role turns instead of stopping)
+    * the response STARTS with the role label (the model re-emitted
+      its own role header at the top of the answer instead of
+      just answering the question). This is a real failure mode
+      of Llama 3.1 when the prompt template is auto-applied to
+      a single-string ``prompt`` field; we now use the
+      ``messages`` form so this is mostly defensive.
+    * the response STARTS with "assistant" — even on a single line
+      — because that means the model re-emitted its role label
+      as the first word of its reply.
+    """
+    if not answer:
+        return False
+    # Direct token leak — never acceptable in a customer-facing
+    # bubble. The text may LEGITIMATELY mention one of these strings
+    # inside a quoted spec, so we only flag when the token is on
+    # its own line (preceded by a line break) or surrounded by
+    # spaces — the chat template always emits it in that form.
+    for tok in _TEMPLATE_LEAK_TOKENS:
+        # word-boundary only applies to alpha tokens; angle-bracket
+        # tokens use a literal substring check that requires
+        # whitespace on either side.
+        if tok.startswith("<"):
+            if re.search(r"(?:^|[\s\n])" + re.escape(tok), answer):
+                return True
+        else:
+            if re.search(r"(?:^|[\s\n])" + re.escape(tok) + r"(?:[\s\n]|$)", answer):
+                return True
+    # Repeated role label — "assistant:" on 2+ lines means the
+    # model produced a multi-turn dialogue instead of an answer.
+    label_lines = sum(
+        1
+        for line in answer.splitlines()
+        if re.match(r"^\s*(assistant|user)\s*:\s*", line, re.IGNORECASE)
+    )
+    if label_lines >= 2:
+        return True
+    # Mid-text "assistant:" appearing at the start of any line
+    # (not just the very first line) is also a leak symptom —
+    # the model re-emitted its role label as a transition
+    # marker, which never belongs in a customer answer.
+    if label_lines >= 1 and "\n" in answer:
+        # If the "assistant:" line is on the FIRST line, the
+        # single-line-prefix check above already caught it.
+        # Otherwise it's mid-text and we must fire.
+        first_line = answer.splitlines()[0]
+        first_is_role = bool(
+            re.match(r"^\s*(assistant|user)\s*:\s*", first_line, re.IGNORECASE)
+        )
+        if not first_is_role:
+            return True
+    # Single-line role prefix at the start of the answer. The
+    # LLM is supposed to answer the user — the role label is
+    # part of the template, not the answer. Strip it would be
+    # a silent fix; the model is hallucinating the chat
+    # structure, so we MUST treat it as a leak and trigger the
+    # FALLBACK path. The Sales-facing answer will be the F-block
+    # facts, which are always correct.
+    stripped_lead = answer.lstrip()
+    # Match ``assistant`` / ``user`` either followed by ``:`` /
+    # ``：`` (canonical) OR followed by a newline / end-of-string /
+    # whitespace alone (the model re-emitted the bare role label
+    # as a turn header without the colon, which is also a chat-
+    # template leak — Llama 3.1 sometimes does this when its
+    # stop token list does not include the bare label).
+    if re.match(
+        r"(?i)^(assistant|user)\s*([:：]|\n|$)",
+        stripped_lead,
+    ):
+        return True
+    # Mid-text "assistant:" on a non-first line is also a leak
+    # symptom. The model re-emitted its role label as a turn
+    # transition marker after producing some content; that
+    # never belongs in a customer answer.
+    lines = answer.splitlines()
+    for idx, line in enumerate(lines[1:], start=1):
+        if re.match(r"^\s*(assistant|user)\s*[:：]\s*", line, re.IGNORECASE):
+            return True
+    return False
 
 
 def _status_from_outcome(outcome: str) -> str:

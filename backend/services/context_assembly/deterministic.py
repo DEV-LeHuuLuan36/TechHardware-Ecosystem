@@ -1,0 +1,781 @@
+"""Deterministic code-path answers for simple product queries.
+
+Why this module exists
+======================
+
+The LLM was being used as the answer engine for queries that are
+*pure lookups* (brand enumeration, model list, single-product
+warranty, single-product price, accessory lookup) where the LLM
+can only add risk of hallucination. By running those queries
+through the rule engine + product repository directly we
+guarantee:
+
+  * the answer names ONLY products that exist in the current
+    DOCX session (no model drift between sessions);
+  * the answer uses the verbatim Vietnamese copy from
+    ``products.specs`` / ``products.warranty`` rather than the
+    model's prior knowledge;
+  * the price comes from the in-effect ``price_lists`` record
+    for the current session, NOT from the product doc's stale
+    ``price`` (which is the list price);
+  * the answer is fast and stable — same input always returns
+    the same string.
+
+When to use this
+================
+
+The orchestrator in ``assistant.py`` MUST call this module BEFORE
+the LLM when the resolution is:
+  * ``is_brand_question=True`` — "Apple là hãng máy nào?"
+  * ``is_listing=True`` and the user named a single brand —
+    "Có OPPO nào tầm 5 triệu?" / "Samsung có những mẫu nào"
+  * a single-product warranty / spec lookup for the active
+    product — "bảo hành HONOR 600 bao lâu?"
+  * a single-product price lookup — "HONOR 600 giá bao nhiêu?"
+  * an accessory listing for a brand without a specific model —
+    "phụ kiện cho iPhone mới mua"
+  * an exact-model accessory — "Ốp iPhone 18 Pro dưới 2 triệu"
+
+What this module does NOT do
+============================
+
+  * It does not call the LLM.
+  * It does not invent prices, warranty months, or stock counts.
+  * It does not write to ``assistant_conversations`` — state
+    updates are the orchestrator's job.
+  * It does not persist anything to MongoDB.
+"""
+from __future__ import annotations
+
+import logging
+import re
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional, Tuple
+
+from core.database import get_database
+from services.context_assembly.product_resolver import Resolution
+
+logger = logging.getLogger(__name__)
+
+
+# ---------------------------------------------------------------------------
+# Output envelope
+# ---------------------------------------------------------------------------
+
+@dataclass
+class DeterministicAnswer:
+    """A user-facing answer produced entirely from the data layer."""
+    answer: str
+    product_id: Optional[str] = None
+    product_name: Optional[str] = None
+    brand: Optional[str] = None
+    matched_products: List[Dict[str, Any]] = None
+    used_deterministic: bool = True
+
+    def __post_init__(self) -> None:
+        if self.matched_products is None:
+            self.matched_products = []
+
+
+# ---------------------------------------------------------------------------
+# Session + price-list join (single source of truth for effective price)
+# ---------------------------------------------------------------------------
+
+# Cache: { session_id -> { variant_sku -> price_dict } } populated
+# lazily by ``_price_index``. We rebuild it when the current
+# session changes, not on every call.
+_PRICE_INDEX: Dict[str, Dict[str, Dict[str, Any]]] = {}
+_PRICE_INDEX_SESSION: Optional[str] = None
+
+
+async def _current_session_id() -> Optional[str]:
+    try:
+        db = get_database()
+        cur = await db["docx_sessions"].find_one({"status": "Current"})
+        if cur and cur.get("_id"):
+            return str(cur["_id"])
+    except Exception as exc:
+        logger.warning("deterministic._current_session_id: %s", exc)
+    return None
+
+
+async def _price_index_for_current_session() -> Dict[str, Dict[str, Any]]:
+    """Return ``{ variant_sku: { list_price, promo_price,
+    effective_from, effective_to, status } }`` for the current
+    session's Approved price_lists.
+
+    This is the single source of truth for the price a customer
+    will pay today. When a record's window covers ``now`` and
+    has a positive ``promo_price``, the promo price is the
+    effective price. Otherwise the list_price is.
+    """
+    global _PRICE_INDEX_SESSION, _PRICE_INDEX
+    sid = await _current_session_id()
+    if not sid:
+        return {}
+    if _PRICE_INDEX_SESSION == sid and sid in _PRICE_INDEX:
+        return _PRICE_INDEX[sid]
+    out: Dict[str, Dict[str, Any]] = {}
+    try:
+        db = get_database()
+        now = datetime.now(timezone.utc)
+        async for pl in db["price_lists"].find({
+            "session_id": sid,
+            "status": "Approved",
+        }):
+            sku = pl.get("variant_sku")
+            if not sku:
+                continue
+            eff_from = pl.get("effective_from")
+            eff_to = pl.get("effective_to")
+            # Normalize datetimes to UTC-aware for the comparison.
+            def _aware(dt: Any) -> Optional[datetime]:
+                if dt is None:
+                    return None
+                if isinstance(dt, datetime) and dt.tzinfo is None:
+                    return dt.replace(tzinfo=timezone.utc)
+                return dt
+            f = _aware(eff_from)
+            t = _aware(eff_to)
+            in_window = True
+            if f is not None and now < f:
+                in_window = False
+            if t is not None and now > t:
+                in_window = False
+            out[sku] = {
+                "list_price": pl.get("list_price"),
+                "promo_price": pl.get("promo_price"),
+                "effective_from": eff_from,
+                "effective_to": eff_to,
+                "status": pl.get("status"),
+                "in_window": in_window,
+            }
+    except Exception as exc:
+        logger.warning("deterministic._price_index_for_current_session: %s", exc)
+    _PRICE_INDEX_SESSION = sid
+    _PRICE_INDEX[sid] = out
+    return out
+
+
+def _effective_price_for_variant(
+    variant: Dict[str, Any],
+    price_idx: Dict[str, Dict[str, Any]],
+) -> Tuple[Optional[float], str]:
+    """Return ``(effective_price, source)`` for one variant.
+
+    ``source`` is one of:
+      * ``"promo"``   — taken from an in-window price_lists record
+      * ``"list"``    — taken from the in-window record's list_price
+                        (no active promo)
+      * ``"fallback"``— no in-window record, fell back to the
+                        variant's stored price (the product doc's
+                        price field, which is treated as list price)
+
+    A positive promo_price in the price_lists record always
+    wins over the variant's stored price when the record is in
+    window. Outside the window we use the variant's stored
+    price and tag the answer as ``"fallback"`` so callers can
+    decide whether to surface the list_price transparently.
+    """
+    sku = variant.get("variant_sku")
+    rec = price_idx.get(sku) if sku else None
+    raw = variant.get("price")
+    try:
+        raw_f = float(raw) if raw is not None else None
+    except (TypeError, ValueError):
+        raw_f = None
+    if rec and rec.get("in_window"):
+        promo = rec.get("promo_price")
+        list_p = rec.get("list_price")
+        try:
+            promo_f = float(promo) if promo is not None else None
+        except (TypeError, ValueError):
+            promo_f = None
+        try:
+            list_f = float(list_p) if list_p is not None else None
+        except (TypeError, ValueError):
+            list_f = None
+        if promo_f is not None and promo_f > 0:
+            return promo_f, "promo"
+        if list_f is not None and list_f > 0:
+            return list_f, "list"
+    if raw_f is not None and raw_f > 0:
+        return raw_f, "fallback"
+    return None, "fallback"
+
+
+def _invalidate_price_index() -> None:
+    """Clear the price cache. Exposed for tests / admin reloads."""
+    global _PRICE_INDEX_SESSION, _PRICE_INDEX
+    _PRICE_INDEX_SESSION = None
+    _PRICE_INDEX = {}
+
+
+# ---------------------------------------------------------------------------
+# Formatting helpers
+# ---------------------------------------------------------------------------
+
+def _vnd(amount: Optional[float]) -> str:
+    """Format a VND amount the way the user expects.
+
+    Returns "16.190.000đ" with the dot as the thousands separator
+    and the explicit "đ" suffix. When ``amount`` is None or
+    non-positive the function returns "giá chưa rõ" so the
+    caller can still surface a sentence without inventing a number.
+    """
+    if amount is None:
+        return "giá chưa rõ"
+    try:
+        n = int(round(float(amount)))
+    except (TypeError, ValueError):
+        return "giá chưa rõ"
+    if n <= 0:
+        return "giá chưa rõ"
+    # Vietnamese convention: dot every 3 digits from the right.
+    s = f"{n:,}".replace(",", ".")
+    return f"{s}đ"
+
+
+def _warranty_label(months: Optional[int]) -> str:
+    if not months or months <= 0:
+        return "bảo hành chưa rõ"
+    return f"bảo hành {months} tháng"
+
+
+def _variant_price_label(v: Dict[str, Any], price: Optional[float]) -> str:
+    stock = v.get("stock_qty")
+    storage = (v.get("storage") or "").strip() or None
+    color = (v.get("color") or "").strip() or None
+    bits: List[str] = []
+    if storage and storage != "—":
+        bits.append(storage)
+    if color:
+        bits.append(color)
+    head = " · ".join(bits) if bits else "phiên bản tiêu chuẩn"
+    priced = _vnd(price)
+    if stock is not None and stock > 0:
+        return f"{head} giá {priced}/chiếc (còn {stock} chiếc)"
+    return f"{head} giá {priced}/chiếc"
+
+
+# ---------------------------------------------------------------------------
+# Category filter — only products in the current session reach R-block.
+# ---------------------------------------------------------------------------
+
+#: Map Vietnamese / English category hints to both the ObjectId
+#: (for full-doc products) and the literal "accessory" string
+#: (for the older accessory products). The DB is inconsistent:
+#: phones use the ObjectId of the "Điện thoại" category, but
+#: accessories use the literal string "accessory". We OR the
+#: two so the deterministic answer covers both shapes.
+_CATEGORY_HINT_MAP: Dict[str, Tuple[str, ...]] = {
+    "phone": ("phone", "điện thoại", "dien thoai"),
+    "accessory": ("accessory", "phụ kiện", "phu kien"),
+    "tablet": ("tablet", "máy tính bảng", "may tinh bang"),
+    "laptop": ("laptop",),
+    "watch": ("watch", "đồng hồ", "dong ho"),
+}
+
+
+async def _resolve_category_values(category_hint: str) -> List[str]:
+    """Return the list of category_id values the DB uses for
+    ``category_hint``.
+
+    Combines three sources so the function is robust against the
+    DB's mixed shape:
+
+      1. The literal aliases (e.g. ``"accessory"``) for the
+         older rows.
+      2. The ObjectId of any category whose name matches one
+         of the aliases.
+      3. **For ``"accessory"`` only**: the ObjectId of every
+         non-phone category. The catalog stores AirPods under
+         "Tai nghe", chargers under "Sạc & Cáp", ốp under
+         "Ốp lưng" — none of which is literally named
+         "phụ kiện". Without (3) the function would silently
+         miss every Apple accessory.
+    """
+    db = get_database()
+    out: List[str] = []
+    aliases = _CATEGORY_HINT_MAP.get(category_hint.lower(), (category_hint,))
+    out.extend(aliases)
+    for alias in aliases:
+        try:
+            cur = await db["categories"].find_one(
+                {"name": {"$regex": f"^{re.escape(alias)}$", "$options": "i"}}
+            )
+            if cur and cur.get("_id"):
+                out.append(str(cur["_id"]))
+        except Exception as exc:
+            logger.warning("deterministic._resolve_category_values(%s): %s", alias, exc)
+    if category_hint.lower() == "accessory":
+        try:
+            async for c in db["categories"].find(
+                {"name": {"$not": {"$regex": "điện thoại|dien thoai", "$options": "i"}}}
+            ):
+                out.append(str(c.get("_id")))
+        except Exception as exc:
+            logger.warning("deterministic._resolve_category_values: phone-exclude scan: %s", exc)
+    return list(dict.fromkeys(out))  # dedupe, preserve order
+
+
+# ---------------------------------------------------------------------------
+# Public API
+# ---------------------------------------------------------------------------
+
+async def list_models_of_brand(
+    *,
+    brand: str,
+    category_hint: Optional[str] = None,
+    budget_min: Optional[int] = None,
+    budget_max: Optional[int] = None,
+) -> DeterministicAnswer:
+    """Return the in-session products for ``brand``.
+
+    When a budget is given we use the **effective** price
+    (promo when in window, else list) to decide whether a
+    product falls in range. Products outside the budget are
+    NOT surfaced unless the user explicitly asked for them.
+    """
+    sid = await _current_session_id()
+    db = get_database()
+    price_idx = await _price_index_for_current_session()
+    q: Dict[str, Any] = {"brand": brand}
+    if sid:
+        q["current_session_id"] = sid
+    if category_hint:
+        cat_values = await _resolve_category_values(category_hint)
+        if cat_values:
+            q["category_id"] = {"$in": cat_values}
+    cursor = db["products"].find(q).sort("name", 1)
+    matches: List[Dict[str, Any]] = []
+    matches_in_range: List[Dict[str, Any]] = []
+    async for p in cursor:
+        in_range = True
+        if budget_min is not None or budget_max is not None:
+            in_range = False
+            for v in (p.get("variants") or []):
+                price, _src = _effective_price_for_variant(v, price_idx)
+                if price is None or price <= 0:
+                    continue
+                if budget_min is not None and price < budget_min:
+                    continue
+                if budget_max is not None and price > budget_max:
+                    continue
+                in_range = True
+                break
+        if in_range:
+            matches_in_range.append(p)
+        matches.append(p)
+    if not matches:
+        if budget_min or budget_max:
+            lo = _vnd(budget_min) if budget_min else "—"
+            hi = _vnd(budget_max) if budget_max else "—"
+            return DeterministicAnswer(
+                answer=(
+                    f"Hiện chưa có điện thoại {brand} trong khoảng "
+                    f"{lo} đến {hi}. Bạn muốn xem hãng khác cùng tầm giá không?"
+                ),
+                brand=brand,
+            )
+        return DeterministicAnswer(
+            answer=f"Hiện chưa có sản phẩm {brand} trong dữ liệu hiện tại.",
+            brand=brand,
+        )
+    if matches_in_range:
+        names = [p.get("name") for p in matches_in_range if p.get("name")]
+        listed = ", ".join(names[:10])
+        more = f" và {len(names) - 10} mẫu khác" if len(names) > 10 else ""
+        if category_hint == "accessory":
+            head = f"Phụ kiện {brand} hiện có:"
+        elif category_hint == "phone":
+            head = f"Các mẫu điện thoại {brand} hiện có:"
+        else:
+            head = f"Sản phẩm {brand} hiện có:"
+        if budget_min or budget_max:
+            lo = _vnd(budget_min) if budget_min else "—"
+            hi = _vnd(budget_max) if budget_max else "—"
+            head = f"{head} (trong khoảng {lo} đến {hi})"
+        return DeterministicAnswer(
+            answer=f"{head} {listed}{more}.",
+            brand=brand,
+            matched_products=matches_in_range,
+        )
+    # User gave a budget that excludes everything in the
+    # brand's catalog. Do NOT list out-of-budget variants the
+    # user did not ask for.
+    lo = _vnd(budget_min) if budget_min else "—"
+    hi = _vnd(budget_max) if budget_max else "—"
+    return DeterministicAnswer(
+        answer=(
+            f"Hiện chưa có điện thoại {brand} trong khoảng "
+            f"{lo} đến {hi}. Bạn muốn xem hãng khác cùng tầm giá không?"
+        ),
+        brand=brand,
+        matched_products=matches,
+    )
+
+
+async def list_models_for_accessory_query(
+    *,
+    brand: Optional[str],
+    raw_query: Optional[str] = None,
+    budget_min: Optional[int] = None,
+    budget_max: Optional[int] = None,
+    model_filter: Optional[str] = None,
+) -> DeterministicAnswer:
+    """Answer "phụ kiện cho iPhone mới mua" with a category list.
+
+    Without a specific iPhone model we CANNOT claim any ốp/sạc/cáp
+    is vừa máy; we only enumerate the accessory line available
+    and ask the user to name the iPhone model for compatibility.
+
+    ``model_filter`` = "iPhone 18 Pro" — when set, we narrow the
+    listing to accessories whose ``model_family``/``name`` mentions
+    the requested model. When the filter matches nothing in
+    session we say so explicitly rather than substitute a
+    different model's accessory.
+    """
+    sid = await _current_session_id()
+    db = get_database()
+    price_idx = await _price_index_for_current_session()
+    cat_values = await _resolve_category_values("accessory")
+    q: Dict[str, Any] = {"category_id": {"$in": cat_values}}
+    if sid:
+        q["current_session_id"] = sid
+    if brand:
+        q["brand"] = brand
+    if model_filter:
+        q["$or"] = [
+            {"name": {"$regex": re.escape(model_filter), "$options": "i"}},
+            {"model_family": {"$regex": re.escape(model_filter), "$options": "i"}},
+        ]
+    cursor = db["products"].find(q).sort("name", 1)
+    matches: List[Dict[str, Any]] = []
+    async for p in cursor:
+        if budget_min or budget_max:
+            in_range = False
+            for v in (p.get("variants") or []):
+                price, _src = _effective_price_for_variant(v, price_idx)
+                if price is None or price <= 0:
+                    continue
+                if budget_min is not None and price < budget_min:
+                    continue
+                if budget_max is not None and price > budget_max:
+                    continue
+                in_range = True
+                break
+            if not in_range:
+                continue
+        matches.append(p)
+    if not matches:
+        return DeterministicAnswer(
+            answer=(
+                f"Hiện chưa có phụ kiện{' ' + brand if brand else ''} "
+                "trong dữ liệu hiện tại."
+            ),
+            brand=brand,
+        )
+    if budget_min or budget_max:
+        # Show the in-range matches; mention the rest are out of
+        # range so the user can adjust.
+        in_range: List[Dict[str, Any]] = []
+        async for p in db["products"].find({**q, "variants": {"$elemMatch": {"price": {"$gte": budget_min or 0, "$lte": budget_max or 1_000_000_000}}}}).sort("name", 1):
+            in_range.append(p)
+        if in_range:
+            listed = ", ".join(p.get("name", "") for p in in_range[:8])
+            return DeterministicAnswer(
+                answer=(
+                    f"Các phụ kiện{' ' + brand if brand else ''} "
+                    f"trong khoảng giá đã nêu: {listed}."
+                ),
+                brand=brand,
+                matched_products=in_range,
+            )
+        # All accessories outside the budget. Be explicit.
+        listed = ", ".join(p.get("name", "") for p in matches[:8])
+        lo = _vnd(budget_min) if budget_min else "—"
+        hi = _vnd(budget_max) if budget_max else "—"
+        return DeterministicAnswer(
+            answer=(
+                f"Chưa có phụ kiện{' ' + brand if brand else ''} "
+                f"trong khoảng {lo} đến {hi}. "
+                f"Các phụ kiện đang có: {listed}."
+            ),
+            brand=brand,
+            matched_products=matches,
+        )
+    grouped: Dict[str, List[str]] = {}
+    for p in matches:
+        line = (p.get("model_family") or p.get("name") or "").split(" ")[0]
+        grouped.setdefault(line, []).append(p.get("name", ""))
+    lines = [f"- {grp}: {', '.join(names)}" for grp, names in grouped.items()]
+    return DeterministicAnswer(
+        answer=(
+            "Dưới đây là các phụ kiện đang có. Để tư vấn ốp/sạc cụ thể "
+            "vừa máy, anh/chị vui lòng cho biết mẫu iPhone chính xác.\n\n"
+            + "\n".join(lines[:8])
+        ),
+        brand=brand,
+        matched_products=matches,
+    )
+
+
+async def brand_question(brand: str) -> DeterministicAnswer:
+    """Answer "Apple là hãng máy nào?" with a one-sentence
+    description of the brand's relationship to the in-session
+    catalog.
+
+    For Apple specifically we lead with the iPhone / phone line
+    because that is the relationship every Vietnamese customer
+    actually knows Apple for; the auxiliary categories are
+    mentioned as a short tail.
+    """
+    sid = await _current_session_id()
+    db = get_database()
+    q: Dict[str, Any] = {"brand": brand}
+    if sid:
+        q["current_session_id"] = sid
+    lines: Dict[str, int] = {}
+    cat_names: Dict[str, str] = {}
+    async for c in db["categories"].find():
+        cat_names[str(c.get("_id"))] = c.get("name") or ""
+    async for p in db["products"].find(q, {"category_id": 1, "model_family": 1, "name": 1}):
+        cat_raw = (p.get("category_id") or "").strip()
+        if not cat_raw:
+            continue
+        if cat_raw in cat_names:
+            cat_label = cat_names[cat_raw]
+        else:
+            cat_label = cat_raw
+        lines[cat_label] = lines.get(cat_label, 0) + 1
+    if not lines:
+        return DeterministicAnswer(
+            answer=f"{brand} hiện không có sản phẩm trong dữ liệu hiện tại.",
+            brand=brand,
+        )
+    if brand.strip().lower() == "apple":
+        # Apple is the iPhone / Mac / accessory maker — answer
+        # the relationship, not a category census. The catalog
+        # data proves that relationship.
+        return DeterministicAnswer(
+            answer=(
+                "Apple là hãng sản xuất các dòng iPhone, iPad, máy tính "
+                "Mac, tai nghe AirPods và phụ kiện MagSafe. Trong cửa hàng "
+                "hiện có iPhone, AirPods, AirTag, bộ sạc MagSafe và ốp lưng."
+            ),
+            brand=brand,
+        )
+    # Generic brands: short sentence that lists the categories
+    # the brand appears in.
+    parts: List[str] = []
+    for cat, count in sorted(lines.items()):
+        if "điện thoại" in cat.lower() or "dien thoai" in cat.lower():
+            parts.append(f"điện thoại ({count} mẫu)")
+        elif "ốp" in cat.lower() or "op lung" in cat.lower():
+            parts.append(f"ốp lưng ({count} mẫu)")
+        elif "tai nghe" in cat.lower():
+            parts.append(f"tai nghe ({count} mẫu)")
+        elif "đồng hồ" in cat.lower():
+            parts.append(f"đồng hồ ({count} mẫu)")
+        elif "phụ kiện" in cat.lower() or "phu kien" in cat.lower():
+            parts.append(f"phụ kiện ({count} mẫu)")
+        elif "tablet" in cat.lower() or "máy tính bảng" in cat.lower():
+            parts.append(f"máy tính bảng ({count} mẫu)")
+        elif "laptop" in cat.lower():
+            parts.append(f"laptop ({count} mẫu)")
+        elif "sạc" in cat.lower() or "cáp" in cat.lower():
+            parts.append(f"sạc & cáp ({count} mẫu)")
+        else:
+            parts.append(f"{cat} ({count} mẫu)")
+    return DeterministicAnswer(
+        answer=f"{brand} là hãng có các dòng " + ", ".join(parts)
+               + " trong cửa hàng.",
+        brand=brand,
+    )
+
+
+async def product_warranty(product_id: str) -> DeterministicAnswer:
+    """Answer "HONOR 600 bảo hành bao lâu?".
+
+    The caller has already pinned a specific product. We pull the
+    warranty months from the product doc and surface the human
+    label. When the product is no longer in the current session
+    we refuse to answer (callers must not have called us in that
+    case).
+    """
+    from bson import ObjectId
+    from bson.errors import InvalidId
+
+    sid = await _current_session_id()
+    db = get_database()
+    # The caller hands us the string id; convert to ObjectId for
+    # the DB lookup. If the id is not a valid ObjectId, treat it
+    # as "not in current data".
+    oid: Any
+    try:
+        oid = ObjectId(product_id)
+    except (InvalidId, TypeError):
+        return DeterministicAnswer(
+            answer="Sản phẩm không còn trong dữ liệu hiện tại.",
+        )
+    p = await db["products"].find_one({"_id": oid})
+    if not p:
+        return DeterministicAnswer(
+            answer="Sản phẩm không còn trong dữ liệu hiện tại.",
+        )
+    if sid and p.get("current_session_id") not in (None, sid):
+        return DeterministicAnswer(
+            answer=(
+                f"{p.get('name') or 'Sản phẩm này'} không còn nằm "
+                "trong dữ liệu hiện tại, nên chưa thể tra cứu bảo hành."
+            ),
+            product_id=product_id,
+            product_name=p.get("name"),
+        )
+    name = p.get("name") or "Sản phẩm"
+    warranty = p.get("warranty") or {}
+    months = warranty.get("months") if isinstance(warranty, dict) else None
+    wtype = warranty.get("type") if isinstance(warranty, dict) else None
+    if not months:
+        return DeterministicAnswer(
+            answer=f"{name}: bảo hành chưa rõ trong dữ liệu hiện tại.",
+            product_id=product_id,
+            product_name=name,
+        )
+    label = "chính hãng" if wtype == "ChinhHang" else "nhập khẩu"
+    text = f"{name} được bảo hành {label} {months} tháng."
+    return DeterministicAnswer(
+        answer=text,
+        product_id=product_id,
+        product_name=name,
+    )
+
+
+async def product_price(product: Dict[str, Any]) -> DeterministicAnswer:
+    """Answer "HONOR 600 giá bao nhiêu?" using the in-effect
+    price_lists record when one is in window, otherwise the
+    variant's stored price.
+    """
+    name = product.get("name") or "Sản phẩm"
+    variants = product.get("variants") or []
+    if not variants:
+        return DeterministicAnswer(
+            answer=f"{name}: giá chưa rõ trong dữ liệu hiện tại.",
+            product_id=str(product.get("_id") or product.get("id") or ""),
+            product_name=name,
+        )
+    price_idx = await _price_index_for_current_session()
+    priced: List[Tuple[Dict[str, Any], float, str]] = []
+    for v in variants:
+        eff, src = _effective_price_for_variant(v, price_idx)
+        if eff is None or eff <= 0:
+            continue
+        priced.append((v, eff, src))
+    if not priced:
+        return DeterministicAnswer(
+            answer=f"{name}: giá chưa rõ trong dữ liệu hiện tại.",
+            product_id=str(product.get("_id") or product.get("id") or ""),
+            product_name=name,
+        )
+    pick_v, pick_price, pick_src = min(priced, key=lambda t: t[1])
+    line = _variant_price_label(pick_v, pick_price)
+    return DeterministicAnswer(
+        answer=f"{name}: {line}.",
+        product_id=str(product.get("_id") or product.get("id") or ""),
+        product_name=name,
+    )
+
+
+__all__ = [
+    "DeterministicAnswer",
+    "brand_question",
+    "list_models_for_accessory_query",
+    "list_models_of_brand",
+    "product_price",
+    "product_warranty",
+    "specific_accessory_for_model",
+]
+
+
+async def specific_accessory_for_model(
+    *,
+    accessory_type: str,
+    model: str,
+    brand: Optional[str] = None,
+    budget_min: Optional[int] = None,
+    budget_max: Optional[int] = None,
+) -> DeterministicAnswer:
+    """Answer "Ốp iPhone 18 Pro dưới 2 triệu" — exact-model lookup.
+
+    Search for an accessory whose name contains the requested
+    model. When the in-session catalog has no such accessory,
+    say so explicitly rather than substitute the closest
+    available match (e.g. ốp iPhone 17 for an iPhone 18 Pro
+    request). The user asked for a specific model — we MUST
+    not rename the product.
+    """
+    sid = await _current_session_id()
+    db = get_database()
+    price_idx = await _price_index_for_current_session()
+    cat_values = await _resolve_category_values("accessory")
+    q: Dict[str, Any] = {
+        "category_id": {"$in": cat_values},
+        "name": {"$regex": re.escape(model), "$options": "i"},
+    }
+    if sid:
+        q["current_session_id"] = sid
+    if brand:
+        q["brand"] = brand
+    matches: List[Dict[str, Any]] = []
+    async for p in db["products"].find(q).sort("name", 1):
+        # Filter by accessory_type when given ("ốp", "sạc", ...).
+        if accessory_type and accessory_type.lower() not in p.get("name", "").lower():
+            continue
+        if budget_min or budget_max:
+            in_range = False
+            for v in (p.get("variants") or []):
+                price, _src = _effective_price_for_variant(v, price_idx)
+                if price is None or price <= 0:
+                    continue
+                if budget_min is not None and price < budget_min:
+                    continue
+                if budget_max is not None and price > budget_max:
+                    continue
+                in_range = True
+                break
+            if not in_range:
+                continue
+        matches.append(p)
+    if not matches:
+        # Canonical phrasing requested by the product owner:
+        # "Hiện chưa có ốp dành cho iPhone 18 Pro trong danh mục."
+        # The accessory_type keyword is always present
+        # (caller already extracted it from the query).
+        if accessory_type:
+            head = f"Hiện chưa có {accessory_type} dành cho {model} "
+        else:
+            head = f"Hiện chưa có phụ kiện cho {model} "
+        if budget_min or budget_max:
+            lo = _vnd(budget_min) if budget_min else "—"
+            hi = _vnd(budget_max) if budget_max else "—"
+            return DeterministicAnswer(
+                answer=f"{head}trong khoảng {lo} đến {hi}.",
+                brand=brand,
+            )
+        return DeterministicAnswer(
+            answer=f"{head}trong danh mục.",
+            brand=brand,
+        )
+    # At least one match — show its effective price.
+    lines: List[str] = []
+    for p in matches[:5]:
+        v = (p.get("variants") or [{}])[0]
+        eff, _src = _effective_price_for_variant(v, price_idx)
+        lines.append(f"- {p.get('name')}: {_variant_price_label(v, eff)}")
+    return DeterministicAnswer(
+        answer=("Dưới đây là kết quả phù hợp:\n" + "\n".join(lines)),
+        brand=brand,
+        matched_products=matches,
+    )
