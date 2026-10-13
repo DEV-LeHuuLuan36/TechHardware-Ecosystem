@@ -54,6 +54,7 @@ class ContextBuild:
     #: F-block text cannot silently disable the guard. Stored as
     #: plain dicts so they survive MongoDB round-trips.
     F_pricing_results: List[Dict[str, Any]] = field(default_factory=list)
+    budget_no_match: bool = False
     created_at: datetime = field(default_factory=datetime.utcnow)
     id: Optional[str] = None
 
@@ -78,6 +79,7 @@ class ContextBuild:
             "user_tokens": self.user_tokens,
             "policy_snapshots": list(self.policy_snapshots),
             "F_pricing_results": list(self.F_pricing_results),
+            "budget_no_match": bool(self.budget_no_match),
             "created_at": self.created_at,
         }
 
@@ -109,6 +111,7 @@ def build_metadata(
     build_latency_ms: int,
     policy_snapshots: Optional[List[Dict[str, Any]]] = None,
     F_pricing_results: Optional[List[Dict[str, Any]]] = None,
+    budget_no_match: bool = False,
 ) -> ContextBuild:
     """Construct a ContextBuild in memory without writing to the DB."""
 
@@ -147,6 +150,7 @@ def build_metadata(
         user_tokens=int(user_tokens),
         policy_snapshots=list(policy_snapshots or []),
         F_pricing_results=list(F_pricing_results or []),
+        budget_no_match=bool(budget_no_match),
     )
 
 

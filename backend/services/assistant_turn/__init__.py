@@ -1,45 +1,36 @@
-"""services.assistant_turn — Agent 3's unified business turn service.
+"""services.assistant_turn — unified business turn service.
 
-The assistant answer pipeline used to live inline in
-:mod:`api.v1.assistant`. Agent 3 owns the business logic (greeting
-detection, overview counting, intent classification, pre-pricing
-clarification, code-based pricing, fact-grounding guard, 16k
-budget assembly) and exposes it through the two entry points
-declared in this package:
+The assistant answer pipeline lives in two halves:
 
-* :func:`services.assistant_turn.turn.prepare_turn` — the
-  read-only first half of the pipeline. Loads the snapshot,
-  classifies the user query, runs the overview / smalltalk
-  short-circuits, resolves follow-ups, computes clarification
-  needs, and returns a :class:`PreparedTurn` describing what the
-  LLM would have to answer.
-* :func:`services.assistant_turn.turn.answer_turn` — the
-  second half. Takes the LLM's draft answer, runs the
-  fact-grounding guard, attaches the citations, persists the
-  message, updates the conversation state, and returns the
-  final :class:`AssistantAskResponse` (or a stream of SSE events
-  for the streaming endpoint).
+* :func:`services.assistant_turn.turn.prepare_turn` — the read-only
+  first half. Loads the snapshot, classifies the user query, runs
+  the overview / smalltalk short-circuits, resolves follow-ups,
+  computes clarification needs, and returns a :class:`PreparedTurn`
+  describing what the LLM would have to answer.
+* :func:`services.assistant_turn.turn.answer_turn` — the second
+  half. Takes the LLM's draft answer, runs the fact-grounding
+  guard, attaches the citations, persists the message, updates
+  the conversation state, and returns the final
+  :class:`AssistantAskResponse` (or a stream of SSE events for the
+  streaming endpoint).
 
 The :mod:`api.v1.assistant` route layer keeps the SSE envelope
 construction, the queue wiring, and the request-id / idempotency
-replay logic — that is Agent 4's contract surface. Agent 4 calls
-:func:`prepare_turn` and :func:`answer_turn` instead of
-duplicating the business logic, and there is exactly one source
-of truth for every business decision.
+replay logic — it calls :func:`prepare_turn` and :func:`answer_turn`
+instead of duplicating the business logic, so there is exactly one
+source of truth for every business decision.
 
 Sub-modules
 ===========
 
-* :mod:`.intents`      — Vietnamese intent classification.
-* :mod:`.smalltalk`    — pure-greeting / pure-gratitude detection.
-* :mod:`.overview`     — code-based catalogue counts.
-* :mod:`.clarification`— pre-pricing variant clarification.
-* :mod:`.pricing`      — code-based pricing (VND integer math).
-* :mod:`.guard`        — fact-grounding guard against the snapshot.
+* :mod:`.intents`        — Vietnamese intent classification.
+* :mod:`.smalltalk`      — pure-greeting / pure-gratitude detection.
+* :mod:`.overview`       — code-based catalogue counts.
+* :mod:`.clarification`  — pre-pricing variant clarification.
+* :mod:`.pricing`        — code-based pricing (VND integer math).
+* :mod:`.guard`          — fact-grounding guard against the snapshot.
 * :mod:`.context_budget` — 16k budget assembly + sanity check.
-* :mod:`.turn`         — the prepare_turn / answer_turn entry points.
-
-See ``HANDOFF_AGENT3.md`` (backend root) for the Agent 4 contract.
+* :mod:`.turn`           — the prepare_turn / answer_turn entry points.
 """
 from __future__ import annotations
 

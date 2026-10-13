@@ -193,10 +193,10 @@ export const contextAPI = {
 
                                                     
                                                                    
-// T4.3-S1 — simpler marketing form. One target product, optional topic.
-// Backend keeps backward compatibility for the old shape (legacy clients
-// that still send ``selected_product_ids`` + ``channel`` + ``source_query``
-// continue to work; they are forwarded as-is).
+// Marketing form. One target product, optional topic.
+// Backend keeps backward compatibility for the old shape (legacy
+// clients that still send ``selected_product_ids`` + ``channel`` +
+// ``source_query`` continue to work; they are forwarded as-is).
 export const contentAPI = {
   consult: (data: {
     content_type:

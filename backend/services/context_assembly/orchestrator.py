@@ -40,6 +40,11 @@ class ContextBuildOptions:
     B_eff_override: Optional[int] = None          # only for tests
     force_mode: Optional[str] = None              # only for tests
     persist: bool = True                          # skip DB write in unit tests
+    #: True when this turn is a follow-up price confirmation
+    #: ("Giá 8tr à?") rather than a new budget-constrained search.
+    #: Set by the assistant orchestrator after consulting the
+    #: conversation state. Pure extractor cannot decide this safely.
+    is_followup_budget: bool = False
 
 async def _load_snapshot() -> Dict[str, Any]:
     snapshot = await knowledge_builder.get_latest()
@@ -144,6 +149,13 @@ async def build_context(options: ContextBuildOptions) -> ContextBuild:
 
     # ---- Stage 1: extract
     entities: Entities = extract(options.query)
+    # Pure extractor cannot tell "Giá 8tr à?" (follow-up) from
+    # "Có iPhone nào dưới 8tr?" (new search) without conversation
+    # state. The orchestrator's assistant caller passes
+    # ``is_followup_budget`` on the options; reflect it onto the
+    # entities so the collector's budget-filter path sees it.
+    if options.is_followup_budget:
+        entities.is_followup_budget = True
     if not entities.has_signal:
         build = _NO_DATA_build(options.query)
         build.build_latency_ms = int((time.perf_counter() - t0) * 1000)
@@ -157,17 +169,40 @@ async def build_context(options: ContextBuildOptions) -> ContextBuild:
     snapshot = await _load_snapshot()
 
     # ---- Stage 3: collect
+    # Resolve the *current DOCX session id* — NOT the knowledge
+    # snapshot _id. The snapshot was BUILT from that DOCX session but
+    # they are different rows in different collections:
+    #   * knowledge_snapshots._id == 6ace0fcc... (per-snapshot id)
+    #   * docx_sessions._id       == 6acbdb5f... (current session id)
+    # The product filter on ``current_session_id`` references the
+    # docx_sessions id, so we MUST read it directly from
+    # ``docx_sessions`` and pass THAT value through. Passing the
+    # snapshot._id would have matched zero products (no product
+    # carries the snapshot _id on its ``current_session_id`` field).
+    from core.database import get_database
+    current_docx_session: Optional[Dict[str, Any]] = None
+    try:
+        current_docx_session = await get_database()["docx_sessions"].find_one(
+            {"status": "Current"}
+        )
+    except Exception:
+        current_docx_session = None
+    if not current_docx_session:
+        # No current session — surface a clear data-state error instead
+        # of silently falling back to "unfiltered" (which would
+        # re-introduce out-of-session products like OPPO Find X8 Pro).
+        raise SnapshotNotBuilt(
+            "no DOCX session with status='Current' exists; rebuild the "
+            "knowledge snapshot after approving a session before "
+            "calling /api/v1/assistant/ask"
+        )
+    effective_session_id: str = str(current_docx_session.get("_id") or "")
     plan_in: CollectionPlan = await collect(
         snapshot=snapshot,
         entities=entities,
-        # Use the SAME real BPE counter as :func:`build_metadata` so
-        # F/R/P/D ``token_count`` values are in the same units as the
-        # final ``tokens_used``. Heuristic len/4 was good enough for
-                                                      
-        # ``tokens(C) <= B_eff`` invariant once ``C`` is counted
-        # with a real BPE downstream.
         count_tokens=LocalLlamaTokenizer.count,
         product_keywords_hint=options.product_keywords,
+        current_session_id=effective_session_id,
     )
 
     if not plan_in.has_signal and not plan_in.F:
@@ -245,6 +280,12 @@ async def build_context(options: ContextBuildOptions) -> ContextBuild:
         F_pricing_results=[
             _pricing_result_to_dict(p) for p in (build_plan.F_pricing_results or [])
         ],
+        # fix — propagate the budget_no_match flag so the turn
+        # orchestrator can short-circuit to a deterministic answer
+        # without going through the LLM (which would otherwise pick
+        # a product from the full-context that violates the user's
+        # stated price range).
+        budget_no_match=bool(getattr(build_plan, "budget_no_match", False)),
     )
     if options.persist:
         await persist(build)

@@ -1,4 +1,4 @@
-"""T5.1 evidence: verify the assistant / cursor API contracts against real DB data."""
+"""evidence: verify the assistant / cursor API contracts against real DB data."""
 from __future__ import annotations
 
 import asyncio
@@ -56,7 +56,7 @@ async def main():
         "policy_snapshots": [{
             "policy_id": "POL-SI-BAC",
             "version_no": 1,
-            "title": "Chiet khau si theo so luong (T2.1b)",
+            "title": "Chiet khau si theo so luong",
             "tiers": original_tiers,
             "approved_at": datetime(2026, 1, 1, 0, 0, 0),
         }],

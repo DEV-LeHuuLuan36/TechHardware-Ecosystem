@@ -1,6 +1,3 @@
-
-
-
 from __future__ import annotations
 
 import re
@@ -8,15 +5,14 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import List, Optional
 
-
 class IntentKind(str, Enum):
     """Why is the user asking? Drives which facts the F-block needs."""
 
-    COMPATIBILITY = "compatibility"                       
-    PRICING = "pricing"                                                 
-    WARRANTY = "warranty"                                    
-    STOCK = "stock"                                          
-    ACCESSORY = "accessory"                                          
+    COMPATIBILITY = "compatibility"
+    PRICING = "pricing"
+    WARRANTY = "warranty"
+    STOCK = "stock"
+    ACCESSORY = "accessory"
     UNKNOWN = "unknown"
 
 
@@ -29,15 +25,34 @@ class Entities:
     qty: int = 1
     intents: List[IntentKind] = field(default_factory=lambda: [IntentKind.UNKNOWN])
     raw_query: str = ""
-                                                                  
+
     #: (e.g. "256GB", "512GB", "1TB"). The collector uses these to
     #: narrow a build_item to the matching variant_sku so the F-block
     #: prices the EXACT variant instead of the first positive one.
     storage: List[str] = field(default_factory=list)
-                                                               
-                                                                        
-    #: resolution. Empty when the user did not mention a color.
+
+    #: Color mentions for variant resolution. Empty when the user
+    #: did not mention a color.
     colors: List[str] = field(default_factory=list)
+
+    #: Budget constraints in VND. ``budget_min`` and ``budget_max`` are
+    #: both None when the query carries no budget signal. The collector
+    #: uses these to filter the R-block products and ensure the LLM
+    #: cannot pick a product outside the user's stated range.
+    #: ``budget_min`` = floor of the lower bound (None = no lower bound).
+    #: ``budget_max`` = ceiling of the upper bound (None = no upper bound).
+    budget_min: Optional[int] = field(default=None)
+    budget_max: Optional[int] = field(default=None)
+
+    #: True when the budget was inferred from a follow-up question like
+    #: "Giá 8tr à?" — the user is confirming the price, not setting a
+    #: filter. When True the collector must NOT apply the budget filter
+    #: (it would exclude the already-confirmed active product from R-block).
+    is_followup_budget: bool = field(default=False)
+
+    @property
+    def has_budget(self) -> bool:
+        return self.budget_min is not None or self.budget_max is not None
 
     @property
     def has_signal(self) -> bool:
@@ -54,13 +69,11 @@ class Entities:
         if any(i != IntentKind.UNKNOWN for i in self.intents):
             return True
         # A product keyword recognised by our generic-noun regex is
-                                                                  
+        # strong enough signal.
         return any(self._is_real_product_keyword(k) for k in self.product_keywords)
 
     @staticmethod
     def _is_real_product_keyword(keyword: str) -> bool:
-
-
         from services.context_assembly.extractor import _GENERIC_NOUNS
         return bool(_GENERIC_NOUNS.fullmatch(keyword.lower()))
 
@@ -99,6 +112,7 @@ def _strip_diacritics_local(s: str) -> str:
         return ""
     return "".join(DIACRITICS_MAP.get(ch, ch) for ch in s)
 
+
 #: Quantity phrased in Vietnamese sales style.
 _QTY_PATTERNS = [
     re.compile(r"\b(\d{1,5})\s*(chiếc|bộ|cái|sp|sản\s*phẩm|máy|đôi)\b", re.IGNORECASE),
@@ -124,7 +138,7 @@ _INTENT_KEYWORDS: dict = {
     IntentKind.ACCESSORY: ["ốp", "cáp", "sạc", "dây đeo", "adapter", "tai nghe", "bao da"],
 }
 
-                                                                             
+
 _PRODUCT_STOPWORDS = {
     "có", "không", "là", "của", "và", "một", "những", "cái", "chiếc", "bộ",
     "cho", "tôi", "mình", "em", "anh", "chị", "bạn", "khách", "hàng",
@@ -146,7 +160,7 @@ _PRODUCT_STOPWORDS = {
 _GENERIC_NOUNS = re.compile(
     r"\b(iphone|ipad|macbook|laptop|watch|dong_ho|đồng\s*hồ|tai\s*nghe|"
     r"ốp|sạc|cáp|dây\s*đeo|máy\s*tính|điện\s*thoại|máy\s*tính\s*bảng|"
-    r"galaxy|samsung|xiaomi|oppo|vivo|honor|redmi|realme|"
+    r"galaxy|samsung|xiaomi|oppo|vivo|honor|redmi|realme|find|"
     r"apple|airpods|buds|tai\s*nghe\s*không\s*dây|"
     # Model numbers — single token like "17", "16", "S26", "A55",
     # "Reno 12", "Note 14", "V70", "FE", "Ultra", "Pro", "Plus",
@@ -161,16 +175,35 @@ _GENERIC_NOUNS = re.compile(
     re.IGNORECASE,
 )
 
-                                                               
+
 #: Match the same set of units the variant catalog uses (GB, TB).
 #: We tolerate optional whitespace between value and unit so "1 TB"
-#: and "1TB" both match.
+#: and "1TB" both match. We also accept the common typo "256gf"
+#: (a swapped-keyboard user input) so a bare "256gf" is still
+#: recognised as a storage token and the conversation resolver
+#: can promote it to the right variant. ``group(2)`` carries the
+#: canonical unit (GB / TB / MB) so the rest of the pipeline
+#: (collector, F-block, conversation state) sees a normalised
+#: label like ``"256GB"`` regardless of how the user typed it.
 _STORAGE_RE = re.compile(
-    r"\b(\d{1,4})\s*(GB|TB|MB)\b",
+    r"\b(\d{1,4})\s*(gf|tf|mf|gb|tb|mb|kb)\b",
     re.IGNORECASE,
 )
 
-                                                             
+#: Map typo unit spellings to their canonical form. Keys are
+#: lowercased so the lookup is case-insensitive regardless of
+#: whether ``_STORAGE_RE`` is matched with IGNORECASE.
+_STORAGE_UNIT_NORMALIZE = {
+    "gf": "GB",
+    "gb": "GB",
+    "tf": "TB",
+    "tb": "TB",
+    "mf": "MB",
+    "mb": "MB",
+    "kb": "KB",
+}
+
+
 #: We keep the set small and Vietnamese-canonical: the variants catalog
 #: uses these spellings. New colours can be added here without touching
 #: the rest of the pipeline.
@@ -186,13 +219,149 @@ _COLOR_RE = re.compile(
 )
 
 
+# ---------------------------------------------------------------------------
+# Budget detection
+# ---------------------------------------------------------------------------
+
+#: Patterns for Vietnamese budget expressions.
+#: Order matters: try the most specific patterns first so the
+#: "tầm X" → ±10% approx pattern fires BEFORE the bare "X triệu"
+#: → upper-bound pattern. The "tầm dưới" combination is treated as
+#: "upper bound" (it means "around, but no more than") so the
+#: "dưới X triệu" pattern is allowed to win when both apply.
+_BUDGET_PATTERNS = [
+    # "dưới X triệu" / "không quá X triệu" / "tối đa X triệu" → max = X*1e6
+    (re.compile(r"(?:dưới|không\s*quá|tối\s*đa|tầm\s*dưới)\s*(\d+(?:[.,]\d+)?)\s*(?:triệu|tr)\b", re.IGNORECASE), "max_vnd", 1_000_000),
+    # "trên X triệu" / "ít nhất X triệu" → min = X*1e6
+    (re.compile(r"(?:trên|ít\s*nhất|tầm\s*trên)\s*(\d+(?:[.,]\d+)?)\s*(?:triệu|tr)\b", re.IGNORECASE), "min_vnd", 1_000_000),
+    # "từ X đến Y triệu" → min = X*1e6, max = Y*1e6
+    (re.compile(r"từ\s*(\d+(?:[.,]\d+)?)\s*(?:đến|->|=)\s*(\d+(?:[.,]\d+)?)\s*(?:triệu|tr)\b", re.IGNORECASE), "range_vnd", 1_000_000),
+    # "X đến Y triệu" (no "từ")
+    (re.compile(r"(\d+(?:[.,]\d+)?)\s*(?:đến|->|=)\s*(\d+(?:[.,]\d+)?)\s*(?:triệu|tr)\b", re.IGNORECASE), "range_vnd", 1_000_000),
+    # "khoảng X triệu" / "tầm X triệu" / "rồi" → ±10% range:
+    # min = X*0.9*1e6, max = X*1.1*1e6
+    (re.compile(r"(?:khoảng|tầm|rồi)\s*(\d+(?:[.,]\d+)?)\s*(?:triệu|tr)\b", re.IGNORECASE), "approx_vnd", 1_000_000),
+    # "X triệu" / "Xtr" bare — interpret as upper bound (most common usage)
+    (re.compile(r"(?:^|\s)(\d+(?:[.,]\d+)?)\s*(?:triệu|tr)(?:\s|$|\W)", re.IGNORECASE), "max_vnd", 1_000_000),
+    # "dưới X củ" / "không quá X củ" → max = X*1e6
+    (re.compile(r"(?:dưới|không\s*quá|tối\s*đa)\s*(\d+(?:[.,]\d+)?)\s*củ\b", re.IGNORECASE), "max_vnd", 1_000_000),
+    # "X củ" bare → upper bound
+    (re.compile(r"(?:^|\s)(\d+(?:[.,]\d+)?)\s*củ(?:\s|$|\W)", re.IGNORECASE), "max_vnd", 1_000_000),
+    # "dưới X triệu đồng" / "không quá X triệu đồng"
+    (re.compile(r"(?:dưới|không\s*quá|tối\s*đa)\s*(\d+(?:[.,]\d+)?)\s*(?:triệu|triệu\s*đồng)\b", re.IGNORECASE), "max_vnd", 1_000_000),
+    # "X triệu đồng" bare
+    (re.compile(r"(?:^|\s)(\d+(?:[.,]\d+)?)\s*triệu\s*đồng(?:\s|$|\W)", re.IGNORECASE), "max_vnd", 1_000_000),
+    # "dưới X.000.000đ" / "không quá X.000.000đ"
+    (re.compile(r"(?:dưới|không\s*quá|tối\s*đa)\s*(\d[\d.,]*)\s*đ(?:\s|$|\W)", re.IGNORECASE), "max_vnd", 1),
+    # "X.000.000đ" bare
+    (re.compile(r"(?:^|\s)(\d[\d.,]*)\s*đ(?:\s|$|\W)", re.IGNORECASE), "max_vnd", 1),
+]
+
+
+def _parse_number(s: str) -> Optional[float]:
+    """Parse a Vietnamese-formatted number string to float."""
+    if not s:
+        return None
+    # Vietnamese decimal uses comma as thousands separator
+    cleaned = s.strip().replace(",", ".")
+    try:
+        return float(cleaned)
+    except ValueError:
+        return None
+
+
+def _detect_budget(text: str) -> tuple[Optional[int], Optional[int]]:
+    """Detect budget range from a Vietnamese query text.
+
+    Returns (budget_min, budget_max) in VND.
+    ``budget_min`` is None when there is no lower bound.
+    ``budget_max`` is None when there is no upper bound.
+
+    Interpretation conventions:
+    - "dưới X triệu" / "không quá X triệu" / "tối đa X triệu" → max
+    - "trên X triệu" → min
+    - "từ X đến Y triệu" / "X đến Y triệu" → min and max
+    - "tầm X triệu" / "khoảng X triệu" → ±10% range
+    - bare "X triệu" → upper bound only (most common usage)
+    """
+    budget_min: Optional[int] = None
+    budget_max: Optional[int] = None
+    # Set when an approx pattern fires so bare "X triệu" does not
+    # re-tighten the max to just the centre value.
+    approx_center: Optional[int] = None
+
+    # Walk patterns in order; keep the most specific result.
+    for pattern, kind, multiplier in _BUDGET_PATTERNS:
+        m = pattern.search(text)
+        if not m:
+            continue
+
+        if kind == "max_vnd":
+            num = _parse_number(m.group(1))
+            if num is not None:
+                candidate_max = int(num * multiplier)
+                # Keep the tighter bound.
+                # Skip if this candidate is the same as the approx centre.
+                if approx_center is not None and candidate_max == approx_center:
+                    continue
+                if budget_max is None or candidate_max < budget_max:
+                    budget_max = candidate_max
+                    # For "dưới/tối đa" patterns, reset min to None.
+                    # For bare patterns, keep any existing min.
+                    if "dưới" in m.group(0) or "không quá" in m.group(0) or "tối đa" in m.group(0):
+                        budget_min = None
+
+        elif kind == "min_vnd":
+            num = _parse_number(m.group(1))
+            if num is not None:
+                candidate_min = int(num * multiplier)
+                if budget_min is None or candidate_min > budget_min:
+                    budget_min = candidate_min
+
+        elif kind == "range_vnd":
+            num_lo = _parse_number(m.group(1))
+            num_hi = _parse_number(m.group(2))
+            if num_lo is not None and num_hi is not None:
+                lo = int(num_lo * multiplier)
+                hi = int(num_hi * multiplier)
+                if budget_min is None or lo > budget_min:
+                    budget_min = lo
+                if budget_max is None or hi < budget_max:
+                    budget_max = hi
+
+        elif kind == "approx_vnd":
+            num = _parse_number(m.group(1))
+            if num is not None:
+                center = int(num * multiplier)
+                lo = int(center * 0.9)
+                hi = int(center * 1.1)
+                # Approx patterns set both bounds firmly; mark that a
+                # tight centre-value range has been set so the bare
+                # "X triệu" pattern does not accidentally tighten the
+                # upper bound back to just the centre (e.g. when
+                # "tầm 5 triệu" → 5.5M but bare "5 triệu" then wrongly
+                # overrides to 5M).  The bare pattern may still tighten
+                # max when its candidate is meaningfully smaller than hi.
+                approx_center = center
+                if budget_min is None or lo > budget_min:
+                    budget_min = lo
+                if budget_max is None or hi < budget_max:
+                    budget_max = hi
+
+    return budget_min, budget_max
+
+
+# ---------------------------------------------------------------------------
+# Core detection helpers
+# ---------------------------------------------------------------------------
+
+
 def _detect_storage(text: str) -> List[str]:
-
-
     out: List[str] = []
     for m in _STORAGE_RE.finditer(text):
         val = m.group(1)
-        unit = m.group(2).upper()
+        unit_raw = m.group(2).lower()
+        unit = _STORAGE_UNIT_NORMALIZE.get(unit_raw, unit_raw.upper())
         out.append(f"{val}{unit}")
     # De-duplicate while preserving order.
     seen: set = set()
@@ -211,8 +380,6 @@ def _detect_storage_candidates(text: str) -> List[str]:
 
 
 def _detect_colors(text: str) -> List[str]:
-
-
     out: List[str] = []
     seen: set = set()
     for m in _COLOR_RE.finditer(text):
@@ -280,8 +447,6 @@ def _detect_intents(text: str) -> List[IntentKind]:
 
 
 def _extract_product_keywords(text: str, *, exclude: Optional[List[str]] = None) -> List[str]:
-
-
     keywords: List[str] = []
     seen: set = set()
     exclude = set(s.lower() for s in (exclude or []))
@@ -328,6 +493,24 @@ def extract(query: str) -> Entities:
     qty = _detect_qty(raw)
     storage = _detect_storage(raw)
     colors = _detect_colors(raw)
+    budget_min, budget_max = _detect_budget(raw)
+
+    # NOTE: the budget follow-up decision is intentionally NOT made
+    # in the pure extractor. The heuristic depends on the conversation
+    # state (active product, snapshot version) which the extractor
+    # does not have access to. The assistant orchestrator computes
+    # ``is_followup_budget`` after loading the state, by checking
+    # whether the current query's budget pattern is consistent with
+    # "confirm the price of the active product" (followed by ?) vs
+    # "search by budget" (preceded by "dưới", "tìm máy", etc.).
+    # Setting it here from query text alone produced two false
+    # positives:
+    #   * "Có iPhone nào dưới 8tr?" was misread as follow-up
+    #     confirmation of an unseen product
+    #   * "Vậy tìm máy khác dưới 8tr" was misread as follow-up
+    #     confirmation of the previously rejected active product
+    # See assistant._apply_followup_budget_decision for the actual
+    # decision logic.
 
     ent = Entities(
         product_keywords=keywords,
@@ -337,6 +520,9 @@ def extract(query: str) -> Entities:
         raw_query=raw,
         storage=storage,
         colors=colors,
+        budget_min=budget_min,
+        budget_max=budget_max,
+        is_followup_budget=False,
     )
     if not ent.has_signal:
         return Entities.empty(raw_query=raw)

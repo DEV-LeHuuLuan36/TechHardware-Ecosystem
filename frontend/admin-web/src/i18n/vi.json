@@ -309,7 +309,7 @@
     "group2Title": "2 - Chất lượng câu trả lời",
     "group3Title": "3 - Hiệu năng",
     "group4Title": "4 - Chất lượng dữ liệu",
-    "group5Title": "5 - Tỷ lệ sửa nội dung AI (T4.2)",
+    "group5Title": "5 - Tỷ lệ sửa nội dung AI",
     "usageTotal": "Tổng truy vấn",
     "usageActiveUsers": "Người dùng hoạt động",
     "usageAvgPerDay": "TB / ngày",
@@ -332,7 +332,7 @@
     "perfContextSub": "/ B_eff = {b_eff}",
     "perfTtft": "TTFT",
     "perfTtftSubAvail": "TTFT: p50 {p50} / p95 {p95}",
-    "perfTtftSubMissing": "TTFT: chưa có (cần bật streaming - T0.1e)",
+    "perfTtftSubMissing": "TTFT: chưa có (cần bật streaming)",
     "dataPending": "Chờ duyệt",
     "dataPendingSub": "tài liệu",
     "dataExpired": "Hết hiệu lực / Thay thế",
@@ -359,7 +359,7 @@
     "forbidden": "Bạn không có quyền truy cập Dashboard chất lượng. Cần vai trò Sales Manager hoặc System Admin.",
     "exportError": "Xuất CSV thất bại.",
     "ttftValue": "TTFT: p50 {p50} / p95 {p95}",
-    "ttftUnavailable": "TTFT: chưa có (cần bật streaming — T0.1e)",
+    "ttftUnavailable": "TTFT: chưa có (cần bật streaming)",
     "fromDate": "Từ ngày",
     "toDate": "Đến ngày",
     "includeTest": "Gồm dữ liệu thử nghiệm",
@@ -367,7 +367,7 @@
     "g2Quality": "2 - Chất Lượng Câu Trả Lời",
     "g3Perf": "3 - Hiệu Năng",
     "g4Data": "4 - Chất Lượng Dữ Liệu",
-    "g5AiEdit": "5 - Tỷ Lệ Sửa Nội Dung AI (T4.2)"
+    "g5AiEdit": "5 - Tỷ Lệ Sửa Nội Dung AI"
   },
   "documents": {
     "title": "Tài liệu & Parser",

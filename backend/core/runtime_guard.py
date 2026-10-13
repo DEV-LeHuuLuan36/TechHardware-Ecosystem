@@ -100,7 +100,7 @@ class RuntimeGuardMiddleware:
         env_value = os.environ.get("ENV", "").strip() or settings.ENV
         if env_value == "prod" and not _is_loopback(server_host):
             _logger.error(
-                "T5.4 runtime guard rejected request: ENV=prod but server "
+                "runtime guard rejected request: ENV=prod but server "
                 "host is %r (not loopback). Refusing to serve.", server_host
             )
             response = _error_envelope(
@@ -134,7 +134,7 @@ class RuntimeGuardMiddleware:
             path = _path_only(scope)
             if not _is_tunnel_allowed(method, path):
                 _logger.warning(
-                    "T5.4 tunnel allowlist rejected %s %s for client %s",
+                    "tunnel allowlist rejected %s %s for client %s",
                     method, path, cf_ip,
                 )
                 response = _error_envelope(

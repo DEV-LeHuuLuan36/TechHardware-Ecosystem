@@ -16,7 +16,7 @@ markitdown[all]>=0.0.1a4
 pytest>=8.0.0
 pytest-asyncio>=0.23.0
 jsonschema>=4.23.0
-# T3.1 — Context Assembly Algorithm: BM25 + Vietnamese tokenisation.
+# Context Assembly Algorithm: BM25 + Vietnamese tokenisation.
 # rank_bm25 is intentionally NOT used — the corpus is small (<1000
 # segments in the worst case) and a pure-Python BM25 keeps the
 # dependency surface minimal. underthesea provides Vietnamese word

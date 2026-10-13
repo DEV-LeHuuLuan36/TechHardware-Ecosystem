@@ -142,10 +142,7 @@ async def get_context_for_message(
     if not ctx_id:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail=(
-                f"message {message_id!r} has no context_build_id "
-                "(NO_DATA or created before T4.4)"
-            ),
+            detail=f"Không có dữ liệu ngữ cảnh cho tin nhắn {message_id!r}.",
         )
 
     # Step 2: load the ContextBuild.

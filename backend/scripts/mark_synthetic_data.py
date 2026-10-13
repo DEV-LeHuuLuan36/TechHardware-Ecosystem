@@ -116,7 +116,7 @@ def main() -> None:
     msgs_marked += res.modified_count
 
     # Heuristic C: messages whose content contains synthetic markers
-    # (some T0.1c verify scripts left these in with no test marker).
+    # (some verify scripts left these in with no test marker).
     res = db["messages"].update_many(
         {
             "source": {"$exists": False},

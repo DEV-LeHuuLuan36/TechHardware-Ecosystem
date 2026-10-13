@@ -1,4 +1,4 @@
-"""T5.2 evidence: standalone HTTP verifier for the Quality Dashboard metrics."""
+"""evidence: standalone HTTP verifier for the Quality Dashboard metrics."""
 
 
 
@@ -52,7 +52,7 @@ async def main() -> None:
     from_iso = fr.strftime("%Y-%m-%dT%H:%M:%S")
     to_iso = to.strftime("%Y-%m-%dT%H:%M:%S")
 
-    print(f"=== T5.2 Dashboard Verification ===")
+    print(f"=== Dashboard Verification ===")
     print(f"Period: {from_iso} -> {to_iso}")
     print(f"Database: tech_hardware_db (real data only)")
 

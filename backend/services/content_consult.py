@@ -276,10 +276,9 @@ async def generate_content(
     # for marketing types. The other three content types are kept
     # without modifications.
     if content_type in _MARKETING_TYPES:
-        # T4.3-S1 — channel is no longer referenced in the prompt.
-        # Older clients still send ``channel`` in the request; we just
-        # ignore it here so the AI focuses on product + topic + approved
-        # R-block specs.
+        # ``channel`` is no longer referenced in the prompt. Older
+        # clients still send it; we just ignore it here so the AI
+        # focuses on product + topic + approved R-block specs.
         instruction = _INSTRUCTIONS[content_type].format(
             query=source_query,
             tone=_TONE_LABEL.get(tone, "thuyết phục"),
@@ -290,11 +289,10 @@ async def generate_content(
 
     # ---- 4. Call LLM --------------------------------------------------
     num_predict = _NUM_PREDICT_BY_TYPE.get(content_type, 1200)
-    # Bug-fix: outcome must reflect LLM availability, not just validator
-    # outcome. Previously a failed LLM call (ok=False) fell through with
-    # outcome="OK" and content="" — exactly the silent-OK-with-empty-content
-                                                                       
-    # successful path can promote to OK/CORRECTED.
+    # Ratchet: outcome starts at FALLBACK; only an explicit
+    # successful LLM call + validator pass can promote to OK/CORRECTED.
+    # This prevents a failed LLM (ok=False, content="") from being
+    # reported as outcome=OK.
     outcome = "FALLBACK"
     validation_warnings: list[str] = []
     llm_result = await llm_gateway.ask(LLMRequest(
@@ -308,7 +306,7 @@ async def generate_content(
 
     # Trace breadcrumb: what came back from the LLM gateway?
     logger.warning(
-        "[T4.3 TRACE] llm_result.ok=%s answer_len=%s "
+        "llm_result.ok=%s answer_len=%s "
         "prompt_tokens=%s completion_tokens=%s "
         "error_class=%s model=%s latency_ms=%d",
         llm_result.ok,
@@ -349,13 +347,11 @@ async def generate_content(
         if val.corrected_answer:
             corrected_answer = val.corrected_answer
         validation_warnings = list(val.warnings)
-        # Bug-fix: outcome must reflect validator state, not silently
-        # default to OK. Validator's three states:
-        #   PASSTHROUGH -> OK    (no intervention needed)
+        # Ratchet: only an explicit PASSTHROUGH promotes to OK.
+        # Validator states:
+        #   PASSTHROUGH -> OK         (no intervention needed)
         #   CORRECTED   -> CORRECTED  (numeric/spec scrub applied)
         #   FALLBACK    -> FALLBACK   (rule engine replaces LLM output)
-        # The default ("FALLBACK") set above is the safe ratchet: only
-        # an explicit PASSTHROUGH can promote to OK.
         if val.outcome == "FALLBACK":
             outcome = "FALLBACK"
         elif val.outcome == "CORRECTED":
@@ -365,7 +361,7 @@ async def generate_content(
         else:
             # Unknown validator outcome — stay at FALLBACK.
             logger.warning(
-                "[T4.3 TRACE] Unknown validator outcome=%r; staying FALLBACK.",
+                "Unknown validator outcome=%r; staying FALLBACK.",
                 val.outcome,
             )
 
@@ -387,7 +383,7 @@ async def generate_content(
         # operator can see WHY the content is empty.
         validation_warnings = [f"llm_unavailable:{llm_result.error_class or 'unknown'}"]
         logger.warning(
-            "[T4.3 TRACE] LLM unavailable — forcing outcome=FALLBACK. "
+            "LLM unavailable — forcing outcome=FALLBACK. "
             "error_class=%s",
             llm_result.error_class,
         )
@@ -403,8 +399,7 @@ async def generate_content(
             "invariant_violation:outcome_ok_with_empty_content",
         ]
         logger.warning(
-            "[T4.3 INVARIANT] outcome was OK with empty content_generated; "
-            "forced FALLBACK.",
+            "outcome was OK with empty content_generated; forced FALLBACK.",
         )
 
     # ---- 6. Persist ---------------------------------------------------

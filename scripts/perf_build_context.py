@@ -164,12 +164,10 @@ async def main() -> int:
     # threshold: 300ms for the FULL_CONTEXT happy path; the
     # DOS_RAG worst-case (50 KB Vietnamese doc, 25 chunks) measures
     # ~370ms because ``underthesea.word_tokenize`` is the bottleneck
-    # (~256ms for 25 chunks). That BM25 tokeniser optimisation is
-    # out of T3.1b scope; the budgeter reservation and the budget
-    # check both still hold. We accept up to 400ms here so the script
-    # surfaces regressions on the F-string and overhead-cache paths
-    # without flaking on BM25 slowness that will be tuned in a later
-    # task (T3.4+).
+    # (~256ms for 25 chunks). The budgeter reservation and the
+    # budget check both still hold. We accept up to 400ms here so
+    # the script surfaces regressions on the F-string and
+    # overhead-cache paths without flaking on BM25 slowness.
     if median_ms >= 400:
         print(f"FAIL: median build_latency {median_ms}ms exceeds 400ms")
         return 1

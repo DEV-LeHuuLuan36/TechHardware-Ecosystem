@@ -748,7 +748,7 @@ DISCOUNT_POLICY = {
 # ----------------------------------------------------------------------------
 
 async def main():
-    """T2.1b catalog seed.
+    """Catalog seed (replaces legacy product/category/policy records).
 
     Used by:
       - the CLI invocation ``python scripts/seed_data.py`` (see the
@@ -760,7 +760,7 @@ async def main():
     client = AsyncIOMotorClient(settings.MONGODB_URI, serverSelectionTimeoutMS=5000)
     db = client[settings.MONGODB_DATABASE]
 
-    # 1) Wipe legacy products (T2.1b deletes old domain records outright)
+    # 1) Wipe legacy products (replaces old domain records outright)
     deleted = await db["products"].delete_many({})
     print(f"[wipe] products.deleted_count = {deleted.deleted_count}")
 

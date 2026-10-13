@@ -276,8 +276,7 @@ def render_summary_text(s: CatalogueSummary) -> str:
     """Return the canonical Vietnamese one-paragraph summary.
 
     The text is deterministic — the LLM is NOT used to format the
-    overview. Agent 3 owns this string so the FE renders the same
-    answer every time regardless of model temperature.
+    overview.
     """
     if s.is_empty:
         return (

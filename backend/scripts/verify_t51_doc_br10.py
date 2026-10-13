@@ -1,4 +1,4 @@
-"""T5.1 evidence: verify BR-10 for documents via HTTP calls against the live app."""
+"""evidence: verify BR-10 for documents via HTTP calls against the live app."""
 
 
 
@@ -68,7 +68,7 @@ async def main():
     version_id_v3 = ObjectId()
     await db["document_versions"].insert_one({
         "_id": version_id_v3,
-        "document_id": doc_id_str,    # STRING per T1.2 schema
+        "document_id": doc_id_str,    # STRING per document schema
         "version_no": 3,
         "title": "Chinh sach bao hanh T51",
         "content_text": "Bao hanh 12 thang chinh hang.",

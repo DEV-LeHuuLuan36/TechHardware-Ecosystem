@@ -1,4 +1,4 @@
-"""T5.3 evidence: verify a fresh install end-to-end on a disposable database."""
+"""evidence: verify a fresh install end-to-end on a disposable database."""
 
 
 
@@ -127,8 +127,8 @@ def _ask(token: str, query: str) -> str:
 def _run_seed() -> None:
     """Invoke the three official seed scripts in order, against the
     same ``MONGODB_DATABASE`` we are about to verify. Each must exit 0.
-    Seed 1 = catalog (T2.1b). Seed 2 = 4 RBAC users (T5.3). Seed 3 =
-    knowledge ingest via T1.2 lifecycle (T2.1b/c2).
+    Seed 1 = catalog. Seed 2 = 4 RBAC users. Seed 3 =
+    knowledge ingest.
     """
     for script in ("seed_data.py", "seed_users.py", "ingest_knowledge.py"):
         path = PROJECT_ROOT / "scripts" / script
@@ -157,7 +157,7 @@ def main() -> int:
     # --- Phase 0: ensure the DB has catalog + users + knowledge snapshot.
     _run_seed()
 
-    # --- Phase 1: 4x login -------------------------------------------------
+    # --- Phase 1: 4x login ---------------------------------------------
     tokens: dict[str, str] = {}
     t0 = time.perf_counter()
     for username, password in USERS:
@@ -171,7 +171,7 @@ def main() -> int:
     login_elapsed = time.perf_counter() - t0
     print(f"[login] 4/4 OK in {login_elapsed:.2f}s")
 
-    # --- Phase 2: scenario -> expect price in answer ----------------------
+    # --- Phase 2: scenario -> expect price in answer --------------------
     sysadmin_token = tokens["sysadmin"]
     print(f"[scenario] query={SCENARIO_QUERY!r}")
     t1 = time.perf_counter()

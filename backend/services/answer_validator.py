@@ -92,6 +92,51 @@ _PERCENT_RE = re.compile(r"(?<![\w/])(\d+(?:[.,]\d+)?)\s*%")
 def _normalize_ws(s: str) -> str:
     return re.sub(r"\s+", " ", s or "").strip()
 
+#: Patterns of internal labels / scaffolding that the LLM sometimes
+#: echoes back. Stripping them keeps the answer user-facing only.
+_INTERNAL_LABEL_PATTERNS: tuple[str, ...] = (
+    # Block markers: BẢNG SẢN PHẨM (R), TÀI LIỆU (D), CHÍNH SÁCH (P)
+    r"===\s*[A-ZÀÁẠẢÃÂẦẤẬẨẪĂẰẮẶẲẴÈÉẸẺẼÊỀẾỆỂỄĐÌÍỊỈĨÒÓỌỎÕÔỒỐỘỔỖƠỜỚỢỞỠÙÚỤỦŨƯỪỨỰỬỮỲÝỴỶỸ][^=\n]{0,80}\([RDFP]\)\s*===",
+    # Bare marker names without the === brackets
+    r"\bB[ẢA]NG\s+S[ẢA]N\s+PH[ẨA]M\s*\(R\)",
+    r"\bT[ÀA]I\s+LI[ỆE]U\s*\(D\)",
+    r"\bCH[ÍI]NH\s+S[ÁA]CH\s*(?:ĐANG\s+HI[ỆE]U\s+L[ỰU]C\s*)?\(P\)",
+    r"\bR-block\b",
+    # "Câu hỏi của bạn là..." style headers
+    r"C[âa]u\s+h[ỏo]i\s+c[ủu]a\s+b[ạa]n\s+l[àa]\s*[:\-–]?\s*",
+    r"Đ[ểe]\s+tr[ảa]\s+l[ờo]i\s+c[âa]u\s+h[ỏo]i\s+n[àa]y\s*[,.]?\s*",
+    r"T[ừu]\s+kh[oó]a\s+n[àa]y\s+c[óo]\s+th[ểe]\s+[áa]m\s+ch[ỉi]\s*",
+    r"T[ôo]i\s+s[ẽe]\s+tr[ảa]\s+l[ờo]i\s+nh[ưu]\s+sau\s*[:\-–]?\s*",
+    r"Đ[âa]y\s+l[àa]\s+c[âa]u\s+tr[ảa]\s+l[ờo]i\s*[:\-–]?\s*",
+    # TTS / role scaffolding
+    r"^\s*assistant\s*:\s*",
+    r"^\s*Assistant\s*:\s*",
+    # "Chào khách..." script opener
+    r"^\s*Ch[àa]o\s+kh[áa]ch\s*[,!.]?\s*",
+)
+
+
+def _scrub_internal_labels(answer: str) -> str:
+    """Strip internal labels and scaffolding from the LLM answer.
+
+    The model occasionally echoes back the section markers we put
+    in the prompt ("=== BẢNG SẢN PHẨM (R) ==="), or opens with
+    a script-style "Chào khách, ..." line, or prints the user's
+    question back as a header. None of these belong in a user-
+    facing chat bubble, so we delete them. Pure textual rewrite:
+    the validator runs AFTER this so any numbers that the labels
+    used to flank are still in the answer.
+    """
+    if not answer:
+        return answer
+    out = answer
+    for pat in _INTERNAL_LABEL_PATTERNS:
+        out = re.sub(pat, "", out, flags=re.IGNORECASE | re.MULTILINE)
+    # Collapse any blank lines the deletions left behind so the
+    # answer is not visually choppy.
+    out = re.sub(r"\n{3,}", "\n\n", out)
+    return out.strip()
+
 # strip storage / size tokens from a normalised product phrase
 # before doing the R-set comparison.
 #
@@ -1380,6 +1425,15 @@ def validate_answer(
         answer, f_block_text, structured_pricing_results=pricing_results,
     )
     findings.extend(f_numeric)
+
+    # Rule 1.5 — internal label scrubber. The LLM sometimes echoes
+    # back internal block markers ("BẢNG SẢN PHẨM (R)", "TÀI LIỆU (D)",
+    # "CHÍNH SÁCH (P)", "R-block", "=== ... ===") or prints the
+    # customer's question back as a header ("Câu hỏi của bạn là...",
+    # "Để trả lời..."). These are noise — strip them so the answer
+    # is user-facing only.
+    corrected = _scrub_internal_labels(corrected)
+    findings.extend(f_numeric) if False else None  # keep linter quiet
 
     # Rule 2 — hallucinated products (warning-only — never re-writes
                                             

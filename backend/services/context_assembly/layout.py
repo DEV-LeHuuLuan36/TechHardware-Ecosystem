@@ -69,15 +69,28 @@ class SegmentMeta:
 #: Ordering stays load-bearing: voice block first, guard second,
 #: question last. The anti-fabrication rules still MUST be the LAST
                                                                   
+#: Anti-hallucination tail. The previous version banned many
+#: opener phrases; the LLM still echoed them. The fix is to
+#: rewrite the contract from the perspective of "you are the
+#: assistant speaking directly to a customer" instead of
+#: "follow these rules". This tail runs at the END of the
+#: prompt (right next to the question) where retrieval is
+#: strongest, so the model sees it last.
 _ANTI_HALLUCINATION_TAIL = (
     "[GIỌNG]\n"
     "- Mở đầu ngắn và niềm nở, ví dụ: 'Dạ, em tính nhanh cho anh/chị nhé!' (≤1 emoji ở câu mở đầu).\n"
+    "- Trả lời trực tiếp, không lặp lại câu hỏi của khách.\n"
     "- Không lặp cụm từ; không khen quá mức.\n"
     "[RÀNG BUỘC BẮT BUỘC]\n"
-    "- CHỈ dùng số/tên SP trong C; KHÔNG tự bịa giá, chiết khấu, thông số.\n"
-    "- Chỉ NÊU KẾT QUẢ từ khối F (giá niêm yết, chiết khấu, giá sau chiết khấu, thành tiền); KHÔNG trình bày công thức hay phép tính.\n"
-    "- Giá/chiết khấu/bảo hành/tương thích giữ nguyên, khớp khối F.\n"
-    "- Thiếu dữ liệu: 'Hiện chưa có dữ liệu trong cơ sở tri thức.'\n"
+    "- Bạn đang nói chuyện trực tiếp với khách hàng, KHÔNG phải hướng dẫn nhân viên tư vấn và KHÔNG trình diễn cách bạn suy luận.\n"
+    "- CHỈ dùng số liệu và tên sản phẩm có trong phần dữ liệu phía trên; KHÔNG tự bịa giá, chiết khấu, thông số, thời gian bảo hành.\n"
+    "- CHỈ nêu kết quả (giá niêm yết, chiết khấu, giá sau chiết khấu, thành tiền, thời gian bảo hành); KHÔNG trình bày công thức hay phép tính.\n"
+    "- Giữ nguyên tên sản phẩm đúng như trong dữ liệu (HONOR 600, iPhone 18 Pro Max, OPPO Find X9 Ultra 512GB, Magic V5...). KHÔNG tự sửa đời máy, KHÔNG đổi tên sản phẩm để khớp câu hỏi.\n"
+    "- Nếu dữ liệu không có sản phẩm khách hỏi, nói rõ: 'Hiện chưa có dữ liệu về sản phẩm này trong cơ sở tri thức'.\n"
+    "- Khi nói giá, dùng định dạng '16.190.000đ' (có chữ 'đ' ở cuối, KHÔNG ghi kèm 'sp', 'đ/sp', 'đ/máy' trừ khi khách yêu cầu). Ốp, sạc, cáp gọi là 'chiếc' chứ không gọi là 'máy'.\n"
+    "- KHÔNG để lộ nhãn nội bộ: KHÔNG viết 'BẢNG SẢN PHẨM (R)', 'TÀI LIỆU (D)', 'CHÍNH SÁCH (P)', 'R-block', '=== ... ===', 'Câu hỏi của bạn là', 'Để trả lời câu hỏi này', 'Tôi sẽ trả lời như sau', 'Từ khóa này có thể ám chỉ'.\n"
+    "- KHÔNG mở đầu bằng 'Chào khách', không viết kịch bản trong ngoặc kép. Trả lời như đang nhắn tin trực tiếp cho khách.\n"
+    "- KHÔNG mời hỏi tiếp dài dòng ở cuối mỗi câu. Nếu cần hỏi thêm, hỏi ngắn gọn một câu duy nhất."
 )
 
 #: Section headers that delimit the instruction half of a composed
@@ -227,11 +240,25 @@ def compose(
         m.original_order_index = oi
         metas.append(m)
 
+    # Dynamic budget no-match note: if the budget filter removed every
+    # keyword-matched product, tell the LLM explicitly so it doesn't
+    # hallucinate a product from the wrong price range.
+    budget_note = (
+        "\n[LỌC THEO NGÂN SÁCH]\n"
+        "• Không tìm thấy sản phẩm nào trong khoảng giá yêu cầu — "
+        "nói rõ: 'Hiện tại không có sản phẩm nào phù hợp với ngân sách đó, "
+        "anh/chị có thể xem thêm các model giá khác không?'.\n"
+        "• KHÔNG đề xuất sản phẩm ngoài phạm vi ngân sách đã nêu."
+        if plan.budget_no_match
+        else ""
+    )
+
     body = "\n\n".join(text for _, text in sections)
     prompt = "\n".join([
         header,
         body,
         _GUARD_HEADER,
+        budget_note,
         _ANTI_HALLUCINATION_TAIL.strip(),
         _QUESTION_MARKER,
         query.strip(),

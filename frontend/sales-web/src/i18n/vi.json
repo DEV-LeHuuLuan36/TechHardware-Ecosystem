@@ -161,7 +161,7 @@
     "userBadge": "user",
     "rawSystemMeta": "{n} token · giọng nói + ràng buộc chống bịa",
     "rawUserMeta": "{n} token · dữ liệu D/R/P/F + câu hỏi",
-    "rawLegacy": "bản ghi trước T5.7 (chưa lưu riêng system/user)",
+    "rawLegacy": "bản ghi cũ (chưa lưu riêng system/user)",
     "rawLegacyToken": "{n} token",
     "rawExactNote": "đúng thứ đã gửi cho LLM",
     "tokenBarTitle": "{label}: {n} token"
@@ -210,7 +210,7 @@
     "policyTierOpen": "+",
     "policyPercent": "{pct}%",
     "contextCtaTitle": "Xem prompt đã gửi cho LLM",
-    "contextCtaSub": "ContextViewer (T4.4): hiển thị đúng nội dung đã gửi, không phải dựng lại.",
+    "contextCtaSub": "ContextViewer: hiển thị đúng nội dung đã gửi, không phải dựng lại.",
     "contextOpen": "Mở ContextViewer",
     "buildNoId": "no build",
     "contextAssembly": "context assembly",

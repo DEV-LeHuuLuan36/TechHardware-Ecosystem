@@ -72,6 +72,8 @@ class BuildPlan:
     D_tokens: int
     B_eff: int
     snapshot_version: int
+    #: True when the budget filter removed every keyword-matched product.
+    budget_no_match: bool = False
                                                                 
     #: renderer. The post-validator uses this instead of parsing
     #: the rendered text. See ``collector.CollectionPlan.F_pricing_results``.
@@ -260,6 +262,9 @@ def choose(
             # the plan so the post-validator can do VND/% matching
             # without parsing the rendered text.
             F_pricing_results=list(getattr(plan_in, "F_pricing_results", []) or []),
+            # fix — flag when the budget filter removed every keyword-matched
+            # product so the layout/prompt stage can say "no match".
+            budget_no_match=getattr(plan_in, "budget_no_match", False),
         )
 
     # DOS_RAG path.
@@ -293,6 +298,7 @@ def choose(
         snapshot_version=plan_in.snapshot_version,
         # fix — see FULL_CONTEXT branch above.
         F_pricing_results=list(getattr(plan_in, "F_pricing_results", []) or []),
+        budget_no_match=getattr(plan_in, "budget_no_match", False),
     )
 
 

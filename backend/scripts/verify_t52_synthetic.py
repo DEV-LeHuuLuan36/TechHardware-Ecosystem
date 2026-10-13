@@ -1,4 +1,4 @@
-"""T5.2 evidence: confirm the dashboard filters out synthetic and test data by default."""
+"""evidence: confirm the dashboard filters out synthetic and test data by default."""
 
 
 

@@ -495,14 +495,10 @@ class KnowledgeSnapshotVersionsResponse(BaseModel):
     latest: int | None = None
 
 
-# NOTE: The legacy ``DocumentResponse`` class used to live here with the
-                                                                        
-                                                                       
-# ``DocumentResponse`` (with ``latest_version_no`` + ``latest_status``)
-# earlier in this file. The old shape is no longer used by any router —
-# all references have been migrated to the new Document +
-# DocumentVersion response models. Keep the comment as a breadcrumb so
-# future readers don't re-add a stale version of this class.
+# The legacy ``DocumentResponse`` class used to live here with
+# ``latest_version_no`` + ``latest_status``. Routers have been
+# migrated to the Document + DocumentVersion response models;
+# do not re-add a stale version of this class.
 
 # ================= AI ASSISTANT =================
 class AIChatMessage(BaseModel):
@@ -577,8 +573,8 @@ class AssistantAskRequest(BaseModel):
         "turns. The backend will create the row on the first call "
         "and return it in every response.",
     )
-    #: T4.4-S0 §3 — request id supplied by the client (UUID hex) to
-    #: identify a single turn across retries. The same triple
+    #: request id supplied by the client (UUID hex) to identify a
+    #: single turn across retries. The same triple
     #: (user_id, conversation_id, request_id) MUST NOT produce two
     #: messages or two Ollama calls: a retry is short-circuited and
     #: the previously persisted assistant message is returned. When
@@ -647,16 +643,15 @@ class AssistantAskResponse(BaseModel):
     model_config = ConfigDict(exclude_none=True)
 
 
-# NOTE: ``citations`` is typed as ``List[Dict[str, Any]]`` here (not
+# ``citations`` is typed as ``List[Dict[str, Any]]`` (not
 # ``List[AssistantCitationDetail]``) because the model is defined
-# BEFORE ``AssistantCitationDetail`` in this file and Python's
-# ``eval_type`` can't resolve the forward reference at class-creation
-# time. The actual dict shape is enforced by the JSON Schema contract
-# and by the type-checked callers in ``backend/api/v1/assistant.py`` —
-# both pass ``AssistantCitationDetail`` instances which pydantic
-# serialises via ``model_dump``. If you need stricter typing at the
-# pydantic layer, move this class below AssistantCitationDetail and
-# switch the field type back.
+# before ``AssistantCitationDetail`` and Python can't resolve the
+# forward reference at class-creation time. The dict shape is
+# enforced by the JSON Schema contract and the type-checked callers
+# in ``backend/api/v1/assistant.py`` — they pass
+# ``AssistantCitationDetail`` instances which pydantic serialises
+# via ``model_dump``. Move this class below AssistantCitationDetail
+# and switch the field type back if you need stricter typing here.
 
 
                                                                  
@@ -753,8 +748,8 @@ class ContentConsultRequest(BaseModel):
         description="`customer_reply` = thư trả lời khách hàng; "
         "`quote_email` = báo giá số lượng lớn gửi khách doanh nghiệp; "
         "`cskh_script` = kịch bản CSKH / Zalo; "
-        "`marketing_post` = bài đăng sản phẩm (T4.3); "
-        "`marketing_description` = mô tả sản phẩm (T4.3).",
+        "`marketing_post` = bài đăng sản phẩm; "
+        "`marketing_description` = mô tả sản phẩm.",
     )
     source_query: str | None = Field(
         default=None,
@@ -764,9 +759,9 @@ class ContentConsultRequest(BaseModel):
         "``source_query`` is still accepted for backward compatibility "
         "and falls back to ``topic`` / product name when missing.",
     )
-    #: T4.3-S1 — simpler marketing form. One target product, optional
-    #: topic (gợi ý chủ đề). The AI prompt always pulls product info
-    #: from ``product_id`` and ignores any product name that may appear
+    #: Marketing form. One target product, optional topic (gợi ý chủ
+    #: đề). The AI prompt always pulls product info from
+    #: ``product_id`` and ignores any product name that may appear
     #: inside ``topic``. ``product_id`` accepts a Mongo _id OR a sku —
     #: the HTTP layer normalises to ``str(_id)`` via
     #: ``product_repo.resolve_id``.
@@ -795,7 +790,7 @@ class ContentConsultRequest(BaseModel):
                                           
     target_product_id: str | None = Field(
         default=None,
-        description="T4.3 — sản phẩm đích để validator so sánh spec. "
+        description="Sản phẩm đích để validator so sánh spec. "
         "Bắt buộc cho marketing_description; cho marketing_post nên "
         "trùng với selected_product_ids[0].",
     )
@@ -875,7 +870,7 @@ class ContentConsultResponse(BaseModel):
                                          
     spec_warnings: list[str] = Field(
         default_factory=list,
-        description="T4.3 — cảnh báo thông số bịa (BR-09). Rỗng với "
+        description="Cảnh báo thông số bịa (BR-09). Rỗng với "
         "content_type khác marketing_post/marketing_description.",
     )
     snapshot_version: int = 0
@@ -885,8 +880,8 @@ class ContentConsultResponse(BaseModel):
     )
     quote_figures: dict[str, Any] | None = Field(
         default=None,
-        description="T43-S0 §3 — Rule Engine figures echoed back for "
-        "quote_email drafts so the FE can show and re-use them.",
+        description="Rule Engine figures echoed back for quote_email "
+        "drafts so the FE can show and re-use them.",
     )
     model_config = ConfigDict(populate_by_name=True)
 

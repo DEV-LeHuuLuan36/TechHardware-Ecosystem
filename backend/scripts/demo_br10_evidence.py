@@ -56,7 +56,7 @@ async def main():
         "policy_snapshots": [{
             "policy_id": "POL-SI-BAC",
             "version_no": 1,
-            "title": "Chiết khấu sỉ theo số lượng (T2.1b)",
+            "title": "Chiết khấu sỉ theo số lượng",
             "tiers": original_tiers,
             "approved_at": datetime(2026, 1, 1, 0, 0, 0),
         }],

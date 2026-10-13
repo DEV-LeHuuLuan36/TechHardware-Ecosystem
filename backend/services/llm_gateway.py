@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import time
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
@@ -42,8 +43,16 @@ class LLMRequest:
     top_p: float = 0.9
     num_predict: int = 600
 
-                                                                
-                                                                       
+    # Stop tokens. Empty list = no custom stops (Ollama's defaults
+    # still apply). The assistant pass MUST set explicit stops so the
+    # model does not continue generating the chat-template tokens
+    # (``[INST]``, ``<<SYS>>``, ``assistant:``) as plain text. Llama
+    # 3.1 default stops are ``<|start_header_id|>`` and
+    # ``<|end_of_text|>``; we add ``<|eot_id|>`` for safety and
+    # ``assistant:`` as a guard against templates that re-emit the
+    # role label.
+    stop: Optional[List[str]] = None
+
     # flip the flag without touching the gateway code.
     stream: bool = False
 
@@ -126,6 +135,59 @@ class _PostResult:
 # Adapter
 # ---------------------------------------------------------------------------
 
+#: Tokens that mark the start of the next chat-template role. When
+#: the model leaks past ``<|eot_id|>`` (or the template's equivalent)
+#: into the next header, everything from the FIRST occurrence
+#: onward is template noise that must NOT reach the FE. Order:
+#: the most specific tokens come first so the cut is exact.
+_TEMPLATE_ARTIFACTS: tuple = (
+    "<|start_header_id|>",
+    "<|end_of_text|>",
+    "<|eot_id|>",
+    "<|begin_of_text|>",
+    "<|end_header_id|>",
+    "<|python_tag|>",
+    "<|image|>",
+    "<<SYS>>",
+    "<</SYS>>",
+    "[INST]",
+    "[/INST]",
+    "assistant:",
+    "Assistant:",
+    "assistant ：",
+)
+
+#: ``<|...|>`` / ``[INST]`` etc. can appear inside normal text
+#: (e.g. a quoted spec mentioning "<|eot_id|>" verbatim). Only
+#: treat the token as a template artifact when it is preceded
+#: by a line break or a closing punctuation character; the
+#: default chat templates always emit the token at the START of
+#: a line. This keeps the heuristic safe for in-text mentions.
+
+_TEMPLATE_ARTIFACT_RE = re.compile(
+    r"(?m)^[ \t]*(?:"
+    + "|".join(re.escape(t) for t in _TEMPLATE_ARTIFACTS)
+    + r")"
+)
+
+
+def _strip_template_artifacts(text: str) -> str:
+    """Cut everything from the first chat-template artifact onward.
+
+    The model can sometimes emit ``assistant:`` (or the
+    ``<|start_header_id|>`` token) as plain text when the chat
+    template does not stop the model cleanly. We strip from the
+    FIRST line-start occurrence onward so the answer text stays
+    clean.
+    """
+    if not text:
+        return text
+    m = _TEMPLATE_ARTIFACT_RE.search(text)
+    if not m:
+        return text
+    return text[: m.start()].rstrip()
+
+
 class LLMGateway:
     """Thin async adapter around Ollama's ``/api/chat`` endpoint.
 
@@ -194,7 +256,7 @@ class LLMGateway:
         truncated = approx_tokens > self.num_ctx
         if truncated:
             logger.warning(
-                "[T3.2 GATEWAY] Prompt token estimate (%d, heuristic) "
+                "[LLM GATEWAY] Prompt token estimate (%d, heuristic) "
                 "EXCEEDS OLLAMA_NUM_CTX=%d. Ollama will likely truncate. "
                 "Inspect the upstream context build (BR-11 / NFR-05).",
                 approx_tokens, self.num_ctx,
@@ -216,6 +278,13 @@ class LLMGateway:
                 "num_predict": int(req.num_predict),
             },
         }
+        # Wire custom stop tokens so the model never bleeds into the
+        # next chat-template turn. The default list mirrors the
+        # chat-template marker tokens for Llama 3.1 + a defensive
+        # ``assistant:`` stop so legacy Mistral / Vicuna templates
+        # cannot push the role label into the answer text.
+        if req.stop:
+            payload["options"]["stop"] = list(req.stop)
 
         t0 = time.perf_counter()
         post = await self._post_with_retry(payload, timeout)
@@ -223,7 +292,7 @@ class LLMGateway:
 
         if post.error_class == "timeout":
             logger.warning(
-                "[T3.2 GATEWAY] Ollama request timed out after %dms (timeout=%ss, model=%s).",
+                "[LLM GATEWAY] Ollama request timed out after %dms (timeout=%ss, model=%s).",
                 total_latency_ms, timeout, model,
             )
             return LLMResult(
@@ -242,7 +311,7 @@ class LLMGateway:
             # exhausted — surface to caller as a hard failure so the
             # assistant router can swap to FALLBACK.
             logger.warning(
-                "[T3.2 GATEWAY] Ollama transport failure: error_class=%s "
+                "[LLM GATEWAY] Ollama transport failure: error_class=%s "
                 "attempts=%d detail=%s",
                 post.error_class, post.attempts, (post.error_detail or "")[:300],
             )
@@ -271,7 +340,7 @@ class LLMGateway:
 
         if res.status_code != 200:
             logger.warning(
-                "[T3.2 GATEWAY] Ollama returned HTTP %s: %s",
+                "[LLM GATEWAY] Ollama returned HTTP %s: %s",
                 res.status_code, (res.text or "")[:500],
             )
             return LLMResult(
@@ -287,7 +356,7 @@ class LLMGateway:
         try:
             data = res.json()
         except Exception as exc:  # noqa: BLE001
-            logger.warning("[T3.2 GATEWAY] Ollama returned non-JSON body: %s", exc)
+            logger.warning("[LLM GATEWAY] Ollama returned non-JSON body: %s", exc)
             return LLMResult(
                 ok=False, answer=None,
                 prompt_tokens=None, completion_tokens=None, total_tokens=None,
@@ -303,9 +372,18 @@ class LLMGateway:
         #     "prompt_eval_count": N, "eval_count": M,
         #     "prompt_eval_duration": ns, "eval_duration": ns, ... }
         content = ((data.get("message") or {}).get("content")) or ""
+
+        # Sanitize leaked chat-template tokens. Some template
+        # implementations (notably when the prompt is fed as a single
+        # ``prompt`` field with the chat template auto-applied) bleed
+        # the next role header into the answer text. Cut at the
+        # first occurrence of any of these tokens so only the actual
+        # assistant text reaches the FE.
+        content = _strip_template_artifacts(content)
+
         if not content.strip():
             logger.warning(
-                "[T3.2 GATEWAY] Ollama returned an empty response for model '%s'.",
+                "[LLM GATEWAY] Ollama returned an empty response for model '%s'.",
                 model,
             )
             return LLMResult(
@@ -339,7 +417,7 @@ class LLMGateway:
         # tells us the COMPLETION was truncated, not the prompt.
         if data.get("done_reason") == "length":
             logger.warning(
-                "[T3.2 GATEWAY] Ollama reported done_reason='length'; "
+                "[LLM GATEWAY] Ollama reported done_reason='length'; "
                 "completion may have been cut off at num_predict=%d.",
                 req.num_predict,
             )
@@ -407,7 +485,7 @@ class LLMGateway:
                     last_exc = exc
                     if attempt < _MAX_RETRIES:
                         logger.warning(
-                            "[T3.2 GATEWAY] Stale-connection error on "
+                            "[LLM GATEWAY] Stale-connection error on "
                             "attempt %d/%d (%s: %s); opening new connection "
                             "and retrying once.",
                             attempts, _MAX_RETRIES + 1,

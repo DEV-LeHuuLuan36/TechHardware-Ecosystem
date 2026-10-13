@@ -1,11 +1,11 @@
-"""Agent 3's prepare_turn / answer_turn orchestrator.
+"""prepare_turn / answer_turn orchestrator.
 
 The :mod:`api.v1.assistant` route layer used to inline the entire
 business pipeline (smalltalk short-circuit, overview, follow-up
 resolution, pre-pricing clarification, LLM dispatch, validation,
 state update, message persistence). This file pulls that logic
-out of the route into a single service surface Agent 4 calls
-without re-implementing the rules.
+out of the route into a single service surface the route layer
+calls without re-implementing the rules.
 
 Two entry points:
 
@@ -77,7 +77,7 @@ logger = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------------------------
-# Data classes — the public contract Agent 4 consumes
+# Data classes — the public contract the route layer consumes
 # ---------------------------------------------------------------------------
 
 
@@ -341,6 +341,75 @@ async def prepare_turn(
             latency_ms=int((time.perf_counter() - t0) * 1000),
         )
 
+    # Stage 6.5 — code-based budget lock.
+    # The user named a price range and the collector's R-block came
+    # back empty because no keyword-matched product had a variant
+    # inside that range. The LLM is NEVER called here: we render a
+    # deterministic answer that names the user's brand/category
+    # constraint and tells them no product exists in that budget.
+    # This prevents the failure mode where the LLM reads the
+    # full-context C-block, sees an out-of-budget product, and
+    # suggests it anyway. (Master context §5.)
+    if bool(getattr(build, "budget_no_match", False)):
+        # Build a short answer that ONLY mentions the brand /
+        # category / price range the user named. No specific
+        # product, no price, no spec. State the gap; let the user
+        # widen the budget or pick another brand.
+        ents = extract_entities(effective_query)
+        brand = ""
+        if primary_product is None:
+            for seg in build.segments:
+                if getattr(seg, "source_type", None) != "product":
+                    continue
+                seg_title = getattr(seg, "title", None) or ""
+                seg_brand = getattr(seg, "title", None) or ""
+                # The R-block was empty so this branch is unlikely
+                # to fire, but keep a sane fallback.
+                brand = seg_brand or seg_title
+                break
+        budget_text = ""
+        if ents.has_budget:
+            lo = ents.budget_min
+            hi = ents.budget_max
+            if lo and hi:
+                budget_text = f"từ {lo:,} đến {hi:,} VND".replace(",", ".")
+            elif hi:
+                budget_text = f"dưới {hi:,} VND".replace(",", ".")
+            elif lo:
+                budget_text = f"trên {lo:,} VND".replace(",", ".")
+        if not budget_text:
+            budget_text = "ngân sách đã nêu"
+        brand_text = brand if brand else "sản phẩm bạn tìm"
+        answer = (
+            f"Hiện không có {brand_text} nào trong khoảng {budget_text}. "
+            "Anh/chị có thể mở rộng ngân sách hoặc chọn hãng/danh mục "
+            "khác để mình hỗ trợ thêm."
+        )
+        latency_ms = int((time.perf_counter() - t0) * 1000)
+        await _safe_update_state(
+            state=state,
+            raw_query=query or "",
+            active_product=None,
+            confirmed_storage=state.confirmed_storage,
+            confirmed_color=state.confirmed_color,
+            pending_clarification=None,
+            last_turn_kind="budget_no_match",
+            snapshot_version=int(build.snapshot_version or 0),
+        )
+        return PreparedTurn(
+            status="budget_no_match",
+            conversation_id=state.conversation_id,
+            state=state,
+            intent_set=intent_set,
+            smalltalk=smalltalk,
+            build=build,
+            primary_intent=intent_set.primary,
+            followup_resolution=followup_resolution,
+            overview_text=answer,
+            snapshot_version=int(build.snapshot_version or 0),
+            latency_ms=latency_ms,
+        )
+
     # Stage 7 — clarification check.
     entities = extract_entities(effective_query)
     intent_pricing = IntentKind.PRICING in entities.intents
@@ -369,7 +438,27 @@ async def prepare_turn(
         confirmed_color=state.confirmed_color,
     )
 
-    if clarification.needs_clarification and intent_pricing:
+    # When the user is doing a follow-up price question on the same
+    # already-active product, skip the storage-clarification short-circuit
+    # so the LLM can answer directly with the price (e.g. "giá 8tr à?").
+    # IMPORTANT: only skip when the user actually CONFIRMED a variant in
+    # a prior turn (``confirmed_storage`` is set). If the bot only
+    # PROPOSED a variant and the user said "giá 8tr à?", the question is
+    # a confirmation/clarification, not an agreement. Without this guard
+    # the pipeline would skip the variant check on a fresh product, and
+    # the LLM would quote a price for whichever variant happens to be
+    # first in the catalogue.
+    skip_clarification = (
+        clarification.needs_clarification
+        and intent_pricing
+        and state.active_product_id
+        and state.confirmed_storage is not None
+        and primary_product is not None
+        and str(primary_product.get("id") or primary_product.get("_id") or "")
+        == state.active_product_id
+    )
+
+    if clarification.needs_clarification and intent_pricing and not skip_clarification:
         latency_ms = int((time.perf_counter() - t0) * 1000)
         await _safe_update_state(
             state=state,
@@ -462,6 +551,34 @@ async def answer_turn(
         "Hệ thống tạm thời chưa soạn được câu trả lời. "
         "Dữ liệu đã tra cứu được hiển thị bên dưới."
     )
+
+    # Code-based budget lock — the orchestrator already rendered a
+    # deterministic answer. We surface it as NO_DATA so the FE
+    # shows a banner instead of treating the missing-budget as a
+    # bot failure. The LLM is NEVER called on this branch.
+    if prepared.status == "budget_no_match":
+        envelope = AnswerEnvelope(
+            outcome="NO_DATA",
+            mode=getattr(prepared.build, "mode", "FALLBACK") or "FALLBACK",
+            answer=prepared.overview_text or fallback_body,
+            citations=[],
+            context_build_id=str(getattr(prepared.build, "id", None) or "budget_no_match"),
+            snapshot_version=prepared.snapshot_version or 1,
+            warnings=["budget_no_match"],
+            conversation_id=prepared.conversation_id,
+            request_id=request_id,
+        )
+        await _safe_update_state(
+            state=prepared.state,
+            raw_query=query or "",
+            active_product=None,
+            confirmed_storage=prepared.state.confirmed_storage,
+            confirmed_color=prepared.state.confirmed_color,
+            pending_clarification=None,
+            last_turn_kind="budget_no_match",
+            snapshot_version=prepared.snapshot_version or 1,
+        )
+        return envelope
 
     if not llm_ok:
         envelope = AnswerEnvelope(

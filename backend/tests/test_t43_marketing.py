@@ -55,7 +55,7 @@ class TestContentTypeLiteralExtended:
         assert req.target_product_id == "abc123"
 
     def test_new_marketing_product_id_only_valid(self) -> None:
-        """T4.3-S1 — marketing accepts product_id + topic without source_query."""
+        """Marketing accepts product_id + topic without source_query."""
         req = ContentConsultRequest(
             content_type="marketing_post",
             product_id="abc123",
@@ -96,7 +96,7 @@ class TestMarketingPromptConstruction:
     def test_marketing_post_template_has_br09_clause(self) -> None:
         tpl = self._template("marketing_post")
         assert "BR-09" in tpl or "thông số kỹ thuật" in tpl.lower()
-        # T4.3-S1 — channel was removed from the prompt; tone stays.
+        # channel was removed from the prompt; tone stays.
         assert "{tone}" in tpl
         assert "{channel}" not in tpl
 
@@ -229,7 +229,7 @@ class TestSpecCheckWiring:
 
 
 class TestT43S1MarketingContent:
-    """T4.3-S1 — content layer behavior with the new marketing input shape.
+    """Content layer behavior with the new marketing input shape.
 
     The HTTP layer composes ``source_query = product_name + " — " + topic``,
     so the service never sees ``product_id`` directly. These tests
@@ -242,7 +242,7 @@ class TestT43S1MarketingContent:
 
     @pytest.mark.asyncio
     async def test_marketing_topic_other_product_still_writes_for_target(self) -> None:
-        """T4.3-S1 — topic mentioning a different product name still
+        """Topic mentioning a different product name still
         produces content for the chosen target product. The HTTP layer
         composes ``source_query`` from the resolved product name, so
         the AI's R-block pins to the target regardless of topic text.
@@ -291,7 +291,7 @@ class TestT43S1MarketingContent:
 
     @pytest.mark.asyncio
     async def test_marketing_empty_topic_uses_product_name(self) -> None:
-        """T4.3-S1 — empty topic still produces content (composed by HTTP
+        """Empty topic still produces content (composed by HTTP
         layer as just ``product_name``). The service treats it the same
         as any other prompt.
         """
@@ -323,7 +323,7 @@ class TestT43S1MarketingContent:
 
 
 # ===========================================================================
-# T4.3-S1 — eligibility of marketing target products.
+# Eligibility of marketing target products.
 #
 # The eligibility logic is covered end-to-end by the live
 # ``GET /api/v1/content/products`` call against the dev database

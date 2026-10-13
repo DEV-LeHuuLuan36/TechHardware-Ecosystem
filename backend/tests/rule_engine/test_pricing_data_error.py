@@ -36,7 +36,7 @@ async def test_active_product_reads_price_from_first_variant():
         "id": "P1",
         "name": "iPhone 18 Pro 256GB",
         "status": "Active",
-        # NOTE: no root-level "price" — canonical T1.x shape.
+            # no root-level "price" — canonical product shape.
         "variants": [
             {"variant_sku": "V256-XAM", "storage": "256GB", "color": "Xam",
              "price": 30_000_000.0, "stock_qty": 45},

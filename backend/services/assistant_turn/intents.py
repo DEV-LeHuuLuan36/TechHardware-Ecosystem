@@ -5,10 +5,10 @@ The first layer lives in :mod:`services.context_assembly.extractor`
 and recognises fine-grained ``IntentKind`` labels (PRICING, STOCK,
 WARRANTY, COMPATIBILITY, ACCESSORY) that drive the F-block build.
 
-The labels defined here are the **business-level** intents Agent 3
-owns. They cover every category the user can ask about — not just
-the ones that map to a pricing line — and they decide which
-branch of the turn service should run:
+The labels defined here are the **business-level** intents. They
+cover every category the user can ask about — not just the ones
+that map to a pricing line — and they decide which branch of the
+turn service should run:
 
 * ``greeting``         — bare chào / cảm ơn (short-circuits to smalltalk)
 * ``gratitude``        — bare cảm ơn / thanks (short-circuits)
@@ -385,7 +385,7 @@ _PRODUCT_NOUNS = (
     "tai nghe", "op", "sac", "cap", "day deo", "may tinh",
     "dien thoai", "may tinh bang",
     "galaxy", "samsung", "xiaomi", "oppo", "vivo", "honor",
-    "redmi", "realme",
+    "redmi", "realme", "find",
     "apple", "airpods", "buds", "tai nghe khong day",
     "ultra", "pro", "plus", "max", "mini", "fe",
 )

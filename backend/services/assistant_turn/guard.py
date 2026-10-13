@@ -24,7 +24,7 @@ LLM's raw answer text, and decides:
 The guard is the SECOND line of defence. The FIRST line lives
 in :mod:`services.answer_validator` (regex-based VND / percent
 checks). The third line is the prompt itself ("đừng bịa số").
-Together they form the chốt chặn dữ kiện that Agent 3 owns.
+Together they form the chốt chặn dữ kiện.
 
 Public entry: :func:`evaluate`.
 """

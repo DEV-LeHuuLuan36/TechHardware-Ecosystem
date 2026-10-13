@@ -593,6 +593,7 @@ def needs_pricing_clarification(
     storage: List[str],
     color: List[str],
     intent_pricing: bool,
+    active_product_id: Optional[str] = None,
 ) -> ClarificationNeed:
     """Decide whether the current turn is asking for a price WITHOUT
     enough information to pin a single variant.
@@ -613,9 +614,25 @@ def needs_pricing_clarification(
       instead of silently falling back to the first variant.
     * If the user did NOT ask for a price (stock / warranty / ...)
       → no clarification.
+    * When the product is already active from the previous turn
+      (active_product_id matches), the user is doing a follow-up
+      price confirmation (e.g. "giá 8tr à") — skip storage
+      clarification even when storage is unnamed, and return
+      the price directly.
     """
     if not intent_pricing or not product:
         return ClarificationNeed(needs_clarification=False)
+
+    # If the product is already the active product from the previous turn,
+    # the user is following up on a known product. Don't re-ask for storage
+    # if they just want the price. (E.g. "giá 8tr à?" after a previous
+    # OPPO quote — don't ask "Anh/chị muốn hỏi giá bản nào?")
+    product_id = str(product.get("id") or product.get("_id") or "")
+    if active_product_id and active_product_id == product_id:
+        # Product is already confirmed; user is asking a follow-up price question.
+        # Let the LLM answer directly.
+        return ClarificationNeed(needs_clarification=False)
+
     variants = _variants_of_product(product)
     if not variants:
         return ClarificationNeed(needs_clarification=False)
@@ -637,7 +654,6 @@ def needs_pricing_clarification(
     })
 
     product_name = str(product.get("name") or "")
-    product_id = str(product.get("id") or product.get("_id") or "")
 
     # No storage variation → just answer.
     if len(storages) <= 1:

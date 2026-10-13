@@ -1,4 +1,4 @@
-"""T5.2 evidence: hit the dashboard endpoints with four credential scenarios and save responses."""
+"""evidence: hit the dashboard endpoints with four credential scenarios and save responses."""
 
 
 

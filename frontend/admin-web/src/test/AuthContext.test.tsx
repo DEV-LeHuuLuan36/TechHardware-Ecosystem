@@ -66,7 +66,7 @@ describe('AuthContext', () => {
 });
 
 describe('RBAC role values', () => {
-  it('contains exactly the four T1.1 roles', () => {
+  it('contains exactly the four roles', () => {
     const expected: Role[] = [
       ROLES.SALES,
       ROLES.PRODUCT_ADMIN,

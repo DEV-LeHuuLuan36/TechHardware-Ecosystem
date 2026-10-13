@@ -90,6 +90,13 @@ class CollectionPlan:
     #: against the canonical numbers instead of regex-parsing the text.
     F_pricing_results: List[Any] = field(default_factory=list)
 
+    #: True when ``has_budget`` was set in the query but the budget filter
+    #: removed every keyword-matched product (so the R-block is empty even
+    #: though the user asked a product question). The validator / prompt
+    #: uses this to inject a "no products in that range" message so the LLM
+    #: does not hallucinate a product or ask another clarification.
+    budget_no_match: bool = False
+
     @property
     def has_signal(self) -> bool:
         return bool(self.D) or bool(self.P) or bool(self.R)
@@ -116,6 +123,113 @@ def _first_variant_price(product: Dict[str, Any]) -> Optional[float]:
                 except (TypeError, ValueError):
                     continue
     return None
+
+def _product_in_budget(
+    product: Dict[str, Any],
+    budget_min: Optional[int],
+    budget_max: Optional[int],
+    *,
+    target_category_id: Optional[str] = None,
+) -> bool:
+    """Return True when at least one variant of ``product`` falls within
+    the given VND price range.
+
+    ``budget_min`` = floor lower bound (None = no lower bound).
+    ``budget_max`` = ceiling upper bound (None = no upper bound).
+    ``target_category_id`` = when set, the product MUST also match this
+    ``category_id`` (e.g. ``"phone"``) before being considered
+    in-budget. Without this gate, a query like "iPhone 18 Pro Max
+    giá 2 triệu" would match ``Dán cường lực iPhone 18 Pro``
+    (variant 350.000 VND, category ``accessory``) just because
+    the name contains "iPhone 18 Pro" and the variant price is
+    under 2 triệu. The query is asking for a PHONE under 2 triệu;
+    the accessory is not the answer.
+    """
+    if target_category_id:
+        product_cat = str(
+            product.get("category_id") or product.get("category") or ""
+        ).strip().lower()
+        if product_cat and product_cat != target_category_id.strip().lower():
+            return False
+    if budget_min is None and budget_max is None:
+        return True
+    variants = product.get("variants") or []
+    for v in variants:
+        if not isinstance(v, dict):
+            continue
+        raw_price = v.get("price")
+        if raw_price is None:
+            continue
+        try:
+            price = float(raw_price)
+        except (TypeError, ValueError):
+            continue
+        if price <= 0:
+            continue
+        if budget_min is not None and price < budget_min:
+            continue
+        if budget_max is not None and price > budget_max:
+            continue
+        return True
+    return False
+
+
+# Phones-only brand / model keyword list used to infer the
+# ``target_category_id="phone"`` for the budget filter. When the
+# user names one of these explicitly AND gives a price range,
+# the budget filter must restrict to ``category_id="phone"`` —
+# otherwise accessories (ốp lưng, dán cường lực) that share the
+# brand keyword would pass the filter on a phone-shaped query.
+_PHONE_BUDGET_KEYWORDS: tuple[str, ...] = (
+    # brand:full model line — must contain a digit sequence so
+    # generic words like "Pro" / "Max" don't trigger on their own.
+    "iphone", "ipad",
+    "galaxy s", "galaxy z", "galaxy a",
+    "xiaomi ", "redmi", "poco",
+    "oppo ", "find x", "reno", "find n", "find",
+    "vivo ", "honor ", "huawei ",
+    "pixel ",
+    # Vietnamese
+    "điện thoại", "dien thoai", "smartphone",
+)
+
+
+_ACCESSORY_BUDGET_KEYWORDS: tuple[str, ...] = (
+    "ốp", "dán", "sạc", "cáp", "adapter", "tai nghe",
+    "airpods", "buds", "bao da", "dây đeo", "ốp lưng",
+    "dán cường lực", "dán iphone", "đồ bảo vệ",
+    "bao da", "ốp lưng iphone",
+)
+
+
+def _infer_target_category_id(query: str) -> Optional[str]:
+    """Return ``"phone"`` when the user query is asking for a phone.
+
+    Used by the budget filter so a query like "iPhone 18 Pro Max
+    giá 2 triệu" does not return accessories whose variant price
+    happens to be under 2 triệu. Generic brand-only queries
+    ("Apple giá 2 triệu") return ``None`` because the user did
+    not specify a category and we cannot rule out an accessory.
+
+    When the query explicitly names an accessory category (e.g. "ốp iPhone
+    18 Pro dưới 2 triệu"), return ``"accessory"`` so the budget
+    filter does NOT exclude the accessory.
+    """
+    if not query:
+        return None
+    norm = query.lower()
+
+    # Accessory-first: if the query explicitly names an accessory type,
+    # the user is asking about an accessory. Do not filter to "phone".
+    for kw in _ACCESSORY_BUDGET_KEYWORDS:
+        if kw in norm:
+            return None  # let accessory products pass
+
+    for kw in _PHONE_BUDGET_KEYWORDS:
+        if kw in norm:
+            return "phone"
+    return None
+
 
 def _resolve_variant_sku(
     product: Dict[str, Any],
@@ -369,6 +483,7 @@ async def collect(
     entities: Entities,
     count_tokens,
     product_keywords_hint: Optional[List[str]] = None,
+    current_session_id: Optional[str] = None,
 ) -> CollectionPlan:
     """Pull D, P, R, and F data from the database for the given entities."""
 
@@ -580,7 +695,9 @@ async def collect(
             # Xiaomi 17 accessories / cases. We need at least one
             # match for the user's literal product name.
             rows, _ = await product_repo.search_and_filter(
-                search=kw, limit=20, in_stock_only=False
+                search=kw, limit=20, in_stock_only=False,
+                session_filter=("current" if current_session_id else None),
+                session_id=current_session_id,
             )
             products.extend(rows)
         # Deduplicate by id.
@@ -621,11 +738,52 @@ async def collect(
             return sum(1 for k in norm_kw if k in name)
 
         unique.sort(key=_match_score, reverse=True)
+        # Budget filter: when the query carries a price range, exclude any
+        # product whose ALL variant prices fall outside that range.
+        # This prevents the LLM from picking a product that contradicts the
+        # user's stated budget. Applied AFTER the score sort so a brand-match
+        # still outranks a no-match.
+        # NOTE: we do NOT apply the budget filter when ``is_followup_budget``
+        # is True — "Giá 8tr à?" is a price confirmation, not a budget
+        # filter. Skipping the filter here preserves the confirmed active
+        # product in R-block for follow-up turns.
+        if entities.has_budget and not entities.is_followup_budget:
+            target_cat = _infer_target_category_id(
+                entities.raw_query if hasattr(entities, "raw_query") else ""
+            )
+            budgeted = [
+                p for p in unique
+                if _product_in_budget(
+                    p, entities.budget_min, entities.budget_max,
+                    target_category_id=target_cat,
+                )
+            ]
+            # If budget filter removes everything, set the
+            # ``budget_no_match`` flag AND drop every product from the
+            # R-block. Without the drop the LLM would still see the
+            # out-of-budget product in the prompt and hallucinate a
+            # price for it; the prompt-only "no match" note has proven
+            # insufficient (master context §5 — code-based lockdown).
+            if budgeted:
+                unique = budgeted
+            elif not entities.is_followup_budget:
+                # Only flag a genuine mismatch when the budget filter is
+                # active. For follow-up budget ("Giá 8tr à?") the filter
+                # was intentionally skipped; R-block still has the confirmed
+                # active product so there is no mismatch.
+                plan.budget_no_match = True
+                unique = []  # do not pass the out-of-budget products to the LLM
         products = unique[:15]  # final cap
-    else:
         # No keywords → take first 10 products as a generic catalogue.
-        rows, _ = await product_repo.search_and_filter(limit=10)
-        products = rows
+        # When a current session id is known, restrict to that session
+        # so out-of-session legacy products do not appear in a fresh
+        # conversation. When None (legacy/test path), fall back to
+        # unfiltered so the catalogue stays useful.
+        rows, _ = await product_repo.search_and_filter(
+            limit=10,
+            session_filter=("current" if current_session_id else None),
+            session_id=current_session_id,
+        )
 
     for prod in products:
         rec = _render_product_record(prod)

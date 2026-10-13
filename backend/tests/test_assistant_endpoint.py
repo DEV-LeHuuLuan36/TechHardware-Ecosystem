@@ -452,7 +452,7 @@ async def test_assistant_ask_validator_receives_structured_pricing_results(
     assert captured.get("pricing_results"), (
         "build.F_pricing_results is empty — the post-validator is "
         "falling back to regex parsing of the F-block text, which is "
-        "the silent failure mode T5.9 fixes."
+        "the silent failure mode the pricing-results refactor fixed."
     )
 
                                                                  
