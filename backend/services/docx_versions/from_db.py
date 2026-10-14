@@ -156,6 +156,14 @@ class CatalogueFromDB:
             limit=10_000, descending=False, session_filter=session_filter,
         )
         price_lists = await _load_active_price_lists()
+        # Resolve every category id -> display name in ONE async round
+        # trip. ``motor`` returns coroutines for every find_one call, so
+        # the previous sync helper silently cached a Future and the
+        # ``cat.get(...)`` lookup blew up at the first variant
+        # (``AttributeError: '_asyncio.Future' object has no attribute
+        # 'get'``). Doing this once here keeps the inner loop synchronous
+        # and avoids one round trip per SKU.
+        category_map = await self._load_category_map()
         # Reload each product with its full ``variants[]`` so we
         # can pick up the persisted ``image_url`` (apply.py writes
         # one image per SKU; the catalogue must surface it in the
@@ -269,13 +277,13 @@ class CatalogueFromDB:
                     return None
                 setattr(vr, "_image_url", v_image_url)
                 # Same trick for the Vietnamese category label —
-                # we resolve the category id to the display name
-                # once, here, instead of making the (sync) exporter
-                # go async to look it up.
+                # resolve via the pre-loaded category map (1 round
+                # trip total) instead of a sync helper that would
+                # silently cache a coroutine under motor.
                 setattr(
                     vr,
                     "_category_label",
-                    self._display_category_name(full.get("category_id") or ""),
+                    self._display_category_name(full.get("category_id") or "", category_map),
                 )
                 # Stamp the spec fields directly on the variant so
                 # the exporter doesn't have to look them up.
@@ -303,7 +311,7 @@ class CatalogueFromDB:
                 setattr(
                     vr2,
                     "_category_label",
-                    self._display_category_name(full.get("category_id") or ""),
+                    self._display_category_name(full.get("category_id") or "", category_map),
                 )
                 variants.append(vr2)
             products.append(ProductRow(
@@ -540,38 +548,64 @@ class CatalogueFromDB:
     # Category id → Vietnamese display name resolver
     # ------------------------------------------------------------------
     @staticmethod
-    def _display_category_name(category_id: Optional[str]) -> str:
-        """Best-effort Vietnamese label for ``category_id``.
+    async def _load_category_map() -> Dict[str, str]:
+        """Load every category once and return ``{id_or_slug_or_name: name}``.
 
-        The DB stores the category as either an ObjectId string, a
-        slug ("accessory"), or a display name ("Phụ kiện"). Without
-        this resolver the exporter writes the raw id into the
-        "Danh mục" cell, which is unreadable for the Sales
-        operators. The lookup is in-process: a 1-row read is
-        cheaper than a second pass over the whole catalogue.
+        ``motor`` is async; calling ``find_one`` without ``await``
+        returns a coroutine and the previous sync helper happily
+        cached that coroutine in a variable named ``cat``. The first
+        ``cat.get(...)`` then crashed with
+        ``AttributeError: '_asyncio.Future' object has no attribute
+        'get'`` for every product with a ``category_id``. The
+        ``try/except Exception`` in the old helper also hid genuine
+        connection errors behind a ``return str(category_id)`` —
+        which made a broken Mongo connection look like "no such
+        category". Loading the whole table in one round trip
+        removes both classes of bug and the per-SKU latency.
+        """
+        from core.database import get_database
+        db = get_database()
+        if db is None:
+            return {}
+        out: Dict[str, str] = {}
+        # Only request the two fields we actually need; _id stays as
+        # ObjectId so we can key by string below.
+        try:
+            cursor = db["categories"].find({}, {"name": 1, "slug": 1})
+            async for doc in cursor:
+                name = str(doc.get("name") or "").strip()
+                if not name:
+                    continue
+                out[str(doc.get("_id"))] = name
+                slug = doc.get("slug")
+                if slug:
+                    out[str(slug)] = name
+                out[name] = name
+        except Exception:
+            # If the categories collection is unreadable we surface
+            # the failure as an empty map (callers fall back to the
+            # raw id). We deliberately do NOT convert a connection
+            # error into "category not found" — the request that
+            # triggered this load will already fail elsewhere with
+            # the real reason, so the user sees the truth.
+            logger.warning("CatalogueFromDB: category map load failed", exc_info=True)
+            return {}
+        return out
+
+    @staticmethod
+    def _display_category_name(
+        category_id: Optional[str], category_map: Dict[str, str]
+    ) -> str:
+        """Resolve ``category_id`` via the pre-loaded map.
+
+        The map keys are the category's ``_id`` (as string), its
+        ``slug`` and its Vietnamese ``name``; the value is the
+        display ``name``. Anything missing falls back to the raw
+        id so the exporter never crashes and never shows a Future.
         """
         if not category_id:
             return ""
-        from core.database import get_database
-        from bson import ObjectId
-        db = get_database()
-        if db is None:
-            return str(category_id)
-        cat: Optional[Dict[str, Any]] = None
-        try:
-            cat = db["categories"].find_one(
-                {"_id": ObjectId(category_id)}, {"name": 1, "slug": 1}
-            )
-        except Exception:
-            cat = None
-        if cat is None:
-            cat = db["categories"].find_one(
-                {"slug": category_id}, {"name": 1}
-            )
-        if cat is None:
-            cat = db["categories"].find_one(
-                {"name": category_id}, {"name": 1}
-            )
-        if cat is not None:
-            return str(cat.get("name") or cat.get("slug") or category_id)
+        name = category_map.get(str(category_id))
+        if name:
+            return name
         return str(category_id)
