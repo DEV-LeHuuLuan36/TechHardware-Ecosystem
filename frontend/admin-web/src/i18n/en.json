@@ -74,7 +74,10 @@
     "submit": "Sign in",
     "submitting": "Authenticating...",
     "fallbackError": "Invalid username or password.",
-    "footerTag": "TechHardware Ecosystem Platform - FastAPI & MongoDB"
+    "footerTag": "TechHardware Ecosystem Platform - FastAPI & MongoDB",
+    "rememberMe": "Keep me signed in",
+    "showPassword": "Show password",
+    "hidePassword": "Hide password"
   },
   "dashboard": {
     "title": "System Overview & Dashboard",

@@ -81,7 +81,10 @@
     "submit": "Sign in",
     "submitting": "Authenticating...",
     "invalidCredentials": "Invalid username or password.",
-    "fallbackError": "Invalid username or password."
+    "fallbackError": "Invalid username or password.",
+    "rememberMe": "Keep me signed in",
+    "showPassword": "Show password",
+    "hidePassword": "Hide password"
   },
   "assistant": {
     "title": "Grounded Sales Copilot",

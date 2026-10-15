@@ -1,19 +1,20 @@
 import React, { useEffect, useState } from 'react';
 import { Navigate, useLocation } from 'react-router-dom';
-import { Cpu, Lock, User, AlertCircle } from 'lucide-react';
+import { Cpu, Lock, User, AlertCircle, Eye, EyeOff } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useTranslation } from '../context/I18nContext';
 import { getErrorMessage, normalizeUsername } from '../services/api';
 
 export const Login: React.FC = () => {
-  const { login, isAuthenticated, logout } = useAuth();
+  const { login, isAuthenticated, logout, rememberMe, setRememberMe, rememberedUsername } = useAuth();
   const { t } = useTranslation();
   const location = useLocation();
   const fromPath = (location.state as any)?.from?.pathname ?? '/dashboard';
   const noticeFlag = (location.state as any)?.notice as string | undefined;
 
-  const [username, setUsername] = useState('');
+  const [username, setUsername] = useState(rememberedUsername || '');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [salesNotice, setSalesNotice] = useState<boolean>(noticeFlag === 'useSalesPortal');
@@ -40,7 +41,7 @@ export const Login: React.FC = () => {
     setSalesNotice(false);
 
     try {
-      await login(normalizeUsername(username), password);
+      await login(normalizeUsername(username), password, rememberMe);
     } catch (err: any) {
       console.error('Login error:', err);
       const code = err?.code || err?.response?.data?.error?.code;
@@ -118,17 +119,37 @@ export const Login: React.FC = () => {
             <label className="font-semibold text-slate-300">{t('login.password')}</label>
             <div className="relative">
               <input
-                type="password"
+                type={showPassword ? 'text' : 'password'}
                 required
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                className="w-full pl-9 pr-3 py-2.5 bg-slate-950 border border-slate-700 rounded-xl text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                className="w-full pl-9 pr-10 py-2.5 bg-slate-950 border border-slate-700 rounded-xl text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
                 placeholder={t('login.passwordPlaceholder')}
                 autoComplete="current-password"
               />
-              <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
+              <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-3 pointer-events-none" />
+              <button
+                type="button"
+                onClick={() => setShowPassword((v) => !v)}
+                aria-label={showPassword ? t('login.hidePassword') : t('login.showPassword')}
+                aria-pressed={showPassword}
+                title={showPassword ? t('login.hidePassword') : t('login.showPassword')}
+                className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 rounded-md text-slate-400 hover:text-slate-200 hover:bg-slate-800/70 focus:outline-none focus:ring-1 focus:ring-blue-500"
+              >
+                {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+              </button>
             </div>
           </div>
+
+          <label className="flex items-center gap-2 select-none cursor-pointer text-slate-300">
+            <input
+              type="checkbox"
+              checked={rememberMe}
+              onChange={(e) => setRememberMe(e.target.checked)}
+              className="w-4 h-4 rounded border-slate-600 bg-slate-950 text-blue-500 focus:ring-blue-500 focus:ring-offset-0 focus:ring-offset-slate-900"
+            />
+            <span className="text-xs">{t('login.rememberMe')}</span>
+          </label>
 
           <button
             type="submit"

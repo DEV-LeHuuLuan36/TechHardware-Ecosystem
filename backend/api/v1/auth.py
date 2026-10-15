@@ -1,8 +1,9 @@
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 
 from core.client_ip import real_client_ip
+from core.config import settings
 from core.database import get_database
 from core.security import (
     create_access_token,
@@ -104,8 +105,21 @@ async def login(
     await login_fail_limiter.reset(ip)
 
     user["id"] = str(user["_id"])
+    # ``credentials.remember`` controls the access token lifetime. The
+    # default is the short session (settings.JWT_EXPIRE_MINUTES); when
+    # the user opts in we mint a 30-day token so the FE can hold the
+    # session across browser restarts. We still cap it at 30 days so
+    # a stolen token cannot live forever — the operator must sign in
+    # again once a month. A previous, non-remembered token keeps its
+    # original short expiry: we never extend an already-minted token
+    # in place, the user just gets a fresh one on the next login.
+    if getattr(credentials, "remember", False):
+        expires_delta = timedelta(days=30)
+    else:
+        expires_delta = None
     token = create_access_token(
-        {"sub": user["username"], "role": user.get("role", "SALES")}
+        {"sub": user["username"], "role": user.get("role", "SALES")},
+        expires_delta=expires_delta,
     )
     return Token(
         access_token=token,

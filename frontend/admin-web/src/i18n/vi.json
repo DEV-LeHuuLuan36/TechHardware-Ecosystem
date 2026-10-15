@@ -74,7 +74,10 @@
     "submit": "Đăng nhập",
     "submitting": "Đang xác thực...",
     "fallbackError": "Sai tên đăng nhập hoặc mật khẩu.",
-    "footerTag": "TechHardware Ecosystem Platform - FastAPI & MongoDB"
+    "footerTag": "TechHardware Ecosystem Platform - FastAPI & MongoDB",
+    "rememberMe": "Ghi nhớ đăng nhập",
+    "showPassword": "Hiện mật khẩu",
+    "hidePassword": "Ẩn mật khẩu"
   },
   "dashboard": {
     "title": "Tổng quan & Dashboard",

@@ -19,6 +19,13 @@ class UserCreate(UserBase):
 class UserLogin(BaseModel):
     username: str
     password: str
+    # When true the backend mints a long-lived access token so the FE
+    # can restore the session after the browser is closed. The FE must
+    # still hold the token in JS-readable storage; the backend only
+    # controls the *lifetime* of the token, not where the FE stores it.
+    # Default = short session (settings.JWT_EXPIRE_MINUTES), i.e. the
+    # behaviour the existing API contract has always shipped.
+    remember: bool = False
 
 class UserResponse(UserBase):
     id: str

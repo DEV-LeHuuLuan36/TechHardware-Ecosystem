@@ -4,6 +4,8 @@ const API_BASE_URL = (import.meta as any).env?.VITE_API_URL || 'http://127.0.0.1
 
 export const TOKEN_KEY = 'th_token';
 export const USER_KEY = 'th_user';
+export const REMEMBER_FLAG_KEY = 'th_remember';
+export const REMEMBER_USERNAME_KEY = 'th_remember_username';
 
 export const api = axios.create({
   baseURL: `${API_BASE_URL}/api/v1`,
@@ -13,7 +15,11 @@ export const api = axios.create({
 });
 
 api.interceptors.request.use((config) => {
-  const token = localStorage.getItem(TOKEN_KEY);
+  // Read from both stores: a "remembered" login lives in localStorage;
+  // a tab-scoped one lives in sessionStorage. Either must satisfy an
+  // authenticated request.
+  const token =
+    localStorage.getItem(TOKEN_KEY) || sessionStorage.getItem(TOKEN_KEY);
   if (token) {
     config.headers.Authorization = `Bearer ${token}`;
   }
@@ -24,8 +30,12 @@ api.interceptors.response.use(
   (response) => response,
   (error) => {
     if (error.response?.status === 401) {
+      // Wipe BOTH stores so a stale token from the other mode can
+      // never self-restore on the next request.
       localStorage.removeItem(TOKEN_KEY);
       localStorage.removeItem(USER_KEY);
+      sessionStorage.removeItem(TOKEN_KEY);
+      sessionStorage.removeItem(USER_KEY);
       window.dispatchEvent(new Event('th:auth:401'));
     }
     return Promise.reject(error);
@@ -86,10 +96,11 @@ export function normalizePassword(value: string | null | undefined): string {
 }
 
 export const authAPI = {
-  login: (data: { username: string; password: string }) =>
+  login: (data: { username: string; password: string; remember?: boolean }) =>
     api.post('/auth/login', {
       username: normalizeUsername(data.username),
       password: normalizePassword(data.password),
+      remember: data.remember === true,
     }),
   register: (data: any) => api.post('/auth/register', {
     ...data,

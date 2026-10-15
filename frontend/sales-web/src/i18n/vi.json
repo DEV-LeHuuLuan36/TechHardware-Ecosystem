@@ -81,7 +81,10 @@
     "submit": "Đăng nhập",
     "submitting": "Đang xác thực...",
     "invalidCredentials": "Sai tên đăng nhập hoặc mật khẩu.",
-    "fallbackError": "Sai tên đăng nhập hoặc mật khẩu."
+    "fallbackError": "Sai tên đăng nhập hoặc mật khẩu.",
+    "rememberMe": "Ghi nhớ đăng nhập",
+    "showPassword": "Hiện mật khẩu",
+    "hidePassword": "Ẩn mật khẩu"
   },
   "assistant": {
     "title": "Trợ lý Sales có căn cứ",

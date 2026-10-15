@@ -8,6 +8,8 @@ export type { Role };
 
 export const TOKEN_KEY = 'th_admin_token';
 export const USER_KEY = 'th_admin_user';
+export const REMEMBER_FLAG_KEY = 'th_admin_remember';
+export const REMEMBER_USERNAME_KEY = 'th_admin_remember_username';
 
 export interface AdminUser {
   id: string;
@@ -99,7 +101,12 @@ export const api = axios.create({
 });
 
 api.interceptors.request.use((config) => {
-  const token = localStorage.getItem(TOKEN_KEY);
+  // Read token from BOTH stores. localStorage wins because a
+  // "remembered" login lives there; sessionStorage is the home of a
+  // tab-scoped login. We must check both so a refresh of the same
+  // tab keeps the non-remembered session alive.
+  const token =
+    localStorage.getItem(TOKEN_KEY) || sessionStorage.getItem(TOKEN_KEY);
   if (token) {
     config.headers.Authorization = `Bearer ${token}`;
   }
@@ -116,8 +123,12 @@ api.interceptors.response.use(
                                                                             
       // redirect using react-router (which is not available here).
       window.dispatchEvent(new CustomEvent('th:auth:401'));
+      // Wipe BOTH stores so a stale token from the other mode can
+      // never self-restore on the next request.
       localStorage.removeItem(TOKEN_KEY);
       localStorage.removeItem(USER_KEY);
+      sessionStorage.removeItem(TOKEN_KEY);
+      sessionStorage.removeItem(USER_KEY);
     }
     return Promise.reject(error);
   }
@@ -232,10 +243,11 @@ export function normalizePassword(value: string | null | undefined): string {
 }
 
 export const authAPI = {
-  login: (data: { username: string; password: string }) =>
+  login: (data: { username: string; password: string; remember?: boolean }) =>
     api.post('/auth/login', {
       username: normalizeUsername(data.username),
       password: normalizePassword(data.password),
+      remember: data.remember === true,
     }),
   getMe: () => api.get('/auth/me'),
   changePassword: (data: { current_password: string; new_password: string }) =>
