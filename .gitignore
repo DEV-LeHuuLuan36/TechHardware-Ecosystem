@@ -63,16 +63,31 @@ _probe*
 _check*
 # Also catch agent-tool output spills
 agent-tools/
+# Agent ad-hoc scripts (patch / fix / verify / kill / inspect) that
+# belong in ``scripts/`` if they're worth keeping. The leading
+# underscore is the team's visual cue that a file is not part of the
+# shipped codebase.
+backend/_fix_*.py
+backend/_patch_*.py
+backend/_verify_*.py
+backend/_kill_*.py
+backend/inspect_*.py
+backend/start_backend.py
+# PowerShell ``*_stdout.txt`` / ``*_stderr.txt`` companions + ad-hoc
+# ``tsc`` / ``vite`` captures left behind by `RedirectStandardOutput`
+# runs. ``vite.config.ts`` is the actual config — only match the
+# .out / .err siblings.
+*_stdout.txt
+*_stderr.txt
+/tsc.err
+/tsc.out
+/vite.err
+/vite.out
+**/tsc.err
+**/tsc.out
+**/vite.err
+**/vite.out
 
-# ---------- Dev-tool captures (results/) ----------
-# Stdout/stderr companions from PowerShell ``Start-Process -Redirect*``
-# flags and uvicorn ``*.log.err`` files. These are transient debug
-# captures; the canonical evidence lives in ``*.log`` (gitignored) and
-# committed ``*.txt``/``*.md`` files.
-results/*_stdout.txt
-results/*_stderr.txt
-results/*.err
-results/*.log
 
 # ---------- Dữ liệu chạy máy ----------
 uploads/
@@ -91,9 +106,9 @@ ollama-data/
 backend/assets/*.json
 
 # ---------- Thực nghiệm ----------
-# Giữ script và file .md kết luận, bỏ output thô
-experiments/output/
-experiments/raw/
+# Mọi artifact của harness benchmark (datasets, results, stubs) thuộc
+# workspace tạm bên ngoài repo. Không commit những thư mục này.
+experiments/
 
 # ---------- Playwright ----------
 test-results/

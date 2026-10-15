@@ -27,7 +27,9 @@
 
 
 import json
+import os
 import sys
+import tempfile
 import time
 
 import httpx
@@ -73,7 +75,12 @@ with httpx.Client(timeout=600.0) as client:
         "elapsed_s": round(elapsed, 2),
         "body": r.json(),
     }
-    with open("results/t43_e2e_real_iphone.json", "w", encoding="utf-8") as f:
+    # Write evidence to a temp directory outside the repo. ``results/``
+    # was removed during the repo cleanup; this script is now a manual
+    # smoke check, not a CI artefact collector.
+    out_dir = tempfile.mkdtemp(prefix="th_e2e_marketing_")
+    out_path = os.path.join(out_dir, "t43_e2e_real_iphone.json")
+    with open(out_path, "w", encoding="utf-8") as f:
         json.dump(payload, f, ensure_ascii=False, indent=2)
 
     data = r.json()
@@ -94,4 +101,4 @@ with httpx.Client(timeout=600.0) as client:
     print("CONTENT_GENERATED:")
     print(data.get("content_generated", ""))
     print("=" * 60)
-    print("Saved -> results/t43_e2e_real_iphone.json")
+    print(f"Saved -> {out_path}")

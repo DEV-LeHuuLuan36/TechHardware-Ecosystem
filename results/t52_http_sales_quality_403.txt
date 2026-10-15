@@ -1,9 +1,0 @@
-HTTP 403
-date: Fri, 25 Sep 2026 15:33:37 GMT
-server: uvicorn
-content-length: 56
-content-type: application/json
-connection: close
-
---- BODY ---
-{"detail":"Requires SALES_MANAGER or SYSTEM_ADMIN role"}

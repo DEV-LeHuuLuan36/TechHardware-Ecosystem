@@ -327,7 +327,7 @@ class TestT43S1MarketingContent:
 #
 # The eligibility logic is covered end-to-end by the live
 # ``GET /api/v1/content/products`` call against the dev database
-# (see results/llm_call_marketing_v1.json for the companion report).
+# (see scripts/evidence/e2e_marketing.py for the smoke check).
 # The reason we don't ship a unit test is that the helper depends on
 # ``BaseRepository.collection`` which is a property that lazily
 # resolves the Motor collection — mocking that through patch.object
