@@ -67,9 +67,10 @@ export const PAGE_ACCESS: Record<string, PageAccess> = {
   products:      { view: ALL_ADMIN, actions: { edit: [SYS, PA] } },
   categories:    { view: ALL_ADMIN, actions: { create: [SYS, PA], edit: [SYS, PA], delete: [SYS] } },
   pricing:       { view: ALL_ADMIN, actions: { create: [SYS, PA], edit: [SYS, PA] } },
-  // Approval of price/discount policies is the SALES_MANAGER's job; PA
-  // has no approval power on pricing.
-  policyApproval:{ view: ALL_ADMIN, actions: { approve: [SYS, SM] } },
+  // A2 — /policies/queue removed. Approval for DOCX sessions happens in
+  // the Hàng chờ duyệt queue (documentsQueue) and PA/SM can still manage
+  // price/discount entries via /pricing. No standalone policyApproval
+  // entry in the RBAC matrix.
   // DOCX session page: SM + SYS upload and submit, PA only views (template + current).
   docxSessions:  { view: ALL_ADMIN, actions: { upload: [SYS, SM] } },
   // Legacy ingestion: Excel / PDF / image upload is SYS-ADMIN only.
@@ -81,6 +82,7 @@ export const PAGE_ACCESS: Record<string, PageAccess> = {
   knowledge:     { view: ALL_ADMIN, actions: { rebuild: [SYS, PA] } },
   aiSettings:    { view: [SYS] },
   quality:       { view: [SYS, SM] },
+  historyAssistant: { view: [SYS, SM] },
   users:         { view: [SYS], actions: { manageUsers: [SYS] } },
   changePassword:{ view: ALL_ADMIN },
 };

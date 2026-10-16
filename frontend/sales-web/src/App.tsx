@@ -11,10 +11,10 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 // Pages
 import { Assistant } from './pages/Assistant';
 import { Login } from './pages/Login';
-import { ContentStudio } from './pages/ContentStudio';
-import { MarketingStudio } from './pages/MarketingStudio';
-import { History } from './pages/History';
-import { TraceView } from './pages/TraceView';
+// ContentStudio, MarketingStudio, History and TraceView remain in the
+// source tree (the drafts they produce are still served by the
+// backend) but no longer have a route in the Sales Portal — they
+// were folded into the Assistant page in the T43-S0 refactor.
 
                                                                                                                                                                                                                                                                                                                                                  
 const Shell: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -78,48 +78,53 @@ export const App: React.FC = () => {
               </ProtectedRoute>
             }
           />
+
+          {/*
+            /content, /marketing, /history have been folded into the
+            assistant page (mode selector). Old URLs are preserved as
+            redirects to the matching mode so saved links do not 404.
+            Content Studio & Marketing drafts still live under the
+            same backend collections; only the entry page moved.
+          */}
           <Route
             path="/content"
             element={
               <ProtectedRoute allowedRoles={[...ALLOWED]}>
                 <Shell>
-                  <ContentStudio />
+                  <Navigate to="/assistant?mode=content" replace />
                 </Shell>
               </ProtectedRoute>
             }
           />
 
-          {                                                         }
           <Route
             path="/marketing"
             element={
               <ProtectedRoute allowedRoles={[...ALLOWED]}>
                 <Shell>
-                  <MarketingStudio />
+                  <Navigate to="/assistant?mode=marketing" replace />
                 </Shell>
               </ProtectedRoute>
             }
           />
 
-          {                                  }
           <Route
             path="/history"
             element={
               <ProtectedRoute allowedRoles={[...ALLOWED]}>
                 <Shell>
-                  <History />
+                  <Navigate to="/assistant" replace />
                 </Shell>
               </ProtectedRoute>
             }
           />
 
-          {                                                                                                                                                                                  }
           <Route
             path="/history/:messageId"
             element={
               <ProtectedRoute allowedRoles={[...ALLOWED]}>
                 <Shell>
-                  <TraceView />
+                  <Navigate to="/assistant" replace />
                 </Shell>
               </ProtectedRoute>
             }

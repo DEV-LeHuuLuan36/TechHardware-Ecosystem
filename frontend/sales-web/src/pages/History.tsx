@@ -24,18 +24,21 @@ const outcomeBadge = (
     CORRECTED: t('outcomes.correctedShort'),
     FALLBACK: t('outcomes.FALLBACK'),
     NO_DATA: t('outcomes.noDataShort'),
+    NEEDS_CLARIFICATION: t('outcomes.needsClarification'),
   };
   const clsMap: Record<AssistantOutcome, string> = {
     OK: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30',
     CORRECTED: 'bg-amber-500/15 text-amber-300 border-amber-500/30',
     FALLBACK: 'bg-rose-500/15 text-rose-300 border-rose-500/30',
     NO_DATA: 'bg-slate-500/15 text-slate-300 border-slate-500/30',
+    NEEDS_CLARIFICATION: 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30',
   };
   const iconMap: Record<AssistantOutcome, React.ReactNode> = {
     OK: <CheckCircle2 className="w-3 h-3" />,
     CORRECTED: <CheckCircle2 className="w-3 h-3" />,
     FALLBACK: <AlertTriangle className="w-3 h-3" />,
     NO_DATA: <AlertTriangle className="w-3 h-3" />,
+    NEEDS_CLARIFICATION: <AlertTriangle className="w-3 h-3" />,
   };
   const label = labels[outcome];
   const cls = clsMap[outcome];

@@ -29,28 +29,45 @@ class MessagesRepository(BaseRepository):
         self,
         message_id: str,
         *,
-        rating: str,
+        rating: Optional[str],
         comment: Optional[str],
     ) -> Optional[dict[str, Any]]:
+        """Persist Sales' thumbs-up/down on a single assistant answer.
 
-
+        Pass ``rating=None`` to clear the existing feedback (e.g.
+        when the user un-clicks a thumbs-up). The stored shape is
+        always either a full feedback object with ``rating`` +
+        ``at``, or absent entirely. The Quality Dashboard counts only
+        messages where ``feedback.rating`` is set, so a clear returns
+        the message to the un-rated pool and immediately drops the
+        "useful rate" contribution.
+        """
         try:
             oid = ObjectId(message_id)
         except Exception:
             return None
-        now = datetime.utcnow()
-        await self.collection.update_one(
-            {"_id": oid},
-            {
-                "$set": {
-                    "feedback": {
-                        "rating": rating,
-                        "comment": comment,
-                        "at": now,
+        if rating is None:
+            # Clear: drop the field entirely. We use $unset (not a
+            # $set of null) so the dashboard query (`feedback.rating`
+            # exists) treats it as un-rated.
+            await self.collection.update_one(
+                {"_id": oid},
+                {"$unset": {"feedback": ""}},
+            )
+        else:
+            now = datetime.utcnow()
+            await self.collection.update_one(
+                {"_id": oid},
+                {
+                    "$set": {
+                        "feedback": {
+                            "rating": rating,
+                            "comment": comment,
+                            "at": now,
+                        }
                     }
-                }
-            },
-        )
+                },
+            )
         return await self.get_by_id(message_id)
 
     async def list_recent_for_user(

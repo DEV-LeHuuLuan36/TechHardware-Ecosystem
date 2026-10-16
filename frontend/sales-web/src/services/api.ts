@@ -162,11 +162,14 @@ export const assistantAPI = {
     qty?: number;
     product_keywords?: string[];
     mode?: 'assistant' | 'qa';
+    conversation_id?: string | null;
   }, options?: { signal?: AbortSignal }) => api.post('/assistant/ask', data, options),
   getCitations: (messageId: string) =>
     api.get(`/assistant/messages/${messageId}/citations`),
-  sendFeedback: (messageId: string, data: { rating: 'up' | 'down'; comment?: string }) =>
-    api.post(`/assistant/messages/${messageId}/feedback`, data),
+  sendFeedback: (
+    messageId: string,
+    data: { rating: 'up' | 'down' | null; comment?: string },
+  ) => api.post(`/assistant/messages/${messageId}/feedback`, data),
   // In-context question prompts for the Assistant empty state. The
   // backend computes them from the current catalogue snapshot — the
   // LLM is NOT called on this path. The response shape is

@@ -2945,9 +2945,13 @@ async def submit_message_feedback(
 ) -> FeedbackResponse:
     """Persist Sales' thumbs-up/down on a single assistant answer.
 
-    The endpoint is idempotent: a second submission overwrites the
-    first. The FE UX (toggle thumbs-up clears a previous thumbs-down)
-    intentionally keeps only the latest rating per message.
+    Idempotent: a second submission overwrites the first. Pass
+    ``rating: null`` (or omit it) to clear the existing feedback —
+    used by the FE when the user un-clicks a thumbs button.
+    The endpoint always belongs to the message's owner; cross-user
+    writes are not supported (we re-use the message-lookup gate from
+    the history list, so SALES can only rate their own messages and
+    SALES_MANAGER / SYSTEM_ADMIN can rate any).
     """
     existing = await messages_repo.get_by_id(message_id)
     if not existing:
@@ -2955,6 +2959,15 @@ async def submit_message_feedback(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="message_not_found",
         )
+    # SALES can only rate their own messages. SM / SA can rate any.
+    if user.get("role") == "SALES":
+        owner_id = str(existing.get("user_id") or "")
+        caller_id = str(user.get("id") or user.get("_id") or "")
+        if owner_id and caller_id and owner_id != caller_id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="not_owner",
+            )
     await messages_repo.set_feedback(
         message_id,
         rating=payload.rating,

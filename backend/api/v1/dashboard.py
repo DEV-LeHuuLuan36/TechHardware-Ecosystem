@@ -34,6 +34,7 @@ class QualityDashboardResponse(BaseModel):
     performance: dict[str, Any]
     data_quality: dict[str, Any]
     ai_edit: dict[str, Any]
+    sales_feedback: dict[str, Any]
 
 
 # ---------------------------------------------------------------------------

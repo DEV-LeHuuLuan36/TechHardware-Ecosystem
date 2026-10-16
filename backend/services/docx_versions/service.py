@@ -19,9 +19,10 @@ Invariants (mục 4 of the master doc):
 from __future__ import annotations
 
 import logging
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
+from zoneinfo import ZoneInfo
 from bson import ObjectId
 from core.database import get_database
 
@@ -60,6 +61,25 @@ ALL_STATUSES = (
 
 def _utcnow() -> datetime:
     return datetime.utcnow()
+
+
+def _hcm_now() -> datetime:
+    """Current time in Asia/Ho_Chi_Minh timezone."""
+    return datetime.now(ZoneInfo("Asia/Ho_Chi_Minh"))
+
+
+def _generate_version_code(session_no: int, *, created_at: datetime) -> str:
+    """Generate stable PB-YYYYMMDD-HHmmss-NNNN code.
+
+    Uses the record's ``created_at`` timestamp (already stored in UTC
+    on the document) converted to Asia/Ho_Chi_Minh for display.
+    This code is stable across reloads, approvals, rejections and
+    exports — it never changes after creation.
+    """
+    hcm = created_at.replace(tzinfo=timezone.utc).astimezone(ZoneInfo("Asia/Ho_Chi_Minh"))
+    date_str = hcm.strftime("%Y%m%d")
+    time_str = hcm.strftime("%H%M%S")
+    return f"PB-{date_str}-{time_str}-{session_no:04d}"
 
 
 def _oid(value: Any) -> Optional[ObjectId]:
@@ -493,6 +513,11 @@ class DocxSessionService:
             uploaded_by_role=_safe_str(actor.get("role")),
         )
         payload["session_no"] = int(session_no)
+        # Generate version code using the session's creation timestamp
+        # (uploaded_at = _utcnow() in _session_payload). Stable across all
+        # subsequent reads, approvals, rejections and exports.
+        code = _generate_version_code(session_no, created_at=payload.get("uploaded_at") or _utcnow())
+        payload["code"] = code
         created = await self.repo.create(payload)
         await _audit(
             actor=actor,

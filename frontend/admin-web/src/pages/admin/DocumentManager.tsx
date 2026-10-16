@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
-  FileText, Trash2, Send, Eye, GitCompare, X, AlertCircle,
+  FileText, Trash2, Send, Eye, GitCompare, X, AlertCircle, RefreshCw,
 } from 'lucide-react';
 import {
   documentsAPI, documentVersionsAPI, knowledgeAPI, getErrorMessage,
@@ -48,6 +48,15 @@ const STATUS_STYLE: Record<string, string> = {
   Expired: 'bg-slate-700/30 text-slate-500 border-slate-700/30',
 };
 
+const STATUS_LABEL_KEY: Record<string, string> = {
+  Draft: 'documents.statusDraft',
+  PendingApproval: 'documents.statusPendingApproval',
+  Approved: 'documents.statusApproved',
+  Rejected: 'documents.statusRejected',
+  Superseded: 'documents.statusSuperseded',
+  Expired: 'documents.statusExpired',
+};
+
                                                                                                                                                                                                                                                                                                                                                                                          
 export const DocumentManager: React.FC = () => {
   const { user: actor } = useAuth();
@@ -64,7 +73,8 @@ export const DocumentManager: React.FC = () => {
   const [versions, setVersions] = useState<VersionRow[]>([]);
   const [loadingVersions, setLoadingVersions] = useState(false);
 
-  const [previewVersion, setPreviewVersion] = useState<{ id: string; content: string; title: string } | null>(null);
+  const [previewVersion, setPreviewVersion] = useState<{ id: string; content: string; title: string; status?: string; versionNo?: number; createdAt?: string } | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
   const [diffPayload, setDiffPayload] = useState<{ docId: string; v1: number; v2: number } | null>(null);
   const [diffVersionList, setDiffVersionList] = useState<{ v1: number; v2: number }>({ v1: 0, v2: 0 });
 
@@ -162,15 +172,62 @@ export const DocumentManager: React.FC = () => {
 
   const handleViewContent = async (versionId: string) => {
     if (!selectedDoc) return;
+    setPreviewLoading(true);
+    setPreviewVersion({ id: versionId, content: '', title: '' });
     try {
       const res = await documentVersionsAPI.get(selectedDoc.id, versionId);
       setPreviewVersion({
         id: versionId,
-        title: `${selectedDoc.title} v${res.data.version_no}`,
+        title: `${selectedDoc.title} · ${t('documents.docVersionLabel')}${res.data.version_no} · ${t(STATUS_LABEL_KEY[res.data.status] || 'documents.viewContent')}`,
         content: res.data.content_text || t('documents.emptyContent'),
+        status: res.data.status,
+        versionNo: res.data.version_no,
+        createdAt: res.data.created_at,
       });
     } catch (err) {
       console.error('View content error', err);
+      setPreviewVersion(null);
+      alert(getErrorMessage(err, t('documents.viewContentError', 'Không tải được nội dung.')));
+    } finally {
+      setPreviewLoading(false);
+    }
+  };
+
+  /**
+   * View the latest version of a document directly from the document
+   * row. Fetches the versions list and opens the most recent one —
+   * this is the entry point that the task's "Xem nội dung" button
+   * needs, because the version table only appears after the row is
+   * selected.
+   */
+  const handleViewLatest = async (doc: DocumentRow) => {
+    setPreviewLoading(true);
+    setPreviewVersion({ id: '', content: '', title: '' });
+    try {
+      const res = await documentVersionsAPI.list(doc.id);
+      const list = (res.data || []) as VersionRow[];
+      if (list.length === 0) {
+        setPreviewVersion(null);
+        alert(t('documents.viewContentEmpty', 'Tài liệu này chưa có phiên bản nào.'));
+        return;
+      }
+      // versions are returned DESC by version_no; first row = latest.
+      const latest = [...list].sort((a, b) => b.version_no - a.version_no)[0];
+      const detail = await documentVersionsAPI.get(doc.id, latest.id);
+      setPreviewVersion({
+        id: latest.id,
+        title: `${doc.title} · ${t('documents.docVersionLabel')}${detail.data.version_no} · ${t(STATUS_LABEL_KEY[detail.data.status] || 'documents.viewContent')}`,
+        content: detail.data.content_text || t('documents.emptyContent'),
+        status: detail.data.status,
+        versionNo: detail.data.version_no,
+        createdAt: detail.data.created_at,
+      });
+    } catch (err) {
+      console.error('View latest error', err);
+      setPreviewVersion(null);
+      alert(getErrorMessage(err, t('documents.viewContentError', 'Không tải được nội dung.')));
+    } finally {
+      setPreviewLoading(false);
     }
   };
 
@@ -225,12 +282,17 @@ export const DocumentManager: React.FC = () => {
                 documents.map((doc) => (
                   <tr
                     key={doc.id}
-                    className={`hover:bg-slate-800/40 cursor-pointer ${selectedDoc?.id === doc.id ? 'bg-slate-800/30' : ''}`}
-                    onClick={() => openDoc(doc)}
+                    className={`hover:bg-slate-800/40 ${selectedDoc?.id === doc.id ? 'bg-slate-800/30' : ''}`}
                   >
-                    <td className="p-4 font-bold text-white flex items-center gap-2.5">
-                      <FileText className="w-4 h-4 text-cyan-400 shrink-0" />
-                      <span>{doc.title}</span>
+                    <td className="p-4 font-bold text-white">
+                      <button
+                        type="button"
+                        onClick={() => openDoc(doc)}
+                        className="flex items-center gap-2.5 text-left w-full"
+                      >
+                        <FileText className="w-4 h-4 text-cyan-400 shrink-0" />
+                        <span>{doc.title}</span>
+                      </button>
                     </td>
                     <td className="p-4">
                       <span className="text-[10px] font-bold px-2 py-0.5 rounded border bg-blue-500/10 text-blue-300 border-blue-500/30">
@@ -239,16 +301,28 @@ export const DocumentManager: React.FC = () => {
                     </td>
                     <td className="p-4 text-slate-400 text-[11px]">{doc.scope || '—'}</td>
                     <td className="p-4 text-slate-400 font-mono text-[11px]">
-                      {doc.docx_session_no ? `#${doc.docx_session_no}` : '—'}
+                      {doc.docx_session_no
+                        ? `${t('documents.dataVersionLabel')}${doc.docx_session_no}`
+                        : '—'}
                     </td>
-                    <td className="p-4 font-mono text-slate-300">v{doc.latest_version_no}</td>
+                    <td className="p-4 font-mono text-slate-300">
+                      {t('documents.docVersionLabel')}{doc.latest_version_no}
+                    </td>
                     <td className="p-4">
                       <span className={`text-[10px] font-bold px-2 py-0.5 rounded border ${STATUS_STYLE[doc.latest_status] || 'bg-slate-800 text-slate-300 border-slate-700'}`}>
-                        {doc.latest_status}
+                        {t(STATUS_LABEL_KEY[doc.latest_status] || 'documents.statusApproved')}
                       </span>
                     </td>
-                    <td className="p-4 text-right text-slate-500 text-[10px]">
-                      {t('documents.clickToView')}
+                    <td className="p-4 text-right">
+                      <div className="flex justify-end items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={(e) => { e.stopPropagation(); handleViewLatest(doc); }}
+                          className="px-2.5 py-1 text-[10px] bg-cyan-500/15 text-cyan-300 hover:bg-cyan-500/30 border border-cyan-500/30 rounded font-bold flex items-center gap-1"
+                        >
+                          <Eye className="w-3 h-3" /> {t('documents.viewContent')}
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 ))
@@ -319,7 +393,7 @@ export const DocumentManager: React.FC = () => {
                     <td className="py-2 font-mono">{v.token_count}</td>
                     <td className="py-2">
                       <span className={`text-[10px] font-bold px-2 py-0.5 rounded border ${STATUS_STYLE[v.status] || 'bg-slate-800 text-slate-300 border-slate-700'}`}>
-                        {v.status}
+                        {t(STATUS_LABEL_KEY[v.status] || 'documents.viewContent')}
                       </span>
                       {v.status === 'Rejected' && v.rejection_note && (
                         <div className="text-[10px] text-rose-300 mt-1 italic">"{v.rejection_note}"</div>
@@ -332,10 +406,9 @@ export const DocumentManager: React.FC = () => {
                       <div className="flex justify-end gap-1">
                         <button
                           onClick={() => handleViewContent(v.id)}
-                          className="p-1 text-slate-400 hover:text-cyan-400"
-                          title={t('documents.viewContent')}
+                          className="px-2 py-0.5 text-[10px] bg-cyan-500/15 text-cyan-300 hover:bg-cyan-500/30 border border-cyan-500/30 rounded font-bold flex items-center gap-1"
                         >
-                          <Eye className="w-4 h-4" />
+                          <Eye className="w-3 h-3" /> {t('documents.viewContent')}
                         </button>
                         {v.status === 'Draft' && v.created_by === actor?.username && (
                           <button
@@ -359,19 +432,58 @@ export const DocumentManager: React.FC = () => {
       {previewVersion && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm">
           <div className="relative w-full max-w-3xl bg-slate-900 border border-slate-800 rounded-2xl shadow-2xl flex flex-col max-h-[85vh] overflow-hidden">
-            <div className="px-6 py-4 bg-slate-950 border-b border-slate-800 flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <FileText className="w-4 h-4 text-cyan-400" />
-                <h3 className="font-bold text-white text-sm">{previewVersion.title}</h3>
+            <div className="px-6 py-4 bg-slate-950 border-b border-slate-800 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2 min-w-0">
+                <FileText className="w-4 h-4 text-cyan-400 shrink-0" />
+                <h3 className="font-bold text-white text-sm truncate">{previewVersion.title || t('documents.viewContent')}</h3>
               </div>
-              <button onClick={() => setPreviewVersion(null)} className="text-slate-400 hover:text-white">
+              <button
+                type="button"
+                onClick={() => setPreviewVersion(null)}
+                aria-label={t('common.close')}
+                className="text-slate-400 hover:text-white p-1 rounded transition-colors"
+              >
                 <X className="w-5 h-5" />
               </button>
             </div>
+            <div className="px-6 py-2 bg-slate-900/50 border-b border-slate-800 text-[11px] text-slate-400 flex items-center gap-3 flex-wrap">
+              {previewVersion.versionNo != null && (
+                <span>
+                  {t('documents.colVersion')}: {t('documents.docVersionLabel')}{previewVersion.versionNo}
+                </span>
+              )}
+              {previewVersion.status && (
+                <span>
+                  {t('documents.colStatus')}: {t(STATUS_LABEL_KEY[previewVersion.status] || 'documents.viewContent')}
+                </span>
+              )}
+              {previewVersion.createdAt && (
+                <span>
+                  {t('documents.colCreatedAt')}: {new Date(previewVersion.createdAt).toLocaleString('vi-VN')}
+                </span>
+              )}
+            </div>
             <div className="p-6 overflow-y-auto flex-1 bg-slate-950/50">
-              <pre className="text-xs text-slate-300 font-mono whitespace-pre-wrap leading-relaxed">
-                {previewVersion.content}
-              </pre>
+              {previewLoading ? (
+                <div className="flex items-center justify-center py-12 text-slate-400 text-sm">
+                  <RefreshCw className="w-4 h-4 mr-2 animate-spin" /> {t('common.loading')}
+                </div>
+              ) : previewVersion.content ? (
+                <pre className="text-xs text-slate-300 font-mono whitespace-pre-wrap leading-relaxed">
+                  {previewVersion.content}
+                </pre>
+              ) : (
+                <div className="text-sm text-slate-500 italic">{t('documents.emptyContent')}</div>
+              )}
+            </div>
+            <div className="px-6 py-3 bg-slate-950 border-t border-slate-800 flex justify-end">
+              <button
+                type="button"
+                onClick={() => setPreviewVersion(null)}
+                className="px-4 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded text-xs font-semibold transition-colors"
+              >
+                {t('common.close')}
+              </button>
             </div>
           </div>
         </div>

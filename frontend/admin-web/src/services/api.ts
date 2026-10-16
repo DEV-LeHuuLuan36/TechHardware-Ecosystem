@@ -457,6 +457,22 @@ export const knowledgeAPI = {
   listGroups: () => api.get('/knowledge/groups'),
 };
 
+export const historyAPI = {
+  // GET /conversations — RBAC on the backend:
+  //   SALES          -> own messages only
+  //   SALES_MANAGER  -> all messages
+  //   SYSTEM_ADMIN   -> all messages
+  list: (limit = 100) => api.get('/conversations', { params: { limit } }),
+  detail: (messageId: string) => api.get(`/history/${messageId}`),
+  // RBAC-gated again: only SALES_MANAGER / SYSTEM_ADMIN may trace.
+  getTrace: (messageId: string) => api.get(`/messages/${messageId}/trace`),
+};
+
+export const contextAPI = {
+  forMessage: (messageId: string) =>
+    api.get(`/context/for-message/${messageId}`),
+};
+
 export const documentsAPI = {
   list: (groupId?: string) => api.get('/documents/', { params: groupId ? { group_id: groupId } : {} }),
   get: (id: string) => api.get(`/documents/${id}`),
@@ -598,6 +614,13 @@ export interface AIEditMetrics {
   }>;
 }
 
+export interface SalesFeedbackMetrics {
+  total_ratings: number;
+  useful_count: number;
+  not_useful_count: number;
+  useful_rate: number;
+}
+
 export interface QualityDashboardData {
   period: DashboardPeriod;
   usage: UsageMetrics;
@@ -605,6 +628,7 @@ export interface QualityDashboardData {
   performance: PerformanceMetrics;
   data_quality: DataQualityMetrics;
   ai_edit: AIEditMetrics;
+  sales_feedback: SalesFeedbackMetrics;
 }
 
 export const dashboardAPI = {
@@ -646,6 +670,7 @@ export const dashboardAPI = {
 // ---------------------------------------------------------------------------
 export interface DocxSessionSummary {
   id: string;
+  code?: string;       // PB-YYYYMMDD-HHmmss-NNNN, new field
   session_no: number;
   session_name: string;
   status: string;

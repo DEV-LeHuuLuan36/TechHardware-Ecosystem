@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback } from 'react';
+﻿import React, { useEffect, useState, useCallback } from 'react';
 import {
   Sparkles,
   RefreshCcw,
@@ -9,7 +9,7 @@ import {
   knowledgeBaseAPI, docxSessionsAPI,
   downloadFile,
   getErrorMessage, type KBOverviewResponse, type KBCapacityResponse,
-  type KBPreviewContextResponse, type DocxSessionSummary,
+  type DocxSessionSummary,
 } from '../services/api';
 import { useTranslation } from '../context/I18nContext';
 
@@ -52,11 +52,6 @@ const KnowledgeBaseOverview: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const [rebuilding, setRebuilding] = useState(false);
   const [rebuildNotice, setRebuildNotice] = useState<string | null>(null);
-
-  const [query, setQuery] = useState('');
-  const [previewing, setPreviewing] = useState(false);
-  const [preview, setPreview] = useState<KBPreviewContextResponse | null>(null);
-  const [previewError, setPreviewError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -105,21 +100,6 @@ const KnowledgeBaseOverview: React.FC = () => {
     }
   };
 
-  const handlePreview = async () => {
-    if (!query.trim()) return;
-    setPreviewing(true);
-    setPreviewError(null);
-    try {
-      const res = await knowledgeBaseAPI.previewContext(query.trim(), 1);
-      setPreview(res.data);
-    } catch (e: any) {
-      setPreviewError(getErrorMessage(e, t('knowledgeBase.rebuildError')));
-      setPreview(null);
-    } finally {
-      setPreviewing(false);
-    }
-  };
-
   if (loading && !overview) {
     return (
       <div className="bg-slate-900 border border-slate-800 rounded-2xl p-8 text-center text-slate-400 text-sm">
@@ -152,15 +132,6 @@ const KnowledgeBaseOverview: React.FC = () => {
       </div>
 
       <ExcludedDocsCard overview={overview} />
-
-      <ContextPreviewCard
-        query={query}
-        onQueryChange={setQuery}
-        onRun={handlePreview}
-        previewing={previewing}
-        preview={preview}
-        previewError={previewError}
-      />
 
       <SessionHistoryCard history={history} />
     </div>
@@ -380,132 +351,22 @@ const ExcludedDocsCard: React.FC<{ overview: KBOverviewResponse | null }> = ({ o
   );
 };
 
-const ContextPreviewCard: React.FC<{
-  query: string;
-  onQueryChange: (v: string) => void;
-  onRun: () => void;
-  previewing: boolean;
-  preview: KBPreviewContextResponse | null;
-  previewError: string | null;
-}> = ({ query, onQueryChange, onRun, previewing, preview, previewError }) => {
-  const { t } = useTranslation();
-  return (
-    <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-3 shadow-xl">
-      <h3 className="text-sm font-bold text-slate-100">{t('knowledgeBase.previewContextLabel')}</h3>
-      <div className="flex flex-wrap items-center gap-2">
-        <input
-          type="text"
-          value={query}
-          onChange={(e) => onQueryChange(e.target.value)}
-          placeholder={t('knowledgeBase.previewContextQueryPlaceholder')}
-          className="flex-1 min-w-[220px] bg-slate-800 text-slate-100 text-sm rounded-lg px-3 py-2 border border-slate-700 focus:border-cyan-400 focus:outline-none"
-        />
-        <button
-          type="button"
-          onClick={onRun}
-          disabled={previewing || !query.trim()}
-          className="px-3 py-2 rounded-lg bg-cyan-600 hover:bg-cyan-500 disabled:bg-slate-700 text-white text-xs font-bold inline-flex items-center gap-1.5"
-        >
-          {previewing ? <RefreshCcw className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
-          {t('knowledgeBase.previewContextRun')}
-        </button>
-      </div>
-      {previewError && (
-        <div className="text-xs text-rose-300">{previewError}</div>
-      )}
-      {preview && (
-        <div className="space-y-2">
-          <div className="flex flex-wrap items-center gap-3 text-xs text-slate-300">
-            <span className="font-mono text-cyan-300">{preview.mode}</span>
-            <span>
-              {t('knowledgeBase.previewContextTokens', {
-                used: preview.tokens_used.toLocaleString(),
-                budget: preview.token_budget.toLocaleString(),
-              })}
-            </span>
-            <span>{t('knowledgeBase.previewContextSources', { count: String(preview.segments.length) })}</span>
-          </div>
-          <div className="max-h-60 overflow-y-auto rounded-lg border border-slate-800">
-            {preview.segments.length === 0 ? (
-              <div className="p-3 text-xs text-slate-500">{t('knowledgeBase.previewContextEmpty')}</div>
-            ) : (
-              preview.segments.map((s, i) => (
-                <div key={`${s.source_id}-${i}`} className="p-2 border-b border-slate-800 last:border-b-0 text-xs">
-                  <div className="flex justify-between text-slate-400">
-                    <span className="font-mono text-cyan-300">{s.source_type}</span>
-                    <span className="font-mono text-slate-500">{s.token_count} tok</span>
-                  </div>
-                  <div className="text-slate-200 truncate">{s.title}</div>
-                </div>
-              ))
-            )}
-          </div>
-        </div>
-      )}
-    </div>
-  );
-};
-
 const SessionHistoryCard: React.FC<{ history: DocxSessionSummary[] }> = ({ history }) => {
   const { t } = useTranslation();
-  const [dlError, setDlError] = React.useState<string | null>(null);
-  const handleDownloadSession = async (sessionId: string) => {
-    setDlError(null);
-    const result = await downloadFile(`/docx-sessions/${sessionId}/download`, {
-      fallbackName: `session_${sessionId}.docx`,
-      errorLabel: t('docxSessions.downloadError'),
-    });
-    if (result.ok === false) {
-      setDlError(result.message ?? t('docxSessions.downloadError'));
-    }
-  };
   return (
-    <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-3 shadow-xl">
-      <h3 className="text-sm font-bold text-slate-100">{t('knowledgeBase.sessionHistory')}</h3>
-      {dlError && (
-        <div className="p-2 bg-rose-500/10 border border-rose-500/30 rounded text-xs text-rose-300">
-          {dlError}
-        </div>
-      )}
+    <InfoCard title={t('knowledgeBase.historyLabel')}>
       {history.length === 0 ? (
         <div className="text-xs text-slate-500">{t('knowledgeBase.historyEmpty')}</div>
       ) : (
-        <div className="overflow-x-auto">
-          <table className="w-full text-xs">
-            <thead>
-              <tr className="text-slate-400 border-b border-slate-800">
-                <th className="text-left py-2 px-2">#</th>
-                <th className="text-left py-2 px-2">{t('approvalQueueSession.uploadedBy')}</th>
-                <th className="text-left py-2 px-2">{t('approvalQueueSession.uploadedAt')}</th>
-                <th className="text-left py-2 px-2">{t('knowledgeBase.historyStatus')}</th>
-                <th className="text-right py-2 px-2">{t('knowledgeBase.historyDownload')}</th>
-              </tr>
-            </thead>
-            <tbody className="text-slate-200">
-              {history.map((s) => (
-                <tr key={s.id} className="border-b border-slate-800">
-                  <td className="py-1.5 px-2 font-mono">#{s.session_no}</td>
-                  <td className="py-1.5 px-2">{s.uploaded_by}</td>
-                  <td className="py-1.5 px-2 text-slate-400">
-                    {s.uploaded_at ? new Date(s.uploaded_at).toLocaleString() : '—'}
-                  </td>
-                  <td className="py-1.5 px-2 font-mono text-slate-400">{t(`knowledgeBase.sessionStatus_${s.status || 'Unknown'}`)}</td>
-                  <td className="py-1.5 px-2 text-right">
-                    <button
-                      type="button"
-                      onClick={() => handleDownloadSession(s.id)}
-                      className="inline-flex items-center gap-1 px-2 py-1 text-[10px] font-bold rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700"
-                    >
-                      <Download className="w-3 h-3" /> DOCX
-                    </button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+        <div className="space-y-1 text-xs max-h-48 overflow-y-auto">
+          {history.slice(0, 30).map((s) => (
+              <div key={s.session_no} className="border-b border-slate-800/40 last:border-b-0 py-1">
+                <SessionLine session={s} />
+              </div>
+          ))}
         </div>
       )}
-    </div>
+    </InfoCard>
   );
 };
 

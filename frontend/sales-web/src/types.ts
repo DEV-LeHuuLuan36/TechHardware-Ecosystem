@@ -58,7 +58,7 @@ export interface Category {
 
 
 
-export type AssistantOutcome = 'OK' | 'NO_DATA' | 'FALLBACK' | 'CORRECTED';
+export type AssistantOutcome = 'OK' | 'NO_DATA' | 'FALLBACK' | 'CORRECTED' | 'NEEDS_CLARIFICATION';
 export type AssistantMode = 'FULL_CONTEXT' | 'DOS_RAG' | 'FALLBACK';
 
 export interface AssistantCitation {
@@ -94,6 +94,23 @@ export interface AssistantAskResponse {
   model_used?: string | null;
   warnings: string[];
   corrected_fields?: CorrectedField[] | null;
+  /** Echoes the conversation_id used. FE must persist and reuse on next turn. */
+  conversation_id?: string | null;
+  /** Set when the assistant asks the user to choose a variant (storage/color).
+   *  When present the FE should render a chooser instead of showing ``answer``. */
+  needs_clarification?: {
+    field: string;
+    reason: string;
+    candidates: Array<{
+      variant_sku?: string;
+      storage?: string;
+      color?: string;
+      price?: number;
+      stock_qty?: number;
+    }>;
+    product_name?: string;
+    product_id?: string;
+  } | null;
 }
 
 export interface AssistantCitationsResponse {

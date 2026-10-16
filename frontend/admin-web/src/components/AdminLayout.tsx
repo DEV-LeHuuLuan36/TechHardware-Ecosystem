@@ -5,7 +5,6 @@ import {
   Cpu,
   FolderTree,
   BadgePercent,
-  ShieldCheck,
   Database,
   FileText,
   Bot,
@@ -13,9 +12,10 @@ import {
   LogOut,
   ExternalLink,
   KeyRound,
-  ShieldAlert,
+  ShieldCheck,
   BarChartHorizontal,
   Upload,
+  History,
 } from 'lucide-react';
 import { useAuth, Role } from '../context/AuthContext';
 import { ErrorBoundary } from './ErrorBoundary';
@@ -42,18 +42,20 @@ interface NavItem {
 // RBAC: each nav item is gated by `canViewPage(user.role, page)` against
 // the central permissions matrix. SALES users are excluded globally
 // inside <ProtectedRoute /> and never reach this layout.
+// A2 — Policy Approval page removed from navigation. Approval for
+// DOCX sessions lives in the Hàng chờ duyệt entry.
 const NAV_ITEMS: NavItem[] = [
   { nameKey: 'layout.navDashboard', path: '/dashboard', icon: LayoutDashboard, page: 'dashboard' },
   { nameKey: 'layout.navProducts', path: '/products', icon: Cpu, page: 'products' },
   { nameKey: 'layout.navCategories', path: '/categories', icon: FolderTree, page: 'categories' },
   { nameKey: 'layout.navPricing', path: '/pricing', icon: BadgePercent, page: 'pricing' },
-  { nameKey: 'layout.navPolicyApproval', path: '/policies/queue', icon: ShieldAlert, page: 'policyApproval' },
   { nameKey: 'layout.navKnowledge', path: '/knowledge', icon: Database, page: 'knowledge' },
   { nameKey: 'layout.navDocuments', path: '/documents', icon: FileText, page: 'documents' },
   { nameKey: 'layout.navDocxSessions', path: '/docx-sessions', icon: Upload, page: 'docxSessions' },
-  { nameKey: 'layout.navApprovalQueue', path: '/documents/queue', icon: ShieldAlert, page: 'documentsQueue' },
+  { nameKey: 'layout.navApprovalQueue', path: '/documents/queue', icon: ShieldCheck, page: 'documentsQueue' },
   { nameKey: 'layout.navAiSettings', path: '/ai-settings', icon: Bot, page: 'aiSettings' },
   { nameKey: 'layout.navQuality', path: '/quality', icon: BarChartHorizontal, page: 'quality' },
+  { nameKey: 'layout.navHistoryAssistant', path: '/history-assistant', icon: History, page: 'historyAssistant' },
   { nameKey: 'layout.navUsers', path: '/users', icon: Users, page: 'users' },
 ];
 

@@ -680,9 +680,16 @@ class AssistantCitationsResponse(BaseModel):
 
 
 class FeedbackRequest(BaseModel):
-    """Body of POST /api/v1/assistant/messages/{id}/feedback."""
+    """Body of POST /api/v1/assistant/messages/{id}/feedback.
 
-    rating: _Literal["up", "down"]
+    The endpoint is idempotent: a second submission overwrites the
+    first. Setting ``rating`` to ``None`` (or omitting the field
+    entirely) clears the previous feedback. The FE uses this when the
+    user re-clicks the same thumbs-up/down button to undo their vote
+    — the backend never has a half-cleared state.
+    """
+
+    rating: _Literal["up", "down"] | None = None
     comment: str | None = Field(default=None, max_length=2000)
 
 

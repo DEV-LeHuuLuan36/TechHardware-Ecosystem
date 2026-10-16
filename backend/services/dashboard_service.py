@@ -362,6 +362,60 @@ async def ai_edit_metrics(
 
 
 # ---------------------------------------------------------------------------
+# Group 5 — Sales feedback (replaces the old "AI edit rate" card).
+# ---------------------------------------------------------------------------
+
+async def sales_feedback_metrics(
+    from_date: datetime,
+    to_date: datetime,
+    include_test: bool,
+) -> dict[str, Any]:
+    """Counts of Sales user feedback (thumbs up / down) over the period.
+
+    Only messages whose ``feedback.rating`` is currently set count
+    towards the totals. The Quality Dashboard renders "Chưa có đánh
+    giá" when ``total_ratings == 0``; we still return zeroed numbers
+    so the FE does not have to defend against nulls.
+
+    NOTE: We intentionally ignore ``generated_contents.edited_at``
+    here. Editing a content draft is not the same signal as the user
+    finding an assistant answer helpful — they are orthogonal
+    signals and were never correlated historically.
+    """
+    base_match: dict[str, Any] = {
+        "role": "assistant",
+        "created_at": {"$gte": from_date, "$lte": to_date},
+    }
+    if not include_test:
+        base_match["source"] = {"$ne": "test"}
+
+    has_feedback_match = {
+        **base_match,
+        "feedback.rating": {"$in": ["up", "down"]},
+    }
+    total_ratings = await _count("messages", has_feedback_match)
+    up_match = {**has_feedback_match, "feedback.rating": "up"}
+    down_match = {**has_feedback_match, "feedback.rating": "down"}
+    up_count = await _count("messages", up_match)
+    down_count = await _count("messages", down_match)
+
+    if total_ratings > 0:
+        useful_rate = round(up_count / total_ratings, 4)
+    else:
+        # The FE renders "Chưa có đánh giá" in this case. Keep the
+        # numeric value at 0 so any client expecting a number does
+        # not crash.
+        useful_rate = 0.0
+
+    return {
+        "total_ratings": total_ratings,
+        "useful_count": up_count,
+        "not_useful_count": down_count,
+        "useful_rate": useful_rate,
+    }
+
+
+# ---------------------------------------------------------------------------
 # Top-level aggregator
 # ---------------------------------------------------------------------------
 
@@ -388,7 +442,12 @@ async def get_quality_dashboard(
     quality = await quality_metrics(from_date, to_date, include_test)
     perf = await performance_metrics(from_date, to_date, include_test, b_eff)
     data_q = await data_quality_metrics(from_date, to_date, include_test)
+    # Group 5 in the Admin Quality Dashboard. The old `ai_edit`
+    # field is still returned (in case any external report still
+    # references it) but the Admin Quality page now renders
+    # `sales_feedback` instead.
     ai_edit = await ai_edit_metrics(from_date, to_date, include_test)
+    sales_feedback = await sales_feedback_metrics(from_date, to_date, include_test)
 
     return {
         "period": {
@@ -401,4 +460,5 @@ async def get_quality_dashboard(
         "performance": perf,
         "data_quality": data_q,
         "ai_edit": ai_edit,
+        "sales_feedback": sales_feedback,
     }

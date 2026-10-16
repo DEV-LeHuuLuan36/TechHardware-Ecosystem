@@ -6,9 +6,6 @@ import {
   X,
   CheckCircle2,
   Bot,
-  Sparkles,
-  Megaphone,
-  History as HistoryIcon,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useTranslation } from '../context/I18nContext';
@@ -25,10 +22,8 @@ export const Header: React.FC<HeaderProps> = () => {
 
   const isActive = (path: string) => location.pathname === path;
 
-  // Only four tabs on the Sales Portal nav bar (T43-S0 §1):
-  //   Content Studio, Marketing, History, AI Assistant.
-  // Lookup and Quote pages were removed; the AI Assistant button
-  // keeps its gradient accent so it stands out.
+  // Single-tab Sales nav after the assistant consolidation
+  // (Content Studio, Marketing, History folded into /assistant).
   const navItemBase =
     'flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-sm font-medium whitespace-nowrap transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500/60';
   const navItemIdle = 'text-slate-300 hover:text-cyan-300 hover:bg-slate-800/70';
@@ -62,31 +57,10 @@ export const Header: React.FC<HeaderProps> = () => {
             </div>
           </Link>
 
-          <nav className="hidden lg:flex flex-1 items-stretch justify-between gap-2 text-sm min-w-0">
-            <Link
-              to="/content"
-              className={`${navItemBase} flex-1 flex items-center justify-center min-w-0 ${isActive('/content') ? navItemActive : navItemIdle}`}
-            >
-              <Sparkles className="w-4 h-4 shrink-0" />
-              <span className="truncate">{t('header.navContent')}</span>
-            </Link>
-            <Link
-              to="/marketing"
-              className={`${navItemBase} flex-1 flex items-center justify-center min-w-0 ${isActive('/marketing') ? 'text-violet-300 bg-slate-800/70' : 'text-slate-300 hover:text-violet-300 hover:bg-slate-800/70'}`}
-            >
-              <Megaphone className="w-4 h-4 shrink-0" />
-              <span className="truncate">{t('header.navMarketing')}</span>
-            </Link>
-            <Link
-              to="/history"
-              className={`${navItemBase} flex-1 flex items-center justify-center min-w-0 ${isActive('/history') ? 'text-emerald-300 bg-slate-800/70' : 'text-slate-300 hover:text-emerald-300 hover:bg-slate-800/70'}`}
-            >
-              <HistoryIcon className="w-4 h-4 shrink-0" />
-              <span className="truncate">{t('header.navHistory')}</span>
-            </Link>
+          <nav className="hidden lg:flex flex-1 items-stretch justify-end gap-2 text-sm min-w-0">
             <Link
               to="/assistant"
-              className={`${navItemBase} flex-1 min-w-0 flex items-center justify-center bg-gradient-to-r from-blue-600 to-cyan-600 text-white shadow-md shadow-blue-500/20 hover:from-blue-500 hover:to-cyan-500 ${
+              className={`${navItemBase} min-w-[12rem] flex items-center justify-center bg-gradient-to-r from-blue-600 to-cyan-600 text-white shadow-md shadow-blue-500/20 hover:from-blue-500 hover:to-cyan-500 ${
                 isActive('/assistant') ? 'ring-2 ring-cyan-400' : ''
               }`}
             >
@@ -123,15 +97,6 @@ export const Header: React.FC<HeaderProps> = () => {
 
       {mobileMenuOpen && (
         <div className="lg:hidden bg-slate-900 border-b border-slate-800 px-4 py-3 space-y-1">
-          <Link to="/content" onClick={() => setMobileMenuOpen(false)} className="block py-2 text-slate-200 hover:text-cyan-300 font-medium text-sm whitespace-nowrap">
-            {t('header.navContent')}
-          </Link>
-          <Link to="/marketing" onClick={() => setMobileMenuOpen(false)} className="block py-2 text-slate-200 hover:text-violet-300 font-medium text-sm whitespace-nowrap">
-            {t('header.navMarketing')}
-          </Link>
-          <Link to="/history" onClick={() => setMobileMenuOpen(false)} className="block py-2 text-slate-200 hover:text-emerald-300 font-medium text-sm whitespace-nowrap">
-            {t('header.navHistory')}
-          </Link>
           <Link to="/assistant" onClick={() => setMobileMenuOpen(false)} className="block py-2 text-cyan-300 font-semibold text-sm whitespace-nowrap">
             {t('header.navAssistant')}
           </Link>

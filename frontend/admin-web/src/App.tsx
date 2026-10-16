@@ -16,10 +16,13 @@ import { Knowledge } from './pages/Knowledge';
 import { DocumentManager } from './pages/admin/DocumentManager';
 import { ApprovalQueue } from './pages/admin/ApprovalQueue';
 import { PolicyManager } from './pages/admin/PolicyManager';
-import { PolicyApproval } from './pages/admin/PolicyApproval';
+// A2 — /policies/queue page removed entirely. Approval lives in the
+// Hàng chờ duyệt queue (DOCX sessions) and inside PolicyManager.
 import { DocxSessions } from './pages/admin/DocxSessions';
 import { AISettings } from './pages/AISettings';
 import { QualityDashboard } from './pages/QualityDashboard';
+import { HistoryAssistant } from './pages/HistoryAssistant';
+import { HistoryAssistantTrace } from './pages/HistoryAssistantTrace';
 import { Users } from './pages/Users';
 import { ChangePassword } from './pages/ChangePassword';
 
@@ -120,14 +123,9 @@ export const App: React.FC = () => {
             </Gate>
           }
         />
-        <Route
-          path="/policies/queue"
-          element={
-            <Gate page="policyApproval">
-              <PolicyApproval />
-            </Gate>
-          }
-        />
+        {/* A2 — /policies/queue removed. Approval for DOCX sessions
+            happens in the Hàng chờ duyệt page. PolicyManager (price
+            list + discount) has no separate approval surface. */}
         {/* System Admin only */}
         <Route
           path="/ai-settings"
@@ -151,6 +149,23 @@ export const App: React.FC = () => {
           element={
             <Gate page="quality">
               <QualityDashboard />
+            </Gate>
+          }
+        />
+
+        <Route
+          path="/history-assistant"
+          element={
+            <Gate page="historyAssistant">
+              <HistoryAssistant />
+            </Gate>
+          }
+        />
+        <Route
+          path="/history-assistant/:messageId"
+          element={
+            <Gate page="historyAssistant">
+              <HistoryAssistantTrace />
             </Gate>
           }
         />
