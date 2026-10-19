@@ -892,6 +892,11 @@ class ContentConsultResponse(BaseModel):
         default="OK",
         description="`OK` | `NO_DATA` | `FALLBACK` | `CORRECTED`",
     )
+    # Sales' thumbs rating — present so the FE can restore the
+    # 👍 / 👎 state when the bubble is re-mounted (e.g. when the
+    # user opens the draft from history). Set on POST /content/consult
+    # from the most recent feedback write on the same draft.
+    feedback_rating: _Literal["up", "down", None] | None = None
     quote_figures: dict[str, Any] | None = Field(
         default=None,
         description="Rule Engine figures echoed back for quote_email "
@@ -922,9 +927,9 @@ class ContentListItem(BaseModel):
     created_at: datetime
     edited_at: datetime | None
     snapshot_version: int
-                                                                    
     spec_warnings: list[str] = Field(default_factory=list)
     quote_figures: dict[str, Any] | None = Field(default=None)
+    feedback_rating: _Literal["up", "down", None] | None = None
 
 
 class ContentListResponse(BaseModel):

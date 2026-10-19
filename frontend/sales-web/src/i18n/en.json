@@ -47,7 +47,8 @@
     "accountLanguage": "Language"
   },
   "footer": {
-    "tagline": "Product, policy and pricing lookup grounded in approved data. Every reply is sourced and never auto-posts or sends anything.",
+    "tagline": "Product, policy and pricing lookup grounded in the approved knowledge base. The system never auto-posts, never sends messages on its own and never takes payment on your behalf.",
+    "lookupOnlyNote": "Lookup only — no checkout, no payment and no outbound messaging from the system itself.",
     "catHeading": "Categories",
     "catPhone": "Phones",
     "catTablet": "Tablets",
@@ -81,7 +82,7 @@
   "assistant": {
     "title": "Sales Copilot",
     "ollamaBadge": "Ollama Local · llama3.1:8b",
-    "subtitle": "Product Q&A grounded in the approved knowledge base. Every answer shows its source document and version. Pricing and discount math come from the system, not the LLM.",
+    "subtitle": "Product, policy and pricing Q&A grounded in the approved knowledge base. Every answer shows its source document and version. Pricing and discount math come from the system, not the LLM.",
     "clearTitle": "Restart conversation",
     "emptyStateLead": "Start from one of the sample scenarios below, or type the customer's question into the input.",
     "loadingThinking": "Querying the knowledge base and calling Ollama…",

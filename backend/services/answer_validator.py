@@ -1450,6 +1450,13 @@ def validate_answer(
     )
     findings.extend(spec_findings)
 
+    # --- BR-09 consolidation: collapse consecutive [chưa có trong hệ thống]
+    # sentinel occurrences within the same sentence to a single instance.
+    # This prevents marketing posts with many fabricated specs from becoming
+    # a string of "• [chưa có trong hệ thống] ... [chưa có trong hệ thống]"
+    # placeholders that render the paragraph unreadable.
+    corrected = _consolidate_sentinel_placeholders(corrected)
+
     # Rule 3 — empty citations
     no_cite = _detect_no_citation_warning(
         answer=corrected,
@@ -1551,6 +1558,63 @@ def validate_answer(
         findings=findings,
         warnings=warnings,
     )
+
+# ---------------------------------------------------------------------------
+# BR-09 consolidation — prevent sentinel-stacking in marketing posts
+# ---------------------------------------------------------------------------
+
+# Sentinel value written by the spec scrubber. Must match the fallback
+# used in _detect_hallucinated_specs.
+_SENTINEL = "[chưa có trong hệ thống]"
+
+
+def _strip_diacritics(s: str) -> str:
+    import unicodedata
+    nfkd = unicodedata.normalize("NFKD", s)
+    return "".join(ch for ch in nfkd if not unicodedata.combining(ch))
+
+
+# Diacritic-free form for fast string operations (count, find, split).
+_SENTINEL_NORM = _strip_diacritics(_SENTINEL)
+
+
+def _consolidate_sentinel_placeholders(text: str) -> str:
+    """Replace runs of two or more [chưa có trong hệ thống] in the same
+    paragraph with a single sentinel, keeping the paragraph readable.
+
+    Applied AFTER the spec scrubber so that a marketing post with 4
+    fabricated specs does not produce:
+
+        "Với [chưa có trong hệ thống] và màn hình [chưa có trong hệ thống]
+         camera [chưa có trong hệ thống] và sạc [chưa có trong hệ thống]"
+
+    Instead, each sentence with 2+ sentinels keeps only the first one:
+
+        "Với [chưa có trong hệ thống] và màn hình camera và sạc"
+    """
+    if not text or _SENTINEL_NORM not in text.lower():
+        return text
+
+    # Split on sentence terminators.
+    parts = re.split(r"(?<=[.!?])\s+", text)
+    result_parts: list[str] = []
+    for part in parts:
+        part_lower = part.lower()
+        count = part_lower.count(_SENTINEL_NORM)
+        if count <= 1:
+            result_parts.append(part)
+        else:
+            # 2+ sentinels: keep first, drop subsequent.
+            idx = part_lower.find(_SENTINEL_NORM)
+            first = part[:idx + len(_SENTINEL)]
+            rest = part[idx + len(_SENTINEL):]
+            # Remove all subsequent sentinel occurrences and clean punctuation.
+            rest = rest.replace(_SENTINEL, "")
+            rest = re.sub(r"\s*[-,;:]+(\s)", r"\1", rest)
+            rest = rest.lstrip()
+            result_parts.append(first + rest)
+    return " ".join(result_parts)
+
 
 __all__ = [
     "RULE_HALLUCINATED_PRODUCT",

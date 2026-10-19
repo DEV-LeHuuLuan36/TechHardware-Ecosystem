@@ -2,7 +2,6 @@ import React from 'react';
 import { Link } from 'react-router-dom';
 import {
   Smartphone,
-  Bot,
 } from 'lucide-react';
 import { useTranslation } from '../context/I18nContext';
 import { useAuth } from '../context/AuthContext';
@@ -13,7 +12,7 @@ export const Footer: React.FC = () => {
   const showAdminLink = user !== null && user.role !== 'SALES';
   return (
     <footer className="bg-slate-950 text-slate-400 border-t border-slate-800 text-sm">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12 grid grid-cols-1 md:grid-cols-3 gap-8">
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10 grid grid-cols-1 md:grid-cols-3 gap-8">
         <div>
           <div className="flex items-center gap-2 mb-4">
             <div className="w-8 h-8 rounded bg-gradient-to-br from-blue-600 to-cyan-500 flex items-center justify-center text-white">
@@ -26,6 +25,9 @@ export const Footer: React.FC = () => {
           <p className="text-xs text-slate-400 leading-relaxed mb-4">
             {t('footer.tagline')}
           </p>
+          <p className="text-xs text-slate-500 leading-relaxed">
+            {t('footer.lookupOnlyNote')}
+          </p>
         </div>
 
         <div>
@@ -37,15 +39,6 @@ export const Footer: React.FC = () => {
             <li><Link to="/assistant?topic=watch" className="hover:text-cyan-400 transition-colors">{t('footer.catWatch')}</Link></li>
             <li><Link to="/assistant?topic=earphone" className="hover:text-cyan-400 transition-colors">{t('footer.catEarphone')}</Link></li>
             <li><Link to="/assistant?topic=accessory" className="hover:text-cyan-400 transition-colors">{t('footer.catAccessory')}</Link></li>
-          </ul>
-        </div>
-
-        <div>
-          <h5 className="font-semibold text-slate-200 mb-3 text-xs uppercase tracking-wider">{t('footer.salesToolsHeading')}</h5>
-          <ul className="space-y-2 text-xs">
-            <li><Link to="/assistant" className="text-blue-400 hover:text-blue-300 font-semibold transition-colors">{t('header.navAssistant')}</Link></li>
-            <li><Link to="/assistant?mode=content" className="hover:text-cyan-400 transition-colors">{t('header.navContent')}</Link></li>
-            <li><Link to="/assistant?mode=marketing" className="hover:text-cyan-400 transition-colors">{t('header.navMarketing')}</Link></li>
           </ul>
         </div>
 

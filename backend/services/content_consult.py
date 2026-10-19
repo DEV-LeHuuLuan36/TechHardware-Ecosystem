@@ -472,6 +472,8 @@ def _to_response(doc: dict[str, Any], content_type: str) -> dict[str, Any]:
     # ``content`` in the response is whatever the client should render
     # right now: the Sales-edited version if present, else the AI draft.
     content = final if final is not None else generated
+    feedback = doc.get("feedback") or None
+    feedback_rating = feedback.get("rating") if feedback else None
     return {
         "id": doc.get("id") or "",
         "content_type": doc.get("content_type") or content_type,
@@ -492,6 +494,10 @@ def _to_response(doc: dict[str, Any], content_type: str) -> dict[str, Any]:
         # T43-S0 §3 — echo the Rule Engine figures so the FE can show
         # them alongside the prose and re-use them on PATCH.
         "quote_figures": doc.get("quote_figures") or None,
+        # Sales' thumbs rating ("" if a fresh draft). The FE uses this
+        # to restore the 👍 / 👎 state when the bubble is re-mounted
+        # (e.g. when navigating History → conversation and back).
+        "feedback_rating": feedback_rating,
     }
 
 # ---------------------------------------------------------------------------

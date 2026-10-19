@@ -115,6 +115,48 @@ class GeneratedContentsRepo:
         return result.matched_count > 0
 
     # ------------------------------------------------------------------
+    # Feedback
+    # ------------------------------------------------------------------
+    async def set_feedback(
+        self,
+        doc_id: str,
+        *,
+        rating: str | None,
+        comment: str | None = None,
+    ) -> dict[str, Any] | None:
+        """Persist Sales' thumbs-up/down on a single generated draft.
+
+        Mirrors ``messages_repo.set_feedback``: pass ``rating=None``
+        to clear the field via ``$unset`` so the dashboard query
+        (``feedback.rating`` exists) treats the row as un-rated.
+        Returns the updated row, or ``None`` if the id is invalid.
+        """
+        try:
+            oid = ObjectId(doc_id)
+        except Exception:
+            return None
+        if rating is None:
+            await self.coll.update_one(
+                {"_id": oid},
+                {"$unset": {"feedback": ""}},
+            )
+        else:
+            now = _now()
+            await self.coll.update_one(
+                {"_id": oid},
+                {
+                    "$set": {
+                        "feedback": {
+                            "rating": rating,
+                            "comment": comment,
+                            "at": now,
+                        }
+                    }
+                },
+            )
+        return await self.get_by_id(doc_id)
+
+    # ------------------------------------------------------------------
     # Delete
     # ------------------------------------------------------------------
     async def delete(self, doc_id: str) -> bool:

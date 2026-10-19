@@ -207,10 +207,6 @@ export const contextAPI = {
 
                                                     
                                                                    
-// Marketing form. One target product, optional topic.
-// Backend keeps backward compatibility for the old shape (legacy
-// clients that still send ``selected_product_ids`` + ``channel`` +
-// ``source_query`` continue to work; they are forwarded as-is).
 export const contentAPI = {
   consult: (data: {
     content_type:
@@ -248,6 +244,14 @@ export const contentAPI = {
   patch: (id: string, data: { content: string; title?: string }) =>
     api.patch(`/content/consult/${id}`, data),
   list: (limit = 20) => api.get('/content/consult', { params: { limit } }),
+  // Feedback for a generated draft (content / marketing). Same
+  // contract as assistantAPI.sendFeedback but targets the
+  // /content/consult/{id}/feedback endpoint so the rating is
+  // persisted on the ``generated_contents`` row.
+  sendFeedback: (
+    draftId: string,
+    data: { rating: 'up' | 'down' | null; comment?: string },
+  ) => api.post(`/content/consult/${draftId}/feedback`, data),
 };
 
 // Marketing-only target-product picker. Returns Active + in-stock

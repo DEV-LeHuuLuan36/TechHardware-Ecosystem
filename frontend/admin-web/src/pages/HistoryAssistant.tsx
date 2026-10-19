@@ -14,6 +14,14 @@ import { useAuth } from '../context/AuthContext';
 import { useTranslation } from '../context/I18nContext';
 import type { MessageListItem, AssistantOutcome } from '../types';
 
+function isAssistantOutcome(value: unknown): value is AssistantOutcome {
+  return value === 'OK'
+    || value === 'CORRECTED'
+    || value === 'FALLBACK'
+    || value === 'NO_DATA'
+    || value === 'NEEDS_CLARIFICATION';
+}
+
 const outcomeBadge = (
   outcome: AssistantOutcome | null,
   t: (k: string, fb?: string) => string,
@@ -176,7 +184,10 @@ export const HistoryAssistant: React.FC = () => {
               <div className="flex items-start justify-between gap-4">
                 <div className="flex-1 min-w-0">
                   <div className="flex items-center gap-2 mb-2 flex-wrap">
-                    {outcomeBadge(item.outcome, t)}
+                    {outcomeBadge(
+                      isAssistantOutcome(item.outcome) ? item.outcome : null,
+                      t,
+                    )}
                     <span className="text-xs text-slate-500">
                       {fmtTime(item.created_at)}
                     </span>

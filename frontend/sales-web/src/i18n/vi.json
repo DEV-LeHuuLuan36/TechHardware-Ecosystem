@@ -47,7 +47,8 @@
     "accountLanguage": "Ngôn ngữ"
   },
   "footer": {
-    "tagline": "Trợ lý tra cứu sản phẩm, chính sách và báo giá dựa trên kho dữ liệu đã duyệt. Trả lời luôn kèm căn cứ, không tự đăng hay gửi đi.",
+    "tagline": "Hỏi đáp sản phẩm, chính sách và báo giá dựa trên kho dữ liệu đã duyệt. Hệ thống không tự đăng, không gửi nội dung ra ngoài và không đặt hàng/thanh toán thay.",
+    "lookupOnlyNote": "Hệ thống tra cứu — không đặt hàng, không thanh toán và không tự gửi nội dung ra ngoài.",
     "catHeading": "Danh mục",
     "catPhone": "Điện thoại",
     "catTablet": "Máy tính bảng",
@@ -81,7 +82,7 @@
   "assistant": {
     "title": "Trợ lý Sales",
     "ollamaBadge": "Ollama Local · llama3.1:8b",
-    "subtitle": "Hỏi đáp sản phẩm với căn cứ từ kho tri thức đã duyệt. Mọi câu trả lời đều kèm nguồn và phiên bản tài liệu. Số liệu giá và chiết khấu được tính bằng hệ thống, không phải LLM.",
+    "subtitle": "Hỏi đáp sản phẩm, chính sách và báo giá dựa trên kho dữ liệu đã duyệt. Mọi câu trả lời đều kèm nguồn và phiên bản tài liệu. Số liệu giá và chiết khấu được tính bằng hệ thống, không phải LLM.",
     "clearTitle": "Bắt đầu lại cuộc trò chuyện",
     "emptyStateLead": "Bắt đầu bằng một trong các kịch bản mẫu bên dưới, hoặc nhập câu hỏi của khách vào ô phía dưới.",
     "loadingThinking": "Đang tra cứu kho tri thức và gọi Ollama…",

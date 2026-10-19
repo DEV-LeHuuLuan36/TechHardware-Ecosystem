@@ -372,7 +372,8 @@ async def sales_feedback_metrics(
 ) -> dict[str, Any]:
     """Counts of Sales user feedback (thumbs up / down) over the period.
 
-    Only messages whose ``feedback.rating`` is currently set count
+    Counts BOTH assistant messages and generated content drafts.
+    Only records whose ``feedback.rating`` is currently set count
     towards the totals. The Quality Dashboard renders "Chưa có đánh
     giá" when ``total_ratings == 0``; we still return zeroed numbers
     so the FE does not have to defend against nulls.
@@ -383,21 +384,37 @@ async def sales_feedback_metrics(
     signals and were never correlated historically.
     """
     base_match: dict[str, Any] = {
-        "role": "assistant",
         "created_at": {"$gte": from_date, "$lte": to_date},
     }
     if not include_test:
         base_match["source"] = {"$ne": "test"}
 
-    has_feedback_match = {
+    # Assistant message bubble ratings.
+    msg_match = {
+        **base_match,
+        "role": "assistant",
+    }
+    msg_has_feedback = {
+        **msg_match,
+        "feedback.rating": {"$in": ["up", "down"]},
+    }
+    msg_total = await _count("messages", msg_has_feedback)
+    msg_up = await _count("messages", {**msg_has_feedback, "feedback.rating": "up"})
+    msg_down = await _count("messages", {**msg_has_feedback, "feedback.rating": "down"})
+
+    # Generated content drafts (customer_reply / quote_email /
+    # cskh_script / marketing_post / marketing_description).
+    draft_has_feedback = {
         **base_match,
         "feedback.rating": {"$in": ["up", "down"]},
     }
-    total_ratings = await _count("messages", has_feedback_match)
-    up_match = {**has_feedback_match, "feedback.rating": "up"}
-    down_match = {**has_feedback_match, "feedback.rating": "down"}
-    up_count = await _count("messages", up_match)
-    down_count = await _count("messages", down_match)
+    draft_total = await _count("generated_contents", draft_has_feedback)
+    draft_up = await _count("generated_contents", {**draft_has_feedback, "feedback.rating": "up"})
+    draft_down = await _count("generated_contents", {**draft_has_feedback, "feedback.rating": "down"})
+
+    total_ratings = msg_total + draft_total
+    up_count = msg_up + draft_up
+    down_count = msg_down + draft_down
 
     if total_ratings > 0:
         useful_rate = round(up_count / total_ratings, 4)

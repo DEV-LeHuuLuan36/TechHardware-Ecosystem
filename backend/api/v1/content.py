@@ -231,6 +231,7 @@ async def list_my_consults(
     )
     mapped = []
     for row in items:
+        feedback = row.get("feedback") or None
         mapped.append({
             "id": row.get("id") or "",
             "content_type": row.get("content_type", "customer_reply"),
@@ -243,5 +244,52 @@ async def list_my_consults(
             "snapshot_version": row.get("snapshot_version") or 0,
             "spec_warnings": row.get("spec_warnings") or [],
             "quote_figures": row.get("quote_figures") or None,
+            "feedback_rating": (feedback.get("rating") if feedback else None),
         })
     return ContentListResponse(items=mapped, total=total)
+
+
+@router.post(
+    "/consult/{doc_id}/feedback",
+)
+async def submit_content_feedback(
+    doc_id: str,
+    payload: dict,
+    user: dict = Depends(get_current_user),
+) -> dict:
+    """Persist Sales' thumbs-up/down on a single generated draft.
+
+    Mirrors ``/assistant/messages/{id}/feedback``: a second submission
+    overwrites the first; pass ``rating: null`` to clear. The endpoint
+    is owner-gated (SALES can only rate their own drafts); SM / SA can
+    rate any draft. Used by the FE when the user clicks the thumb
+    buttons on a content / marketing answer inside the Assistant chat.
+    """
+    rating = payload.get("rating")
+    comment = payload.get("comment")
+    if rating is not None and rating not in ("up", "down"):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="invalid_rating",
+        )
+    row = await generated_contents_repo.get_by_id(doc_id)
+    if not row:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="content_not_found",
+        )
+    user_role = user.get("role")
+    if user_role == "SALES":
+        owner_id = str(row.get("user_id") or "")
+        caller_id = str(user.get("id") or user.get("_id") or "")
+        if owner_id and caller_id and owner_id != caller_id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="not_owner",
+            )
+    await generated_contents_repo.set_feedback(
+        doc_id,
+        rating=rating,
+        comment=comment,
+    )
+    return {"ok": True, "id": doc_id}

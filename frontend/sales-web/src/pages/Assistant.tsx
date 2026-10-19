@@ -497,77 +497,104 @@ export const Assistant: React.FC = () => {
   };
 
   // ---- Feedback ----
+  // Sends a Sales thumbs-up/down for a single assistant answer
+  // bubble. Works for both QA answers (uses ``message_id``) and
+  // content / marketing drafts (uses ``draftId``). The same UX
+  // rules apply to both kinds:
+  //   - click an unselected thumb  ->  save that rating
+  //   - click the selected thumb   ->  clear the rating
+  //   - click the other thumb      ->  switch the rating
+  //   - save failure               ->  restore the previous rating
+  //   - reload                     ->  rating stays persisted on the
+  //                                   server, so we re-fetch when
+  //                                   the conversation is restored
+  //                                   from history.
   const submitFeedback = async (
     turnIdx: number,
     rating: 'up' | 'down' | null,
   ) => {
     const turn = turns[turnIdx];
     if (!turn) return;
-    if (turn.kind !== 'qa') {
-      // For content/marketing drafts, the like/dislike button is a
-      // local "I used this" indicator — we still persist via the
-      // assistant feedback endpoint once the draft is referenced by
-      // a message_id. For now, we just toggle local state.
+    if (!isContentMarketingTurn(turn) && turn.kind !== 'qa') return;
+
+    // Figure out what the server should store. Toggling the same
+    // rating means "clear", clicking the other thumb means "switch".
+    const currentRating = turn.feedback === 'up' || turn.feedback === 'down'
+      ? turn.feedback
+      : null;
+    const nextRating: 'up' | 'down' | null =
+      rating === null
+        ? null
+        : currentRating === rating
+          ? null
+          : rating;
+
+    const draftId = isContentMarketingTurn(turn) ? turn.draftId : '';
+    const messageId = !isContentMarketingTurn(turn) && turn.kind === 'qa'
+      ? turn.data?.message_id
+      : undefined;
+
+    // QA needs a server-side message_id; drafts need a saved
+    // draftId. Without either we cannot persist the rating.
+    if (isContentMarketingTurn(turn) && !draftId) {
       setTurns((prev) => {
         const next = [...prev];
         const current = next[turnIdx];
         if (!isContentMarketingTurn(current)) return prev;
-        const newRating =
-          current.feedback === rating ? null : rating;
-        next[turnIdx] = { ...current, feedback: newRating };
+        next[turnIdx] = { ...current, feedback: 'failed' };
         return next;
       });
       return;
     }
-    const messageId = turn.data?.message_id;
-    if (!messageId) {
+    if (!isContentMarketingTurn(turn) && !messageId) {
       setTurns((prev) => {
-        const updated = [...prev];
-        const current = updated[turnIdx];
+        const next = [...prev];
+        const current = next[turnIdx];
         if (current.kind !== 'qa') return prev;
-        updated[turnIdx] = { ...current, feedback: 'failed' };
-        return updated;
+        next[turnIdx] = { ...current, feedback: 'failed' };
+        return next;
       });
       return;
     }
+
+    // Optimistic update with a "sending" marker so the UI reflects
+    // the in-flight call and any retry / double-click is rejected.
     setTurns((prev) => {
-      const updated = [...prev];
-      const current = updated[turnIdx];
-      if (current.kind !== 'qa') return prev;
-      const newRating = current.feedback === rating ? null : rating;
-      updated[turnIdx] = { ...current, feedback: newRating === null ? null : 'sending' };
-      return updated;
+      const next = [...prev];
+      const current = next[turnIdx];
+      next[turnIdx] = {
+        ...current,
+        feedback: nextRating === null ? null : 'sending',
+      } as ChatTurn;
+      return next;
     });
 
     try {
-      if (rating === null || turn.feedback === rating) {
-        // The backend currently only stores the latest rating; sending
-        // the same value twice acts as a no-op (idempotent overwrite).
-        await assistantAPI.sendFeedback(messageId, { rating: 'up' as 'up' });
-        // For "clear", the simplest path is to send the opposite
-        // rating and then mark as null after a short delay so the
-        // backend record reflects a recent write. To keep the backend
-        // audit trail simple, we DO NOT actually delete the record;
-        // the UI shows the cleared state and the next interaction
-        // re-writes the rating. Operators may rebuild the empty
-        // state by leaving a feedback through the Quality Dashboard.
-      } else {
-        await assistantAPI.sendFeedback(messageId, { rating });
+      if (isContentMarketingTurn(turn)) {
+        await contentAPI.sendFeedback(draftId, { rating: nextRating });
+      } else if (turn.kind === 'qa' && messageId) {
+        await assistantAPI.sendFeedback(messageId, { rating: nextRating });
       }
       setTurns((prev) => {
-        const updated = [...prev];
-        const current = updated[turnIdx];
-        if (current.kind !== 'qa') return prev;
-        updated[turnIdx] = { ...current, feedback: rating };
-        return updated;
+        const next = [...prev];
+        const current = next[turnIdx];
+        next[turnIdx] = {
+          ...current,
+          feedback: nextRating,
+        } as ChatTurn;
+        return next;
       });
     } catch {
+      // Restore the previous rating so the bubble reflects what
+      // is actually persisted on the server.
       setTurns((prev) => {
-        const updated = [...prev];
-        const current = updated[turnIdx];
-        if (current.kind !== 'qa') return prev;
-        updated[turnIdx] = { ...current, feedback: 'failed' };
-        return updated;
+        const next = [...prev];
+        const current = next[turnIdx];
+        next[turnIdx] = {
+          ...current,
+          feedback: currentRating,
+        } as ChatTurn;
+        return next;
       });
     }
   };
@@ -667,284 +694,71 @@ export const Assistant: React.FC = () => {
   }, [marketingProducts, marketingSearch]);
 
   return (
-    <div className="max-w-4xl mx-auto px-4 py-4 w-full flex flex-col flex-1 min-h-0">
-      <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-4 flex items-center gap-3">
-        <div className="w-11 h-11 rounded-xl bg-gradient-to-br from-blue-600 via-indigo-600 to-cyan-500 flex items-center justify-center text-white shadow-lg shadow-blue-500/20 shrink-0">
-          <Bot className="w-5 h-5" />
-        </div>
-        <div className="flex-1 min-w-0">
-          <h1 className="text-lg sm:text-xl font-bold text-slate-100 truncate">
-            {t('assistant.title')}
-          </h1>
-          <p className="text-[11px] sm:text-xs text-slate-400 mt-0.5">
-            {t('assistant.subtitle')}
-          </p>
-        </div>
+    <div className="max-w-4xl mx-auto px-4 py-3 w-full flex flex-col flex-1 min-h-0">
+      {/* Compact title — single line so the working area keeps the
+          largest possible height for the chat. Title is fixed to
+          "Trợ lý Sales" per task §5.2; no model / "có căn cứ" suffix. */}
+      <div className="flex items-center justify-between gap-2">
+        <h1 className="text-base sm:text-lg font-bold text-slate-100 truncate">
+          {t('assistant.title')}
+        </h1>
         <button
           type="button"
           onClick={handleClear}
-          className="p-2 rounded-lg text-slate-400 hover:text-slate-200 hover:bg-slate-800 transition-colors"
+          className="p-1.5 rounded-lg text-slate-400 hover:text-slate-200 hover:bg-slate-800 transition-colors shrink-0"
           title={t('assistant.clearTitle')}
+          aria-label={t('assistant.clearTitle')}
         >
           <RotateCcw className="w-4 h-4" />
         </button>
       </div>
 
-      {/* Mode selector */}
-      <div className="mt-3 grid grid-cols-1 sm:grid-cols-3 gap-2">
-        {(['qa', 'content', 'marketing'] as AssistantMode[]).map((m) => {
-          const isActive = mode === m;
-          const Icon = m === 'qa' ? Sparkles : m === 'content' ? PencilLine : Megaphone;
-          const labelKey =
-            m === 'qa'
-              ? 'assistant.modeQa'
-              : m === 'content'
-                ? 'assistant.modeContent'
-                : 'assistant.modeMarketing';
-          const descKey =
-            m === 'qa'
-              ? 'assistant.modeQaDesc'
-              : m === 'content'
-                ? 'assistant.modeContentDesc'
-                : 'assistant.modeMarketingDesc';
-          return (
-            <button
-              key={m}
-              type="button"
-              onClick={() => changeMode(m)}
-              className={`flex items-center gap-2 px-3 py-2 rounded-xl border text-left text-sm transition-colors ${
-                isActive
-                  ? 'bg-blue-600/20 border-blue-500/50 text-slate-100'
-                  : 'bg-slate-900/60 border-slate-800 text-slate-300 hover:border-slate-700 hover:bg-slate-800/60'
-              }`}
-            >
-              <Icon className="w-4 h-4 shrink-0" />
-              <div className="min-w-0">
-                <div className="font-semibold truncate">{t(labelKey)}</div>
-                <div className="text-[10px] text-slate-400 truncate">{t(descKey)}</div>
-              </div>
-              {isActive && <Check className="w-3.5 h-3.5 text-blue-300 ml-auto shrink-0" />}
-            </button>
-          );
-        })}
-      </div>
-
-      {/* Compact advanced options above the composer (per mode) */}
-      {mode === 'content' && (
-        <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-2">
-          <div>
-            <label className="text-[10px] uppercase tracking-wider text-slate-500 font-semibold">
-              {t('assistant.labelContentType')}
-            </label>
-            <div className="mt-1 flex flex-wrap gap-1.5">
-              {CONTENT_MODE_OPTIONS.map((opt) => (
-                <button
-                  key={opt.value}
-                  type="button"
-                  onClick={() => setContentType(opt.value)}
-                  className={`px-2.5 py-1 rounded-full text-xs font-medium border transition-colors ${
-                    contentType === opt.value
-                      ? 'bg-cyan-500/20 border-cyan-500/50 text-cyan-200'
-                      : 'bg-slate-900 border-slate-800 text-slate-300 hover:border-slate-700'
-                  }`}
-                >
-                  {t(opt.labelKey)}
-                </button>
-              ))}
-            </div>
-          </div>
-          <div>
-            <label className="text-[10px] uppercase tracking-wider text-slate-500 font-semibold">
-              {t('assistant.labelTone')}
-            </label>
-            <div className="mt-1 flex flex-wrap gap-1.5">
-              {CONTENT_TONE_OPTIONS.map((opt) => (
-                <button
-                  key={opt.value}
-                  type="button"
-                  onClick={() => setContentTone(opt.value)}
-                  className={`px-2.5 py-1 rounded-full text-xs font-medium border transition-colors ${
-                    contentTone === opt.value
-                      ? 'bg-violet-500/20 border-violet-500/50 text-violet-200'
-                      : 'bg-slate-900 border-slate-800 text-slate-300 hover:border-slate-700'
-                  }`}
-                >
-                  {t(opt.labelKey)}
-                </button>
-              ))}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {mode === 'marketing' && (
-        <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-2">
-          <div>
-            <label className="text-[10px] uppercase tracking-wider text-slate-500 font-semibold">
-              {t('assistant.labelContentType')}
-            </label>
-            <div className="mt-1 flex flex-wrap gap-1.5">
-              {MARKETING_MODE_OPTIONS.map((opt) => (
-                <button
-                  key={opt.value}
-                  type="button"
-                  onClick={() => setContentType(opt.value)}
-                  className={`px-2.5 py-1 rounded-full text-xs font-medium border transition-colors ${
-                    contentType === opt.value
-                      ? 'bg-cyan-500/20 border-cyan-500/50 text-cyan-200'
-                      : 'bg-slate-900 border-slate-800 text-slate-300 hover:border-slate-700'
-                  }`}
-                >
-                  {t(opt.labelKey)}
-                </button>
-              ))}
-            </div>
-          </div>
-          <div>
-            <label className="text-[10px] uppercase tracking-wider text-slate-500 font-semibold">
-              {t('assistant.labelTone')}
-            </label>
-            <div className="mt-1 flex flex-wrap gap-1.5">
-              {MARKETING_TONE_OPTIONS.map((opt) => (
-                <button
-                  key={opt.value}
-                  type="button"
-                  onClick={() => setContentTone(opt.value)}
-                  className={`px-2.5 py-1 rounded-full text-xs font-medium border transition-colors ${
-                    contentTone === opt.value
-                      ? 'bg-violet-500/20 border-violet-500/50 text-violet-200'
-                      : 'bg-slate-900 border-slate-800 text-slate-300 hover:border-slate-700'
-                  }`}
-                >
-                  {t(opt.labelKey)}
-                </button>
-              ))}
-            </div>
-          </div>
-          <div className="sm:col-span-2">
-            <label className="text-[10px] uppercase tracking-wider text-slate-500 font-semibold">
-              {t('assistant.labelTargetProduct')}
-            </label>
-            <div className="mt-1 relative">
-              <div className="flex items-center gap-2 bg-slate-900 border border-slate-800 rounded-xl px-3 py-2">
-                <Search className="w-3.5 h-3.5 text-slate-500" />
-                <input
-                  type="text"
-                  value={marketingSearch}
-                  onChange={(e) => setMarketingSearch(e.target.value)}
-                  placeholder={t('assistant.labelProductSearchPlaceholder')}
-                  className="flex-1 bg-transparent border-none outline-none text-sm text-slate-100 placeholder-slate-500"
-                />
-                {marketingSearch && (
-                  <button
-                    type="button"
-                    onClick={() => setMarketingSearch('')}
-                    className="p-1 text-slate-500 hover:text-slate-300"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                )}
-              </div>
-              <div className="mt-2 max-h-44 overflow-y-auto rounded-xl border border-slate-800 bg-slate-950/60 divide-y divide-slate-800">
-                {marketingProductsLoading ? (
-                  <div className="px-3 py-2 text-xs text-slate-500 flex items-center gap-2">
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" /> {t('common.loading')}
-                  </div>
-                ) : marketingProductError ? (
-                  <div className="px-3 py-2 text-xs text-rose-400">{marketingProductError}</div>
-                ) : filteredMarketingProducts.length === 0 ? (
-                  <div className="px-3 py-2 text-xs text-slate-500">
-                    {t('assistant.noProductSelected')}
-                  </div>
+      {/* Chat card — flex column so the message list scrolls while
+          the input bar is pinned to the bottom of the work area. */}
+      <div className="rounded-2xl border border-slate-800 bg-slate-900/50 flex-1 min-h-0 mt-3 flex flex-col">
+        <div className="flex-1 min-h-0 overflow-y-auto pr-1 space-y-3 p-3">
+          {/* Empty state — shown only for QA mode; content/marketing
+              modes still render the suggestions hint via the message
+              list, but to keep the working area compact we render
+              them inside the same scrollable container. */}
+          {turns.length === 0 && mode === 'qa' && (
+            <div className="rounded-xl border border-slate-800 bg-slate-900/40 p-4 text-center space-y-3">
+              <p className="text-xs text-slate-300">
+                {t('assistant.emptyStateLead')}
+              </p>
+              <div className="flex flex-wrap justify-center gap-2">
+                {suggestions === null ? (
+                  <span className="text-xs text-slate-500 italic">…</span>
+                ) : suggestionLoadFailed ? (
+                  <span className="text-xs text-rose-400">
+                    {t('assistant.suggestionsLoadError', 'Không tải được gợi ý, thử lại sau.')}
+                  </span>
+                ) : suggestions.length === 0 ? (
+                  (catalogueProductCount ?? 0) > 0 ? (
+                    <span className="text-xs text-slate-500 italic">
+                      {t('assistant.suggestionsNone', 'Chưa có gợi ý phù hợp cho chế độ hiện tại.')}
+                    </span>
+                  ) : (
+                    <span className="text-xs text-slate-500 italic">
+                      {t('assistant.noProductsInKb', 'Chưa có sản phẩm trong kho tri thức.')}
+                    </span>
+                  )
                 ) : (
-                  filteredMarketingProducts.map((p) => (
+                  suggestions.map((s, i) => (
                     <button
-                      key={p.id}
+                      key={i}
                       type="button"
-                      onClick={() => {
-                        setMarketingProductId(p.id);
-                        setMarketingSearch(
-                          `${p.brand} · ${p.name}${p.variant_label ? ' · ' + p.variant_label : ''}`,
-                        );
-                      }}
-                      className={`w-full flex items-center gap-2 px-3 py-2 text-left text-xs hover:bg-slate-800/70 ${
-                        marketingProductId === p.id ? 'bg-blue-600/15' : ''
-                      }`}
+                      onClick={() => sendQa(s)}
+                      disabled={isRunning}
+                      className="text-xs bg-slate-800 hover:bg-slate-700 hover:text-cyan-300 text-slate-300 border border-slate-700 rounded-full px-3 py-1.5 transition-all disabled:opacity-50"
                     >
-                      <div className="flex-1 min-w-0">
-                        <div className="text-slate-200 font-medium truncate">
-                          {p.brand} · {p.name}
-                        </div>
-                        {p.variant_label && (
-                          <div className="text-[10px] text-slate-500 truncate">
-                            {p.variant_label}
-                          </div>
-                        )}
-                      </div>
-                      {typeof p.list_price === 'number' && p.list_price > 0 && (
-                        <div className="text-slate-400 shrink-0">
-                          {p.list_price.toLocaleString('vi-VN')}đ
-                        </div>
-                      )}
-                      {marketingProductId === p.id && (
-                        <Check className="w-3.5 h-3.5 text-blue-300 shrink-0" />
-                      )}
+                      {s}
                     </button>
                   ))
                 )}
               </div>
-              {marketingProductId && (
-                <div className="mt-1 text-[10px] text-slate-500">
-                  {t('assistant.labelTargetProduct')}: {marketingProductId}
-                </div>
-              )}
             </div>
-          </div>
-        </div>
-      )}
-
-      {/* Empty state */}
-      {turns.length === 0 && mode === 'qa' && (
-        <div className="rounded-2xl border border-slate-800 bg-slate-900/40 p-5 text-center space-y-3 mt-3">
-          <p className="text-sm text-slate-300">
-            {t('assistant.emptyStateLead')}
-          </p>
-          <div className="flex flex-wrap justify-center gap-2">
-            {suggestions === null ? (
-              <span className="text-xs text-slate-500 italic">…</span>
-            ) : suggestionLoadFailed ? (
-              <span className="text-xs text-rose-400">
-                {t('assistant.suggestionsLoadError', 'Không tải được gợi ý, thử lại sau.')}
-              </span>
-            ) : suggestions.length === 0 ? (
-              (catalogueProductCount ?? 0) > 0 ? (
-                <span className="text-xs text-slate-500 italic">
-                  {t('assistant.suggestionsNone', 'Chưa có gợi ý phù hợp cho chế độ hiện tại.')}
-                </span>
-              ) : (
-                <span className="text-xs text-slate-500 italic">
-                  {t('assistant.noProductsInKb', 'Chưa có sản phẩm trong kho tri thức.')}
-                </span>
-              )
-            ) : (
-              suggestions.map((s, i) => (
-                <button
-                  key={i}
-                  type="button"
-                  onClick={() => sendQa(s)}
-                  disabled={isRunning}
-                  className="text-xs bg-slate-800 hover:bg-slate-700 hover:text-cyan-300 text-slate-300 border border-slate-700 rounded-full px-3 py-1.5 transition-all disabled:opacity-50"
-                >
-                  {s}
-                </button>
-              ))
-            )}
-          </div>
-        </div>
-      )}
-
-      <div className="rounded-2xl border border-slate-800 bg-slate-900/50 flex-1 min-h-0 mt-3 flex flex-col">
-        <div className="flex-1 min-h-0 overflow-y-auto pr-1 space-y-3 p-3">
+          )}
           {turns.map((turn, idx) => (
             <div
               key={idx}
@@ -1243,6 +1057,215 @@ export const Assistant: React.FC = () => {
             </div>
           </div>
         )}
+
+        {/* Mode selector + advanced options — compact, sits right
+            above the input bar so it never pushes the answer off
+            screen. Switching modes never auto-sends and never wipes
+            history (see changeMode / mode-switch effect). */}
+        <div className="mx-3 mb-2 space-y-2">
+          <div className="flex items-center gap-1.5 flex-wrap" role="tablist" aria-label={t('assistant.modeSelectorLabel', 'Chế độ trợ lý')}>
+            {(['qa', 'content', 'marketing'] as AssistantMode[]).map((m) => {
+              const isActive = mode === m;
+              const Icon = m === 'qa' ? Sparkles : m === 'content' ? PencilLine : Megaphone;
+              const labelKey =
+                m === 'qa'
+                  ? 'assistant.modeQa'
+                  : m === 'content'
+                    ? 'assistant.modeContent'
+                    : 'assistant.modeMarketing';
+              return (
+                <button
+                  key={m}
+                  type="button"
+                  role="tab"
+                  aria-selected={isActive}
+                  onClick={() => changeMode(m)}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors ${
+                    isActive
+                      ? 'bg-blue-600/20 border-blue-500/50 text-slate-100'
+                      : 'bg-slate-900/60 border-slate-800 text-slate-300 hover:border-slate-700 hover:bg-slate-800/60'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5 shrink-0" />
+                  <span>{t(labelKey)}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          {mode === 'content' && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <div>
+                <label className="text-[10px] uppercase tracking-wider text-slate-500 font-semibold">
+                  {t('assistant.labelContentType')}
+                </label>
+                <div className="mt-1 flex flex-wrap gap-1.5">
+                  {CONTENT_MODE_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      onClick={() => setContentType(opt.value)}
+                      className={`px-2.5 py-1 rounded-full text-xs font-medium border transition-colors ${
+                        contentType === opt.value
+                          ? 'bg-cyan-500/20 border-cyan-500/50 text-cyan-200'
+                          : 'bg-slate-900 border-slate-800 text-slate-300 hover:border-slate-700'
+                      }`}
+                    >
+                      {t(opt.labelKey)}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div>
+                <label className="text-[10px] uppercase tracking-wider text-slate-500 font-semibold">
+                  {t('assistant.labelTone')}
+                </label>
+                <div className="mt-1 flex flex-wrap gap-1.5">
+                  {CONTENT_TONE_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      onClick={() => setContentTone(opt.value)}
+                      className={`px-2.5 py-1 rounded-full text-xs font-medium border transition-colors ${
+                        contentTone === opt.value
+                          ? 'bg-violet-500/20 border-violet-500/50 text-violet-200'
+                          : 'bg-slate-900 border-slate-800 text-slate-300 hover:border-slate-700'
+                      }`}
+                    >
+                      {t(opt.labelKey)}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {mode === 'marketing' && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <div>
+                <label className="text-[10px] uppercase tracking-wider text-slate-500 font-semibold">
+                  {t('assistant.labelContentType')}
+                </label>
+                <div className="mt-1 flex flex-wrap gap-1.5">
+                  {MARKETING_MODE_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      onClick={() => setContentType(opt.value)}
+                      className={`px-2.5 py-1 rounded-full text-xs font-medium border transition-colors ${
+                        contentType === opt.value
+                          ? 'bg-cyan-500/20 border-cyan-500/50 text-cyan-200'
+                          : 'bg-slate-900 border-slate-800 text-slate-300 hover:border-slate-700'
+                      }`}
+                    >
+                      {t(opt.labelKey)}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div>
+                <label className="text-[10px] uppercase tracking-wider text-slate-500 font-semibold">
+                  {t('assistant.labelTone')}
+                </label>
+                <div className="mt-1 flex flex-wrap gap-1.5">
+                  {MARKETING_TONE_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      onClick={() => setContentTone(opt.value)}
+                      className={`px-2.5 py-1 rounded-full text-xs font-medium border transition-colors ${
+                        contentTone === opt.value
+                          ? 'bg-violet-500/20 border-violet-500/50 text-violet-200'
+                          : 'bg-slate-900 border-slate-800 text-slate-300 hover:border-slate-700'
+                      }`}
+                    >
+                      {t(opt.labelKey)}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="sm:col-span-2">
+                <label className="text-[10px] uppercase tracking-wider text-slate-500 font-semibold">
+                  {t('assistant.labelTargetProduct')}
+                </label>
+                <div className="mt-1 relative">
+                  <div className="flex items-center gap-2 bg-slate-900 border border-slate-800 rounded-xl px-3 py-2">
+                    <Search className="w-3.5 h-3.5 text-slate-500" />
+                    <input
+                      type="text"
+                      value={marketingSearch}
+                      onChange={(e) => setMarketingSearch(e.target.value)}
+                      placeholder={t('assistant.labelProductSearchPlaceholder')}
+                      className="flex-1 bg-transparent border-none outline-none text-sm text-slate-100 placeholder-slate-500"
+                    />
+                    {marketingSearch && (
+                      <button
+                        type="button"
+                        onClick={() => setMarketingSearch('')}
+                        className="p-1 text-slate-500 hover:text-slate-300"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                  <div className="mt-2 max-h-44 overflow-y-auto rounded-xl border border-slate-800 bg-slate-950/60 divide-y divide-slate-800">
+                    {marketingProductsLoading ? (
+                      <div className="px-3 py-2 text-xs text-slate-500 flex items-center gap-2">
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" /> {t('common.loading')}
+                      </div>
+                    ) : marketingProductError ? (
+                      <div className="px-3 py-2 text-xs text-rose-400">{marketingProductError}</div>
+                    ) : filteredMarketingProducts.length === 0 ? (
+                      <div className="px-3 py-2 text-xs text-slate-500">
+                        {t('assistant.noProductSelected')}
+                      </div>
+                    ) : (
+                      filteredMarketingProducts.map((p) => (
+                        <button
+                          key={p.id}
+                          type="button"
+                          onClick={() => {
+                            setMarketingProductId(p.id);
+                            setMarketingSearch(
+                              `${p.brand} · ${p.name}${p.variant_label ? ' · ' + p.variant_label : ''}`,
+                            );
+                          }}
+                          className={`w-full flex items-center gap-2 px-3 py-2 text-left text-xs hover:bg-slate-800/70 ${
+                            marketingProductId === p.id ? 'bg-blue-600/15' : ''
+                          }`}
+                        >
+                          <div className="flex-1 min-w-0">
+                            <div className="text-slate-200 font-medium truncate">
+                              {p.brand} · {p.name}
+                            </div>
+                            {p.variant_label && (
+                              <div className="text-[10px] text-slate-500 truncate">
+                                {p.variant_label}
+                              </div>
+                            )}
+                          </div>
+                          {typeof p.list_price === 'number' && p.list_price > 0 && (
+                            <div className="text-slate-400 shrink-0">
+                              {p.list_price.toLocaleString('vi-VN')}đ
+                            </div>
+                          )}
+                          {marketingProductId === p.id && (
+                            <Check className="w-3.5 h-3.5 text-blue-300 shrink-0" />
+                          )}
+                        </button>
+                      ))
+                    )}
+                  </div>
+                  {marketingProductId && (
+                    <div className="mt-1 text-[10px] text-slate-500">
+                      {t('assistant.labelTargetProduct')}: {marketingProductId}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
 
         <form
           onSubmit={(e) => {
