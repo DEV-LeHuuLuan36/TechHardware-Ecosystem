@@ -2,62 +2,103 @@
 @tailwind components;
 @tailwind utilities;
 
-/* Sales Portal — dark theme tokens.
+/* ---------------------------------------------------------------------------
+ * Shared design tokens — Sales Web + Admin Web use ONE palette.
  *
- * Single source of truth for surfaces and text. Components must reference
- * these tokens (or Tailwind utilities that resolve to them) — no hardcoded
- * hex colors per page, no `!important` overrides.
+ * Every value below is copied from what Admin Web actually renders
+ * (verified against computed styles on the running app at :5174), NOT
+ * invented here. Source classes are named per line so future edits can
+ * be traced back to the Admin component they mirror.
  *
- * Background hierarchy (darkest → lightest):
- *   --th-bg           body / page background
- *   --th-surface-1    card / panel base
- *   --th-surface-2    nested / hover surface
- *   --th-surface-3    input / code surface
- *   --th-border       hairlines
- */
+ * Surfaces (darkest → lightest):
+ *   --th-bg          #020617   page / chat canvas   (Admin: bg-slate-950 shell)
+ *   --th-header      #0f172a   header band          (Admin: bg-slate-900 sidebar)
+ *   --th-surface-1   #1e293b   card / bubble / input / menu
+ *                                             (Admin: bg-slate-800 cards, bg-slate-800 nav row)
+ *   --th-surface-2   #334155   hover / selected / active
+ *                                             (Admin: bg-slate-700 hover rows, hover:bg-slate-700)
+ *
+ * Borders:
+ *   --th-border          #1e293b  hairline dividers  (Admin: border-slate-800)
+ *   --th-border-strong   #334155  inputs / focus ring(Admin: border-slate-700)
+ *
+ * Text:
+ *   --th-text        #f1f5f9  primary    (Admin: text-slate-100)
+ *   --th-text-strong #ffffff  headings   (Admin: text-white on h1)
+ *   --th-text-muted  #94a3b8  secondary  (Admin: text-slate-400 — the dominant body-secondary)
+ *   --th-text-faint  #64748b  tertiary   (Admin: text-slate-500)
+ *
+ * Brand / state:
+ *   --th-primary        #2563eb  primary actions, send button, selected (Admin: bg-blue-600)
+ *   --th-primary-hover  #1d4ed8  primary hover                  (Admin: bg-blue-700)
+ *   --th-primary-soft   rgba(37, 99, 235, 0.12) selected row fill (Admin: bg-blue-600/15)
+ *   --th-accent         #06b6d4  brand glyph / logo gradient end   (Admin: cyan-500)
+ *   --th-accent-text    #22d3ee  brand glyph text                (Admin: text-cyan-400)
+ *   --th-success        #10b981                             (Admin: emerald-500)
+ *   --th-warning        #f59e0b                             (Admin: amber-500)
+ *   --th-danger         #ef4444                             (Admin: red-500)
+ *   --th-danger-text    #f87171                             (Admin: text-red-400)
+ * ------------------------------------------------------------------------ */
 :root {
-  /* Brand accents (kept) */
-  --th-cyan: #06b6d4;
-  --th-blue: #2563eb;
-  --th-violet: #7c3aed;
-  --th-emerald: #10b981;
-  --th-amber: #f59e0b;
-  --th-rose: #f43f5e;
-
   /* Surfaces */
-  --th-bg: #020617;          /* slate-950 — page background */
-  --th-surface-1: #0f172a;   /* slate-900 — cards / panels */
-  --th-surface-2: #1e293b;   /* slate-800 — nested / hover */
-  --th-surface-3: #0b1220;   /* deeper than slate-900 — inputs / code */
+  --th-bg: #020617;
+  --th-header: #0f172a;
+  --th-surface-1: #1e293b;
+  --th-surface-2: #334155;
 
-  /* Borders / dividers */
-  --th-border: #1e293b;      /* slate-800 */
-  --th-border-strong: #334155; /* slate-700 */
+  /* Borders */
+  --th-border: #1e293b;
+  --th-border-strong: #334155;
 
-  /* Text — chosen for ≥ 4.5:1 contrast on --th-bg / --th-surface-1 */
-  --th-text: #f1f5f9;        /* slate-100 — primary text */
-  --th-text-muted: #cbd5e1;  /* slate-300 — secondary text (≥ 7:1 on bg) */
-  --th-text-subtle: #94a3b8; /* slate-400 — tertiary text (≥ 4.5:1 on bg) */
+  /* Text */
+  --th-text: #f1f5f9;
+  --th-text-strong: #ffffff;
+  --th-text-muted: #94a3b8;
+  --th-text-faint: #64748b;
 
-  /* Legacy aliases kept so older CSS / inline references do not break. */
-  --color-bg: var(--th-bg);
-  --color-bg-primary: var(--th-bg);
-  --color-text-primary: var(--th-text);
-  --color-surface: var(--th-surface-1);
-  --color-border: var(--th-border);
+  /* Brand + state */
+  --th-primary: #2563eb;
+  --th-primary-hover: #1d4ed8;
+  --th-primary-soft: rgba(37, 99, 235, 0.14);
+  --th-accent: #06b6d4;
+  --th-accent-text: #22d3ee;
+  --th-success: #10b981;
+  --th-warning: #f59e0b;
+  --th-danger: #ef4444;
+  --th-danger-text: #f87171;
+
+  /* Legacy aliases from the pre-Admin-port palette. Retained so older
+     inline references keep resolving; new code must use the --th-*
+     tokens above or the matching `th-*` Tailwind utilities. */
   --color-primary: var(--th-text);
   --color-primary-light: var(--th-surface-1);
-  --color-accent: var(--th-blue);
-  --color-accent-hover: #1d4ed8;
-  --color-accent-cyan: var(--th-cyan);
-  --color-success: var(--th-emerald);
-  --color-warning: var(--th-amber);
-  --color-danger: var(--th-rose);
+  --color-accent: var(--th-primary);
+  --color-accent-hover: var(--th-primary-hover);
+  --color-accent-cyan: var(--th-accent);
+  --color-success: var(--th-success);
+  --color-warning: var(--th-warning);
+  --color-danger: var(--th-danger);
+  --color-bg: var(--th-bg);
+  --color-surface: var(--th-surface-1);
+  --color-border: var(--th-border);
 
   --font-primary: 'Inter', system-ui, -apple-system, sans-serif;
 }
 
 @layer base {
+  /* ROOT CAUSE FIX for the "bright white outlines" seen around inputs,
+   * buttons and dividers: Tailwind's preflight declares
+   * `border-color: theme(borderColor.DEFAULT)` = gray-200 (#e5e7eb) on
+   * EVERY element, so any border-width without an explicit border-color
+   * class renders as a glaring near-white line on the dark theme.
+   * Re-pointing the default at the Admin border token fixes every such
+   * case at once — no per-component overrides, no !important. */
+  *,
+  ::before,
+  ::after {
+    border-color: var(--th-border);
+  }
+
   html,
   body {
     background-color: var(--th-bg);
@@ -65,26 +106,14 @@
     font-family: var(--font-primary);
   }
 
-  body {
-    min-height: 100vh;
-  }
-}
-
-@layer components {
-  .th-card {
-    background-color: var(--th-surface-1);
-    border: 1px solid var(--th-border);
-    border-radius: 0.75rem;
+  /* Placeholders inherit the Admin secondary-text role. */
+  ::placeholder {
+    color: var(--th-text-faint);
   }
 
-  .th-input {
-    background-color: var(--th-surface-3);
-    color: var(--th-text);
-    border: 1px solid var(--th-border-strong);
-    border-radius: 0.5rem;
-  }
-
-  .th-input::placeholder {
-    color: var(--th-text-subtle);
+  :focus-visible {
+    outline: 2px solid var(--th-primary);
+    outline-offset: 2px;
+    border-radius: 6px;
   }
 }

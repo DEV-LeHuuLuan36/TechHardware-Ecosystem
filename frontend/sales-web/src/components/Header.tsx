@@ -1,110 +1,109 @@
 import React, { useState } from 'react';
-import { Link, useNavigate, useLocation } from 'react-router-dom';
-import {
-  Smartphone,
-  Menu,
-  X,
-  CheckCircle2,
-  Bot,
-} from 'lucide-react';
+import { Link, useNavigate } from 'react-router-dom';
+import { Cpu, Menu, Plus } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useTranslation } from '../context/I18nContext';
 import { UserMenu } from './UserMenu';
 
-interface HeaderProps {}
-
-export const Header: React.FC<HeaderProps> = () => {
+/**
+ * Sales Copilot header — approved layout, Admin Web palette.
+ *
+ *   left   : logo glyph + "TechStore"
+ *   center : "Trợ lý Sales" page title
+ *   right  : "+ Cuộc trò chuyện mới" + user menu
+ *
+ * One ~68px row on --th-header with a --th-border hairline underneath.
+ * Mirrors Admin's `bg-slate-900` + `border-b border-slate-800` sidebar
+ * header. No gradient banner, no tab row — the function picker lives
+ * inside the composer (see `pages/Assistant.tsx`).
+ */
+export const Header: React.FC = () => {
   const { t } = useTranslation();
-  const { isAuthenticated, logout } = useAuth();
   const navigate = useNavigate();
-  const location = useLocation();
+  const { isAuthenticated, logout } = useAuth();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
-  const isActive = (path: string) => location.pathname === path;
-
-  // Single-tab Sales nav after the assistant consolidation
-  // (Content Studio, Marketing, History folded into /assistant).
-  const navItemBase =
-    'flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-sm font-medium whitespace-nowrap transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500/60';
-  const navItemIdle = 'text-slate-300 hover:text-cyan-300 hover:bg-slate-800/70';
-  const navItemActive = 'text-cyan-300 bg-slate-800/70';
+  const startNewChat = () => {
+    // `/assistant?new=<nonce>` is not a mode, so the Assistant component
+    // treats it as "clear the conversation" and remounts cleanly without
+    // a full page reload.
+    navigate(`/assistant?new=${Date.now()}`);
+  };
 
   return (
-    <header className="sticky top-0 z-40 bg-slate-900/95 backdrop-blur-md border-b border-slate-800 text-slate-100">
-      {/* Top micro banner — strips the Admin Portal link per H3.3. */}
-      <div className="bg-slate-950 px-4 py-1.5 text-xs text-slate-400 border-b border-slate-800/80">
-        <div className="max-w-7xl mx-auto flex items-center justify-start">
-          <span className="flex items-center gap-1 text-emerald-400">
-            <CheckCircle2 className="w-3.5 h-3.5" /> {t('header.bannerTop')}
-          </span>
-        </div>
-      </div>
-
-      {/* Main Navbar */}
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-        <div className="flex items-center h-16 gap-2 sm:gap-4">
-          <Link to="/assistant" className="flex items-center gap-2.5 group shrink-0 min-w-0">
-            <div className="w-10 h-10 rounded-lg bg-gradient-to-br from-blue-600 to-cyan-500 flex items-center justify-center shadow-lg shadow-blue-500/20 group-hover:scale-105 transition-transform">
-              <Smartphone className="w-6 h-6 text-white" />
-            </div>
-            <div className="hidden sm:block min-w-0">
-              <span className="text-xl font-bold tracking-tight text-white flex items-center gap-1 whitespace-nowrap">
-                {t('common.brand').slice(0, 4)}<span className="text-cyan-400">{t('common.brand').slice(4)}</span>
-              </span>
-              <span className="block text-[10px] uppercase tracking-wider text-slate-400 font-semibold -mt-1 whitespace-nowrap truncate">
-                {t('footer.catPhone')} · {t('footer.catAccessory')}
-              </span>
-            </div>
+    <header
+      data-testid="app-header"
+      className="shrink-0 bg-th-header border-b border-th-border"
+    >
+      <div className="max-w-[1040px] mx-auto px-4 sm:px-6">
+        <div className="grid grid-cols-[1fr_auto_1fr] items-center h-[68px] gap-3">
+          {/* ---- Left: brand ---- */}
+          <Link
+            to="/assistant"
+            className="flex items-center gap-2.5 min-w-0 group justify-self-start"
+          >
+            <span className="w-9 h-9 rounded-lg bg-gradient-to-br from-blue-600 to-cyan-500 flex items-center justify-center text-white shadow-md shadow-blue-500/20 shrink-0">
+              <Cpu className="w-[18px] h-[18px]" />
+            </span>
+            <span className="text-lg font-bold tracking-tight text-th-text whitespace-nowrap hidden sm:inline">
+              {t('common.brand')}
+            </span>
           </Link>
 
-          <nav className="hidden lg:flex flex-1 items-stretch justify-end gap-2 text-sm min-w-0">
-            <Link
-              to="/assistant"
-              className={`${navItemBase} min-w-[12rem] flex items-center justify-center bg-gradient-to-r from-blue-600 to-cyan-600 text-white shadow-md shadow-blue-500/20 hover:from-blue-500 hover:to-cyan-500 ${
-                isActive('/assistant') ? 'ring-2 ring-cyan-400' : ''
-              }`}
-            >
-              <Bot className="w-4 h-4 shrink-0" />
-              <span className="truncate">{t('header.navAssistant')}</span>
-            </Link>
-          </nav>
+          {/* ---- Center: page title ---- */}
+          <h1 className="text-base sm:text-lg font-semibold text-th-text-strong text-center whitespace-nowrap col-start-2">
+            {t('assistant.title')}
+          </h1>
 
-          <div className="flex items-center gap-2 ml-auto shrink-0">
+          {/* ---- Right: actions ---- */}
+          <div className="flex items-center gap-2 justify-self-end">
             <button
-              onClick={() => navigate('/assistant')}
               type="button"
-              className="lg:hidden flex items-center gap-2 px-3 py-2 rounded-lg bg-gradient-to-r from-blue-600 to-cyan-600 text-white text-xs font-semibold shadow-md cursor-pointer"
+              onClick={startNewChat}
+              data-testid="new-chat-btn"
+              className="inline-flex items-center gap-1.5 px-3 h-9 rounded-lg bg-th-surface-1 border border-th-border-strong text-th-text text-xs font-medium hover:bg-th-surface-2 transition-colors cursor-pointer whitespace-nowrap"
             >
-              <Bot className="w-3.5 h-3.5" />
-              <span>{t('header.aiShort')}</span>
+              <Plus className="w-4 h-4 shrink-0" />
+              <span className="hidden sm:inline">{t('header.newChat')}</span>
             </button>
-            {/* Mobile-only collapse toggle for nav links. The hamburger
-                that opens the user menu (☰) is always visible. */}
+
+            {/* Mobile collapse for the secondary nav links. Distinct
+                label + icon so it is not announced as a second copy of
+                the account menu button. */}
             <button
-              onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
               type="button"
-              aria-label={t('header.userMenuLabel')}
-              className="lg:hidden p-2 rounded-lg bg-slate-800 text-slate-300 hover:text-white hover:bg-slate-700 transition-colors cursor-pointer"
+              onClick={() => setMobileMenuOpen((v) => !v)}
+              aria-label={t('header.navMenuLabel', 'Menu điều hướng')}
+              aria-expanded={mobileMenuOpen}
+              data-testid="mobile-nav-toggle"
+              className="md:hidden w-9 h-9 rounded-lg bg-th-surface-1 border border-th-border-strong text-th-text-muted hover:bg-th-surface-2 hover:text-th-text transition-colors cursor-pointer flex items-center justify-center"
             >
-              {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
+              <Menu className="w-4 h-4" />
             </button>
-            <div className="hidden lg:block">
-              <UserMenu />
-            </div>
+
+            <UserMenu />
           </div>
         </div>
       </div>
 
       {mobileMenuOpen && (
-        <div className="lg:hidden bg-slate-900 border-b border-slate-800 px-4 py-3 space-y-1">
-          <Link to="/assistant" onClick={() => setMobileMenuOpen(false)} className="block py-2 text-cyan-300 font-semibold text-sm whitespace-nowrap">
+        <div className="md:hidden border-t border-th-border bg-th-header px-4 py-3 space-y-1">
+          <Link
+            to="/assistant"
+            onClick={() => setMobileMenuOpen(false)}
+            className="block py-2 text-th-text text-sm font-medium"
+          >
             {t('header.navAssistant')}
           </Link>
           {isAuthenticated && (
             <button
               type="button"
-              onClick={() => { logout(); navigate('/login'); setMobileMenuOpen(false); }}
-              className="block py-2 text-rose-400 text-sm font-medium whitespace-nowrap"
+              onClick={() => {
+                logout();
+                navigate('/login');
+                setMobileMenuOpen(false);
+              }}
+              className="block py-2 text-th-danger-text text-sm font-medium text-left w-full cursor-pointer"
             >
               {t('header.logout')}
             </button>
@@ -114,3 +113,5 @@ export const Header: React.FC<HeaderProps> = () => {
     </header>
   );
 };
+
+export default Header;

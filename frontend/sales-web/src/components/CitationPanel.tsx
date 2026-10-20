@@ -1,6 +1,5 @@
-                                                                                                                                                          
 import React, { useState } from 'react';
-import { BookOpen, ChevronDown, ChevronRight, ExternalLink } from 'lucide-react';
+import { BookOpen, ChevronDown, ChevronRight } from 'lucide-react';
 import type { AssistantCitation } from '../types';
 import { useTranslation } from '../context/I18nContext';
 
@@ -16,6 +15,10 @@ function formatDate(iso?: string | null): string | null {
   return `${m[3]}/${m[2]}/${m[1]}`;
 }
 
+/**
+ * "Sources" block shown under an answer. A quiet disclosure list on the
+ * shared Admin palette - no heavy card, so the answer stays the focus.
+ */
 export const CitationPanel: React.FC<CitationPanelProps> = ({
   citations,
   compact = false,
@@ -36,17 +39,17 @@ export const CitationPanel: React.FC<CitationPanelProps> = ({
   return (
     <div
       data-testid="citation-panel"
-      className={`mt-3 rounded-xl border border-slate-800 bg-slate-950/60 ${
+      className={`mt-4 border-t border-th-border pt-3 ${
         compact ? 'text-[11px]' : 'text-xs'
       }`}
     >
-      <div className="px-3 py-2 flex items-center gap-2 text-slate-300 border-b border-slate-800/80">
-        <BookOpen className="w-3.5 h-3.5 text-cyan-400" />
+      <div className="px-1 flex items-center gap-2 text-th-text-muted">
+        <BookOpen className="w-3.5 h-3.5 text-th-primary" />
         <span className="font-semibold">
           {t('citationPanel.title', 'Căn cứ ({n})').replace('{n}', String(citations.length))}
         </span>
       </div>
-      <ul className="divide-y divide-slate-800/70">
+      <ul className="mt-1.5 space-y-0.5">
         {citations.map((c, idx) => {
           const isOpen = openIdx === idx;
           const dateStr = formatDate(c.approved_at);
@@ -57,42 +60,42 @@ export const CitationPanel: React.FC<CitationPanelProps> = ({
           const hasExcerpt = Boolean(c.excerpt);
 
           return (
-            <li key={`${c.source_type}-${c.source_id}-${idx}`} className="px-3 py-2">
+            <li key={`${c.source_type}-${c.source_id}-${idx}`}>
               <button
                 type="button"
                 onClick={() => setOpenIdx(isOpen ? null : idx)}
                 aria-expanded={isOpen}
-                className="w-full flex items-center gap-2 text-left hover:bg-slate-900/40 rounded-md px-1 py-1 transition-colors"
+                className="w-full flex items-center gap-2 text-left hover:bg-th-surface-1 rounded-lg px-1 py-1 transition-colors cursor-pointer"
               >
                 {isOpen ? (
-                  <ChevronDown className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                  <ChevronDown className="w-3.5 h-3.5 text-th-text-faint shrink-0" />
                 ) : (
-                  <ChevronRight className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                  <ChevronRight className="w-3.5 h-3.5 text-th-text-faint shrink-0" />
                 )}
                 <span
-                  className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold uppercase tracking-wide ${
-                    c.source_type === 'document'
-                      ? 'bg-blue-500/10 text-blue-400 border border-blue-500/30'
-                      : c.source_type === 'product'
-                        ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/30'
-                        : 'bg-violet-500/10 text-violet-400 border border-violet-500/30'
+                  className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold uppercase tracking-wide border ${
+                    c.source_type === 'product'
+                      ? 'bg-th-primary-soft text-blue-300 border-blue-500/30'
+                      : 'bg-th-surface-2 text-th-text-muted border-th-border-strong'
                   }`}
                 >
                   {c.source_type}
                 </span>
-                <span className="text-slate-200 truncate">{fullLabel}</span>
-                <ExternalLink className="w-3 h-3 text-slate-600 ml-auto shrink-0" />
+                <span className="text-th-text truncate">{fullLabel}</span>
               </button>
               {isOpen && (
-                <div className="mt-2 ml-6 text-slate-400 text-[11px] leading-relaxed bg-slate-900/60 rounded-md p-2 border border-slate-800/60">
+                <div className="mt-1 ml-6 text-th-text-muted text-[11px] leading-relaxed bg-th-surface-1 rounded-lg p-2.5 border border-th-border">
                   {hasExcerpt ? (
                     <span className="italic">&ldquo;{c.excerpt}&rdquo;</span>
                   ) : (
                     <span>
-                      {t('citationPanel.fallbackSource')} <span className="text-slate-300">{c.title || c.source_id}</span>
-                      {' '}{t('citationPanel.fallbackVersion')} <span className="text-slate-300">v{c.version_no}</span>.
+                      {t('citationPanel.fallbackSource')}{' '}
+                      <span className="text-th-text">{c.title || c.source_id}</span>
+                      {' '}
+                      {t('citationPanel.fallbackVersion')}{' '}
+                      <span className="text-th-text">v{c.version_no}</span>.
                       <br />
-                      <span className="text-slate-500">
+                      <span className="text-th-text-faint">
                         {t('citationPanel.fallbackNote')}
                       </span>
                     </span>

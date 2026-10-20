@@ -1,8 +1,7 @@
-import React from 'react';
-import { BrowserRouter as Router, Routes, Route, Navigate, useLocation } from 'react-router-dom';
+﻿import React from 'react';
+import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
 import { Header } from './components/Header';
 import { Footer } from './components/Footer';
-import { AIAssistantModal } from './components/AIAssistantModal';
 import { AuthProvider } from './context/AuthContext';
 import { I18nProvider } from './context/I18nContext';
 import { ProtectedRoute } from './components/ProtectedRoute';
@@ -16,33 +15,29 @@ import { Login } from './pages/Login';
 // backend) but no longer have a route in the Sales Portal — they
 // were folded into the Assistant page in the T43-S0 refactor.
 
-                                                                                                                                                                                                                                                                                                                                                 
+
 const Shell: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const location = useLocation();
-  // Footer-below-the-fold contract:
-  //   - the whole Shell stretches to at least one viewport height
-  //     (``min-h-[100dvh]``), so the footer is never visible on
-  //     first paint even when a page has very little content.
-  //   - the main column (``flex-1``) absorbs the leftover space,
-  //     pushing the footer off-screen until the user scrolls.
   return (
-    <div className="min-h-[100dvh] flex flex-col">
-      <Header />
-      <main className="flex-1 flex flex-col">
-        {/* Reset the boundary on every navigation; remount the route
-            content so each page reloads its own state. */}
-        <ErrorBoundary resetKey={location.pathname}>
-          <div key={location.pathname} className="flex-1 flex flex-col">
-            {children}
-          </div>
-        </ErrorBoundary>
-      </main>
+    <>
+      {/* The chat surface is exactly 100dvh: header (auto) + main (1fr).
+          The Footer is a SIBLING of this block, so it always starts
+          below the fold and only becomes reachable by scrolling the
+          document — matching the approved design where the composer is
+          the last thing visible above the fold. */}
+      <div className="shell-viewport">
+        <div className="shell-header-row">
+          <Header />
+        </div>
+        <main className="shell-main-row">
+          <ErrorBoundary>
+            <div className="shell-route">{children}</div>
+          </ErrorBoundary>
+        </main>
+      </div>
       <Footer />
-      <AIAssistantModal isOpen={false} onClose={() => undefined} />
-    </div>
+    </>
   );
 };
-
                                                                                                                                                                                                                                                                                                                                          
 const ALLOWED = ['SALES', 'PRODUCT_ADMIN', 'SALES_MANAGER', 'SYSTEM_ADMIN'] as const;
 

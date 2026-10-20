@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from repositories.generated_contents import generated_contents_repo
 from repositories.products import product_repo
@@ -21,7 +23,175 @@ from core.security import get_current_user
 #: without importing a private name from the service module.
 _MARKETING_TYPES = {"marketing_post", "marketing_description"}
 
+#: Content types the server may infer from the message wording when
+#: the client sets ``infer_content_type: true``. Mirrors
+#: ``services.content_type_inference.INFERABLE_CONTENT_TYPES``.
+_INFERABLE_TYPES = {"customer_reply", "quote_email", "cskh_script"}
+
+#: Hard cap on the quantity we price for an inferred bulk quote. The
+#: Rule Engine handles larger orders fine, but the Sales Portal never
+#: drafts a quote for a 100k-unit order out of a chat message — that
+#: flow belongs to the bulk-quote screen.
+_MAX_INFERRED_QTY = 100_000
+
 router = APIRouter(prefix="/content", tags=["content"])
+
+
+def _as_float(value: Any) -> float | None:
+    try:
+        return float(value) if value is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+#: Words that must appear next to a number for it to read as an order
+#: quantity. A bare digit is never enough: "iPhone 18 Pro 256GB" would
+#: otherwise be priced as "18 units of the 256GB variant".
+_QTY_UNITS = (
+    "may", "chiec", "cai", "bo", "hang", "san pham", "sp", "unit",
+    "luon", "thung", "hop", "set", "pcs",
+)
+
+#: Lead words that introduce a quantity even without a unit word, e.g.
+#: "mua 50", "sl 50", "số lượng 50".
+_QTY_LEADS = (
+    "mua", "sl", "so luong", "so luong la", "can", "lay", "dat",
+    "tong", "hoa don", "dong",
+)
+
+
+def _extract_qty(text: str) -> int | None:
+    """Pull an order quantity out of a free-text message.
+
+    Returns ``None`` unless the number is clearly a quantity — either a
+    unit word follows it ("50 máy", "100 chiếc") or a lead word
+    precedes it ("mua 50", "sl: 30"). A bare number is ignored so a
+    model name or a storage capacity is never mistaken for an order
+    size. ``None`` makes the caller fall back to qty=1, which simply
+    means no tier discount applies.
+    """
+    from services.assistant_turn.intents import strip_diacritics
+
+    norm = " ".join(strip_diacritics(text or "").lower().split())
+    if not norm:
+        return None
+
+    tokens = norm.split()
+    for idx, tok in enumerate(tokens):
+        bare = tok.strip(",.;:!?()[]")
+        if not bare.isdigit():
+            continue
+        try:
+            qty = int(bare)
+        except ValueError:
+            continue
+        if qty < 1:
+            continue
+        # Unit word AFTER the number: "50 may".
+        if idx + 1 < len(tokens):
+            nxt = tokens[idx + 1].strip(",.;:!?()[]")
+            if any(u == nxt or nxt.startswith(u) for u in _QTY_UNITS):
+                return min(qty, _MAX_INFERRED_QTY)
+        # Lead word BEFORE the number: "mua 50", "sl 30".
+        prev = tokens[idx - 1].strip(",.;:!?()[]") if idx > 0 else ""
+        if prev and any(prev.startswith(lead) for lead in _QTY_LEADS):
+            return min(qty, _MAX_INFERRED_QTY)
+    return None
+
+
+async def _infer_quote_figures(
+    *,
+    source_query: str,
+    product_id: str | None,
+    qty_hint: int | None,
+) -> dict[str, Any] | None:
+    """Compute the Rule Engine figures for an inferred bulk quote.
+
+    Mirrors the body of ``POST /sales-tools/quote/compute`` but never
+    raises: when the product, variant or quantity cannot be resolved
+    we return ``None`` so the request degrades to the 422
+    ``quote_email_requires_rule_engine_figures`` path instead of a
+    confusing 404. Numbers still come only from the Rule Engine.
+    """
+    if not source_query.strip():
+        return None
+
+    from services.context_assembly.extractor import extract
+    from services.rule_engine.pricing import compute_pricing
+    from services.product_search import search_products
+
+    # Explicit product: load it by id. Otherwise search by the message.
+    product: dict[str, Any] | None = None
+    if product_id:
+        product = await product_repo.get_by_id(product_id)
+    if product is None:
+        hits = await search_products(product_repo, source_query, limit=5)
+        if not hits.items:
+            return None
+        product = hits.items[0].doc
+    if product is None:
+        return None
+
+    variants = [
+        v for v in (product.get("variants") or []) if isinstance(v, dict)
+    ]
+    if not variants:
+        return None
+
+    entities = extract(source_query)
+    chosen_sku: str | None = None
+    for v in variants:
+        if str(v.get("storage") or "") in (entities.storage or []):
+            chosen_sku = str(v.get("variant_sku") or "")
+            break
+    if not chosen_sku:
+        priced = [
+            v for v in variants
+            if (_as_float(v.get("price")) or 0.0) > 0
+        ]
+        pool = priced or variants
+        if len(pool) > 1:
+            # Ambiguous variant with no storage hint — refuse to guess.
+            return None
+        chosen_sku = str(pool[0].get("variant_sku") or "")
+
+    variant = next(
+        (v for v in variants if str(v.get("variant_sku") or "") == chosen_sku),
+        None,
+    )
+    if variant is None:
+        return None
+
+    qty = qty_hint if qty_hint and qty_hint >= 1 else 1
+    pricing = await compute_pricing(
+        product=product,
+        qty=qty,
+        category_id=str(product.get("category_id") or "") or None,
+        selected_variant=variant,
+    )
+    if pricing.data_error:
+        return None
+
+    selected_tier: dict[str, Any] | None = None
+    if pricing.tier_min_qty is not None:
+        selected_tier = {
+            "min_qty": pricing.tier_min_qty,
+            "max_qty": pricing.tier_max_qty,
+            "percent": float(pricing.discount_percent or 0.0),
+            "version_no": int(pricing.discount_policy_version_no or 0),
+        }
+
+    warranty = product.get("warranty_months")
+    return {
+        "unit_price_before_discount": float(pricing.list_price or 0.0),
+        "discount_percent": float(pricing.discount_percent or 0.0),
+        "unit_price_after_discount": float(pricing.unit_price_after_discount or 0.0),
+        "total_price": float(pricing.total_price or 0.0),
+        "qty": qty,
+        "selected_tier": selected_tier,
+        "discount_policy_title": pricing.discount_policy_title,
+        "warranty_months": int(warranty) if isinstance(warranty, int) else None,
+    }
 
 
 async def _resolve_product_id(key: str | None) -> str:
@@ -77,12 +247,74 @@ async def create_consult(
     if payload.target_product_id and resolved_target is None:
         resolved_target = await _resolve_product_id(payload.target_product_id)
 
+    # ---- Intent-driven content_type -------------------------------
+    # The Sales Portal "Trả lời khách hàng" function has no manual
+    # sub-type buttons any more: the server reads the message and
+    # decides whether this is a normal reply, a bulk quote or a CSKH
+    # script. Marketing types are never inferred — the Marketing
+    # dropdown owns that choice explicitly.
+    source_query = (payload.source_query or "").strip()
+    content_type = payload.content_type
+    if (
+        payload.infer_content_type
+        and content_type in _INFERABLE_TYPES
+        and not payload.product_id
+        and not payload.selected_product_ids
+    ):
+        from services.content_type_inference import infer_content_type
+
+        inferred = infer_content_type(source_query)
+        if inferred in _INFERABLE_TYPES:
+            content_type = inferred
+
+    # Marketing resolves its target through the CONVERSATION: when the
+    # client sends no product id we infer one from the request text.
+    # Ambiguity is never auto-resolved — the server asks the Sales to
+    # confirm instead of picking a product on their behalf.
+    if content_type in _MARKETING_TYPES and not resolved_target:
+        from services.product_mention import resolve_product_mention
+
+        topic_text = (payload.topic or payload.source_query or "").strip()
+        if not topic_text:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="marketing_topic_required",
+            )
+        mention = await resolve_product_mention(
+            product_repo,
+            topic_text,
+            context_build_id=payload.context_build_id,
+        )
+        if mention.status == "resolved" and mention.product_id:
+            resolved_target = str(mention.product_id)
+            legacy_selected = [resolved_target]
+        elif mention.status == "ambiguous":
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail={
+                    "reason": "marketing_product_ambiguous",
+                    "candidates": [c.to_dict() for c in mention.candidates],
+                },
+            )
+        elif mention.status == "data_unavailable":
+            # A repo/network fault, NOT "no such product". Keeping these
+            # apart stops a data outage from reading as an empty
+            # catalogue.
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="marketing_product_lookup_unavailable",
+            )
+        else:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="marketing_product_not_found",
+            )
+
     # Build the ``source_query`` that gets sent to the AI. For marketing
     # types the product name comes from the resolved target — the user's
     # ``topic`` may contain ANY text (including other product names) and
     # the AI is still bound to the target product via the snapshot + R-block.
-    source_query = (payload.source_query or "").strip()
-    if payload.content_type in _MARKETING_TYPES and resolved_target:
+    if content_type in _MARKETING_TYPES and resolved_target:
         product_row = await product_repo.get_by_id(resolved_target)
         product_name = str((product_row or {}).get("name") or "")
         topic = (payload.topic or "").strip()
@@ -96,24 +328,8 @@ async def create_consult(
                 detail="marketing_topic_required",
             )
 
-    # input gating for marketing types. Done at the HTTP edge so
-    # unit tests around the service layer stay focused on prompts and
-    # validators.
-    if payload.content_type == "marketing_post":
-        if not resolved_target:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail="marketing_post_requires_product_id",
-            )
-    if payload.content_type == "marketing_description":
-        if not resolved_target:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail="marketing_description_requires_product_id",
-            )
-
     quote_figures: dict[str, Any] | None = None
-    if payload.content_type == "quote_email":
+    if content_type == "quote_email":
         # Caller MUST supply every required figure for quote_email so the
         # body comes from the Rule Engine. Returning 422 (not a silent
         # LLM write) keeps the Sales Portal contract honest.
@@ -127,6 +343,18 @@ async def create_consult(
             "discount_policy_title": payload.quote_discount_policy_title,
             "warranty_months": payload.quote_warranty_months,
         }
+        # An inferred bulk quote carries no figures from the client, so
+        # we price it server-side with the Rule Engine. A client that
+        # sent figures always wins (older quote screens do that).
+        if (
+            payload.quote_total_price is None
+            and payload.quote_qty is None
+        ):
+            quote_figures = await _infer_quote_figures(
+                source_query=source_query,
+                product_id=resolved_target,
+                qty_hint=_extract_qty(source_query),
+            )
         missing = [
             k for k in (
                 "unit_price_before_discount",
@@ -138,18 +366,27 @@ async def create_consult(
             if raw.get(k) is None
         ]
         if missing:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail={
-                    "reason": "quote_email_requires_rule_engine_figures",
-                    "missing": missing,
-                },
-            )
-        quote_figures = raw
+            # An inferred bulk quote that the Rule Engine could not
+            # price is a data gap, not a caller mistake. Fall back to
+            # the generic reply template instead of hard-failing, so
+            # the Sales still gets a usable draft to send.
+            if payload.infer_content_type:
+                content_type = "customer_reply"
+                quote_figures = None
+            else:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail={
+                        "reason": "quote_email_requires_rule_engine_figures",
+                        "missing": missing,
+                    },
+                )
+        elif quote_figures is None:
+            quote_figures = raw
 
     result = await generate_content(
         user=user,
-        content_type=payload.content_type,
+        content_type=content_type,
         source_query=source_query or (payload.source_query or ""),
         tone=payload.tone or "friendly",
         selected_product_ids=legacy_selected,

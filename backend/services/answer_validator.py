@@ -1,4 +1,4 @@
-
+﻿
 
 
 from __future__ import annotations
@@ -657,6 +657,7 @@ _SPEC_UNIT_KINDS = (
     "g", "kg",                      # weight
     "MP",                           # camera
     "nits",                         # brightness
+    "IP",                           # water/dust resistance rating (IP54, IP68)
 )
 
 # Order matters: longer alternatives (kW, mAh, GHz, ...) MUST come
@@ -676,6 +677,20 @@ _SPEC_NUMERIC_RE = re.compile(
     r"\s*"
     r"(?P<unit>" + _SPEC_UNIT_ALTS + r")"
     r"\b",
+    re.IGNORECASE,
+)
+
+#: IP rating pattern: "kháng nước IP54", "chống nước IP68", "IP54", "IP68".
+# We match the FULL phrase (lead + rating) so the scrubber replaces
+# "kháng nước IP54" as one unit rather than leaving "kháng nước"
+# orphaned after "IP54" is swapped for the sentinel. The lead word
+# (kháng nước/chống nước) is optional so bare "IP54" still matches.
+# We check for digits BEFORE "IP" to avoid matching "Chip Apple A19 Pro"
+# where "A...IP...Pro" has no digit directly before "IP".
+_IP_RATING_RE = re.compile(
+    r"(?<![A-Za-z])"
+    r"(?:(?:kháng\s*nước|chống\s*nước)\s+)?"
+    r"(?P<rating>IP(?:X|[0-9]{1,2}))\b",
     re.IGNORECASE,
 )
 
@@ -713,6 +728,10 @@ def _normalize_spec_value(num: str, unit: str) -> str:
     so that screen sizes survive the round trip ("6.3 inch" must
     match "6.3 inch" exactly).
     """
+    # IP rating: just return "ip" (the digits are the value, "IP" is the unit).
+    if unit.lower() == "ip":
+        return "ip"
+
     # Detect a thousands-separator pattern ("5.000" / "5,000") vs a
     # decimal pattern ("6.3" / "5,5").
     has_dot = "." in num
@@ -778,6 +797,20 @@ def _extract_spec_tokens(text: str) -> list[dict[str, str]]:
             "unit": "chip_name",
             "norm": norm,
         })
+    # IP rating: "IP54", "IP68", "kháng nước IP54", etc.
+    # Match the FULL matched text so "kháng nước IP54" is scrubbed as one unit.
+    for m in _IP_RATING_RE.finditer(text):
+        raw = m.group(0).strip()  # full match incl. lead word
+        norm = raw.lower()  # "kháng nước IP54" -> "kháng nước ip54"
+        if not norm or norm in seen:
+            continue
+        seen.add(norm)
+        out.append({
+            "raw": raw,
+            "value": raw,
+            "unit": "ip",
+            "norm": norm,
+        })
     return out
 
 def _candidate_specs_for_products(
@@ -785,22 +818,21 @@ def _candidate_specs_for_products(
     target_product_ids: list[str] | None,
 ) -> dict[str, set[str]]:
 
-
     per_product: dict[str, set[str]] = {}
     per_product_raw: dict[str, list[dict[str, str]]] = {}
     segs = getattr(build, "segments", None) or []
 
-    # Index the R-block product body per product so we can locate
-    # specs even when the structured ``specs`` attribute is empty.
-    r_text_by_product: dict[str, str] = {}
     for seg in segs:
         if getattr(seg, "source_type", None) != "product":
             continue
         sid = str(getattr(seg, "source_id", "") or "")
-        text = (getattr(seg, "text", "") or "").strip()
-        if not text:
-            text = (getattr(seg, "title", "") or "").strip()
-        r_text_by_product[sid] = text
+
+        # Scope key: "product_id:variant_sku" when a variant was resolved
+        # (variant_sku is set by layout._render_R from F_pricing_results),
+        # bare product_id otherwise (legacy / test path).
+        variant_sku = getattr(seg, "variant_sku", None) or None
+        scope_key = f"{sid}:{variant_sku}" if variant_sku else sid
+
         specs = getattr(seg, "specs", None) or []
         bag: set[str] = set()
         raw: list[dict[str, str]] = []
@@ -809,18 +841,10 @@ def _candidate_specs_for_products(
                 key = str(sp.get("key") or "")
                 value = str(sp.get("value") or "")
                 unit = str(sp.get("unit") or "")
-                # unit-double protection: if ``value`` already
-                # ends with the unit text (e.g. value="6.3 inch",
-                # unit="inch"), the collector strips the duplicate
-                # unit in the R-block but the structured attribute
-                # still carries the raw form. Pull the bare number
-                # out of ``value`` so the normaliser doesn't append
-                # the unit a second time.
                 if unit and value.strip():
                     stripped = value.strip()
                     unit_lc = unit.strip().lower()
                     if stripped.lower().endswith(unit_lc):
-                        # value = "6.3 inch", unit = "inch" → value = "6.3"
                         value = stripped[: -len(unit_lc)].strip()
                 norm = (
                     _normalize_spec_value(value, unit)
@@ -838,15 +862,9 @@ def _candidate_specs_for_products(
                     "norm": norm,
                 })
             elif isinstance(sp, str):
-                # Tolerate string-encoded entries; treat as a loose key
                 bag.add(_norm_loose(sp))
                 raw.append({"key": sp, "value": "", "unit": "", "norm": _norm_loose(sp)})
-                                                               
-        # keeps storage / color / region. The structured ``specs``
-                                                                    
-        # legitimate variant storages as fabricated. Surface each
-        # variant attribute into the allowed-norms / raw-list so both
-                                             
+
         variants = getattr(seg, "variants", None) or []
         for var in variants:
             if not isinstance(var, dict):
@@ -856,8 +874,6 @@ def _candidate_specs_for_products(
                 if vv is None or vv == "":
                     continue
                 key = vk
-                # Storage carries an implicit unit suffix ("256GB") so
-                # we split number + unit before normalising.
                 unit = ""
                 value = str(vv)
                 unit_match = _R_VALUE_UNIT_RE.match(value.strip())
@@ -879,15 +895,10 @@ def _candidate_specs_for_products(
                     "unit": unit,
                     "norm": norm,
                 })
-        per_product[sid] = bag
-        per_product_raw[sid] = raw
+        per_product[scope_key] = bag
+        per_product_raw[scope_key] = raw
 
-    # Always parse the R-block to recover specs from the textual
-                                                                     
-    # for the cross-product contamination check: even if the caller
-    # asked us to narrow down to ONE target product, we still need
-    # the OTHER products' specs loaded so we can reject values that
-    # belong to a different model.
+    # R-block text: product-level parsing (each line is one product).
     full_c = getattr(build, "C", "") or ""
     r_section = _extract_r_section(full_c)
     chunks = re.split(r"\n(?=- )", r_section)
@@ -928,7 +939,6 @@ def _candidate_specs_for_products(
                 "unit": unit,
                 "norm": norm,
             })
-    # Stash the raw view alongside the norm view for scrub replacement.
     _RAW_SPECS_CACHE.setdefault(id(build), {})["data"] = per_product_raw
     return per_product
 
@@ -943,6 +953,7 @@ def _pick_replacement_for_finding(
     finding: ValidationFinding,
     build: Any,
     target_product_ids: list[str] | None,
+    target_variant_skus: list[str] | None = None,
 ) -> str:
 
 
@@ -955,11 +966,34 @@ def _pick_replacement_for_finding(
         raw_cache = (raw_cache_entry or {}).get("data") if raw_cache_entry else {}
     raw_cache = raw_cache or {}
 
+    # Scope narrowing, in priority order:
+    #   1. (product_id, variant_sku) exact match — only the spec/variant
+    #      the caller pinned. Prevents cross-variant leakage when the
+    #      same product has multiple variants with different specs.
+    #   2. bare base_sid match — only when no variant was pinned (e.g.
+    #      the product was selected without a specific storage/color).
+    # The previous implementation always fell back to step 2 which
+    # leaked e.g. AirPods (ANC) specs into an AirPods (no-ANC) answer.
     target_ids_set = {str(x) for x in target_product_ids} if target_product_ids else None
+    variant_set = (
+        {str(v) for v in (target_variant_skus or []) if v}
+        if target_variant_skus
+        else set()
+    )
     candidates: list[dict[str, str]] = []
     for sid, items in raw_cache.items():
-        if target_ids_set is not None and str(sid) not in target_ids_set:
+        sid_str = str(sid)
+        base_sid = sid_str.split(":", 1)[0]
+        if target_ids_set is not None and base_sid not in target_ids_set:
             continue
+        # When the caller pinned at least one variant AND the
+        # segment carries a variant_sku suffix, restrict strictly
+        # to that suffix. Otherwise (no pinned variant, or the
+        # segment is the bare base_sid key) accept it.
+        if variant_set and ":" in sid_str:
+            seg_variant = sid_str.split(":", 1)[1]
+            if seg_variant not in variant_set:
+                continue
         candidates.extend(items)
 
     if not candidates:
@@ -1097,6 +1131,42 @@ def _parse_specs_from_r_text(text: str) -> list[dict[str, str]]:
             })
     return out
 
+def _pinned_variants_for_targets(
+    build: Any,
+    target_product_ids: list[str] | None,
+) -> list[str]:
+    """Return the set of ``variant_sku`` values pinned on the segments
+    whose ``source_id`` is in ``target_product_ids``.
+
+    The list is deduplicated and ordered by first appearance in
+    ``build.segments`` so the order matches the R-block rendering.
+    Returns an empty list when:
+      * ``target_product_ids`` is None/empty, OR
+      * no product segment carries a non-empty ``variant_sku``.
+
+    Used by both the candidate-scope guard (``allowed_norms``) and
+    the replacement picker so they agree on which variant is
+    "the target variant". Without this, an AirPods (no-ANC) marketing
+    post would pick AirPods (ANC) chips as a "valid replacement".
+    """
+    if not target_product_ids:
+        return []
+    target_set = {str(p) for p in target_product_ids}
+    seen: set[str] = set()
+    out: list[str] = []
+    for seg in getattr(build, "segments", None) or []:
+        if getattr(seg, "source_type", None) != "product":
+            continue
+        sid = str(getattr(seg, "source_id", "") or "")
+        if sid not in target_set:
+            continue
+        vsku = getattr(seg, "variant_sku", None) or None
+        if vsku and vsku not in seen:
+            seen.add(vsku)
+            out.append(vsku)
+    return out
+
+
 def _norm_loose(s: str) -> str:
     """Loose key for cross-source matching (named tech, ports, ...).
 
@@ -1112,6 +1182,7 @@ def _detect_hallucinated_specs(
     *,
     target_product_ids: list[str] | None = None,
     scrub: bool = False,
+    target_variant_skus: list[str] | None = None,
 ) -> tuple[list[ValidationFinding], str]:
 
 
@@ -1130,41 +1201,78 @@ def _detect_hallucinated_specs(
 
     # Pre-compute allowed norms per target product AND for the
     # complementary set (other products in the same R-set). The
-                                                                   
+    #
     # two: a value is only "leniently allowed" when no OTHER product
     # in the R-set has the same number.
     target_norms: set[str] = set()
     other_norms: set[str] = set()
     target_ids_set = {str(x) for x in target_product_ids} if target_product_ids else None
     matched_segments = False  # at least one per_product key was a target
+    pinned_variant_set = (
+        {str(v) for v in (target_variant_skus or []) if v}
+        if target_variant_skus
+        else set()
+    )
     for sid, norms in per_product.items():
-        if target_ids_set is not None and str(sid) not in target_ids_set:
+        sid_str = str(sid)
+        base_sid = sid_str.split(":", 1)[0]
+        if target_ids_set is not None and base_sid not in target_ids_set:
             other_norms.update(norms)
             continue
+        # Strict variant scoping: when the caller pinned at least
+        # one variant for the target product AND this segment's
+        # scope key carries a variant suffix, ONLY the pinned
+        # variant's norms count toward allowed_norms. Segments
+        # under the same product_id but a different variant stay
+        # in "other_norms" so we can detect cross-variant leaks
+        # (e.g. AirPods ANC chip H2 leaking into a no-ANC post).
+        if pinned_variant_set and ":" in sid_str:
+            seg_variant = sid_str.split(":", 1)[1]
+            if seg_variant not in pinned_variant_set:
+                other_norms.update(norms)
+                continue
         matched_segments = True
         target_norms.update(norms)
     allowed_norms = target_norms
 
-    # defensive layer (bug 2026-09-22): if the caller passed a
-    # target_product_ids list but NO segment in the R-set matched
-    # ANY of those ids, every spec in the article would be flagged
-    # as fabricated — even the real ones — because ``target_norms``
-    # would be empty. We bail instead: the article is unverifiable,
-    # not fabricated.
+    # Strict scope guard: when the caller passes target IDs, we validate
+    # ONLY against the segments that actually matched those IDs.
+    # NOT doing this was the root cause of the AirPods (target) vs
+    # iPhone (context) false-positive: when AirPods's segment had
+    # specs=[], the fallback expanded the allowed set to ALL products
+    # in the R-block, so Bluetooth/H2/IP54 from the iPhone segment
+    # were incorrectly treated as valid for AirPods.
     #
-    # We deliberately do NOT bail when a target segment matched but
-    # happens to have an empty norm bag (the "Mystery Phone" case in
-    # ``test_scrub_falls_back_to_sentinel_when_no_match``): the
-    # caller did identify a real product, and any quoted spec
-    # remains a fabrication that should still be flagged.
-    if target_ids_set is not None and not matched_segments:
-        import logging
-        logging.getLogger(__name__).warning(
-            "BR-09 target_ids %s did not match any R-block segment; "
-            "skipping spec check rather than emitting false positives.",
-            sorted(target_ids_set),
-        )
-        return [], answer
+    # Behavior when target IDs don't match ANY segment:
+    #   - Log the mismatch so ops can diagnose the collector.
+    #   - Keep allowed_norms empty → every spec is flagged.
+    #   - Do NOT silently expand to "all products" — that violates
+    #     "chỉ đối chiếu với dữ kiện thuộc chính sản phẩm đó".
+    #
+    # If no target IDs were provided at all (assistant path), we
+    # fall back to the full R-block because there is no narrower scope
+    # to enforce — every product in context is equally valid.
+    if target_ids_set is not None:
+        if not matched_segments:
+            import logging
+            logging.getLogger(__name__).warning(
+                "BR-09 target_ids %s did not match any R-block segment; "
+                "allowed set stays empty — every spec will be flagged. "
+                "Investigate the collector or product resolver for the "
+                "target ID mismatch.",
+                sorted(target_ids_set),
+            )
+        # allowed_norms already = target_norms (set in loop above)
+        # other_norms stays as-is for lenient-numeric collision check
+        # (a number appearing in BOTH target and another product is
+        # still not safe to accept leniently for the target).
+    else:
+        # No target narrowing: use the full R-block (assistant path).
+        target_norms = set()
+        for sid, norms in per_product.items():
+            target_norms.update(norms)
+        allowed_norms = target_norms
+        other_norms = set()
 
     # Numeric values that appear ONLY in the target's R-set can be
     # matched leniently (e.g. "199g" against DB "199"). If the same
@@ -1222,6 +1330,7 @@ def _detect_hallucinated_specs(
                 ),
                 build,
                 target_product_ids,
+                target_variant_skus,
             )
             if scrub
             else None
@@ -1261,8 +1370,16 @@ def _detect_hallucinated_specs(
             r"sạc|dung\s*lượng|màn\s*hình|man\s*hinh|pin|trọng\s*lượng|"
             r"kích\s*thước|cổng|công\s*suất|tần\s*số|wifi|wi-fi|"
             r"bluetooth|usb|5g|4g|nfc|"
+            r"kháng\s*nước|chống\s*nước|kháng\s*bụi|chống\s*bụi|"
             r"storage|memory|weight|charging|screen|port|display)\b"
         )
+        # ``chip_name`` and ``ip`` tokens always carry their own
+        # lead word ("chip H2", "kháng nước IP54"), so they are
+        # scrubbed unconditionally. Numeric/named_tech tokens still
+        # require a spec lead-word in the preceding window so a
+        # product name that merely contains a number (e.g. "iPhone 18
+        # Pro 256GB") is never rewritten.
+        _ALWAYS_SCRUB_UNITS = ("chip_name", "ip")
         # Walk findings in declaration order (which is also order of
         # appearance in the article) so multi-replacement on the same
         # sentence keeps readability.
@@ -1279,7 +1396,8 @@ def _detect_hallucinated_specs(
                 window_start = max(0, m.start() - 30)
                 window = scrubbed[window_start:m.start()]
                 is_chip_name = raw.lower().startswith("chip ")
-                if is_chip_name or _SPEC_LEAD_RE.search(window):
+                is_ip = finding.field == "ip"
+                if is_chip_name or is_ip or _SPEC_LEAD_RE.search(window):
                     new_parts.append(scrubbed[last:m.start()])
                     new_parts.append(repl)
                     last = m.end()
@@ -1579,40 +1697,161 @@ _SENTINEL_NORM = _strip_diacritics(_SENTINEL)
 
 
 def _consolidate_sentinel_placeholders(text: str) -> str:
-    """Replace runs of two or more [chưa có trong hệ thống] in the same
-    paragraph with a single sentinel, keeping the paragraph readable.
+    """Clean up [chưa có trong hệ thống] artifacts from the scrubbed answer.
 
-    Applied AFTER the spec scrubber so that a marketing post with 4
-    fabricated specs does not produce:
+    Strategy per sentence:
+      1. Count sentinel occurrences.
+      2. If ≥ 2: remove ALL sentinels AND the nearest clause to each
+         sentinel. Keep only the valid structural part of the sentence.
+      3. If exactly 1: keep the sentence but replace the sentinel with
+         nothing (strip it, clean trailing punctuation).
 
-        "Với [chưa có trong hệ thống] và màn hình [chưa có trong hệ thống]
-         camera [chưa có trong hệ thống] và sạc [chưa có trong hệ thống]"
-
-    Instead, each sentence with 2+ sentinels keeps only the first one:
-
-        "Với [chưa có trong hệ thống] và màn hình camera và sạc"
+    Rationale: a sentence with fabricated specs has no grounded content
+    in those clauses. Replacing with "[chưa có trong hệ thống]" makes it
+    unreadable ("Với [chưa có] và màn hình và camera và sạc"). The
+    correct response is to produce a readable sentence from the valid
+    clauses only, or drop the sentence entirely if nothing valid remains.
     """
-    if not text or _SENTINEL_NORM not in text.lower():
+    if not text:
         return text
+    # Use the module-level _strip_diacritics (which uses unicodedata)
+    # to strip diacritics from the text so the comparison works.
+    _strip_diacritics_local = _strip_diacritics  # reuse module function
+    sentinel_stripped = _strip_diacritics_local(_SENTINEL)
+    if sentinel_stripped not in _strip_diacritics_local(text.lower()):
+        return text
+
+    # Lead-word patterns that signal the start of a fabricated clause.
+    # These are the same lead-words used by the spec scrubber.
+    _CLAUSE_LEAD_RE = re.compile(
+        r"(?i)\b(?:"
+        r"chip|vi\s*xử\s*lý|vxl|cpu|gpu|soc|bộ\s*nhớ|ram|"
+        r"sạc|dung\s*lượng|màn\s*hình|man\s*hinh|pin|trọng\s*lượng|"
+        r"kích\s*thước|cổng|công\s*suất|tần\s*số|wifi|wi-fi|"
+        r"bluetooth|usb|5g|4g|nfc|nits|mp|hz|inch|mm|cm|g|kg|"
+        r"screen|memory|weight|charging|port|storage|mhz|ghz|wh|mah|"
+        r"kháng\s*nước|chống\s*nước|kháng\s*bụi|chống\s*bụi|"
+        r"chống\s*ồn|khử\s*ồn|chống\s*va|chống\s*rung|"
+        r"cảm\s*ứng|thời\s*lượng\s*pin|dung\s*lượng\s*pin|"
+        r"防水|chip\s+h2|chip\s+h1|"
+        r"bluetooth\s+5|bluetooth\s+4|wifi\s+6|wifi\s+5|"
+        r"camera|battery"
+        r")\b",
+    )
+    # Regex to split on clause separators within a sentence.
+    _CLAUSE_BOUNDARY_RE = re.compile(
+        r"(?i)\s*[,;–—]+\s*|\s+\b(và|or|với|cùng|ngoài ra|đồng thời)\b\s*",
+    )
+
+    def _drop_fabricated_clauses(sentence: str) -> str:
+        """Remove fabricated clauses from a single sentence; return empty
+        string if nothing valid remains."""
+        # Use stripped lowercase for sentinel detection (diacritic-safe).
+        text_lower_stripped_local = _strip_diacritics_local(sentence.lower())
+        count = text_lower_stripped_local.count(sentinel_stripped)
+        if count == 0:
+            return sentence
+        if count == 1:
+            # Single sentinel: check whether the sentinel is attached to
+            # a spec lead-word (e.g. "được trang bị chip H2"). If so,
+            # remove the whole clause so no orphaned claim survives.
+            # Otherwise strip just the sentinel.
+            idx = text_lower_stripped_local.find(sentinel_stripped)
+            look_back = sentence[max(0, idx - 40):idx].lower()
+            if _CLAUSE_LEAD_RE.search(look_back):
+                # Remove the entire fabricated clause.
+                look_forward = sentence[idx + len(_SENTINEL):idx + len(_SENTINEL) + 20].lower()
+                bound_m = _CLAUSE_BOUNDARY_RE.search(look_forward)
+                if bound_m:
+                    clause_end = idx + len(_SENTINEL) + bound_m.end()
+                else:
+                    clause_end = len(sentence)
+                # Keep everything before the clause.
+                result = sentence[:clause_start].strip()
+                # Append everything after the clause boundary.
+                rest = sentence[clause_end:].lstrip()
+                if rest:
+                    result = (result + " " + rest).strip()
+                result = re.sub(r"\s*[--:;,.–—]+\s*$", "", result)
+                return result
+            # No lead word: strip just the sentinel + trailing punct.
+            before = sentence[:idx].rstrip()
+            after = sentence[idx + len(_SENTINEL):].lstrip()
+            result = (before + " " + after).strip()
+            result = re.sub(r"\s*[--:;,.–—]+\s*$", "", result)
+            return result
+
+        # ≥ 2 sentinels: each sentinel belongs to a fabricated clause.
+        # Strategy: walk the sentence and keep everything that is NOT
+        # inside a fabricated clause. A fabricated clause starts at a
+        # lead-word and ends at the next clause boundary or sentence end.
+        # Find all sentinel positions using the stripped comparison.
+        sentinels_in_text: list[tuple[int, int]] = []
+        search_from = 0
+        while True:
+            idx = text_lower_stripped_local.find(sentinel_stripped, search_from)
+            if idx == -1:
+                break
+            sentinels_in_text.append((idx, idx + len(_SENTINEL)))
+            search_from = idx + len(_SENTINEL)
+
+        # Build kept ranges: everything NOT covered by a fabricated clause.
+        kept_parts: list[str] = []
+        prev_end = 0
+
+        for sent_start, sent_end in sentinels_in_text:
+            # Find the clause start: walk backward from sentinel to a lead word.
+            clause_start = sent_start
+            # Look for a lead word within 40 chars before sentinel.
+            look_back = sentence[max(0, sent_start - 40):sent_start].lower()
+            lead_m = _CLAUSE_LEAD_RE.search(look_back)
+            if lead_m:
+                clause_start = sent_start - (len(look_back) - lead_m.start())
+            else:
+                # No lead word: the sentinel is standalone — drop it.
+                pass
+
+            # Find clause end: walk forward from sentinel to next boundary.
+            clause_end = sent_end
+            look_forward = sentence[sent_end:sent_end + 40].lower()
+            # Find the next clause boundary.
+            bound_m = _CLAUSE_BOUNDARY_RE.search(look_forward)
+            if bound_m:
+                clause_end = sent_end + bound_m.end()
+            else:
+                # No boundary found — go to end of sentence (strip punctuation).
+                rest = sentence[sent_end:].rstrip()
+                # Remove trailing punctuation only.
+                clause_end = sent_end + len(rest.rstrip(".,;:–— "))
+
+            # Keep everything between prev_end and clause_start.
+            chunk = sentence[prev_end:clause_start].strip()
+            if chunk:
+                # Remove trailing commas/punct that would make the sentence
+                # read awkwardly when appended to the previous kept chunk.
+                chunk = re.sub(r"\s*[--:;,.–—]+$", "", chunk)
+                kept_parts.append(chunk)
+            prev_end = clause_end
+
+        # Keep trailing content after the last sentinel.
+        tail = sentence[prev_end:].strip()
+        tail = re.sub(r"^\s*[--:;,.–—]+\s*", "", tail)
+        if tail:
+            tail = re.sub(r"\s*[--:;,.–—]+$", "", tail)
+            kept_parts.append(tail)
+
+        result = " ".join(kept_parts)
+        # Clean final punctuation.
+        result = re.sub(r"\s*[--:;,.–—]+$", "", result).strip()
+        return result
 
     # Split on sentence terminators.
     parts = re.split(r"(?<=[.!?])\s+", text)
     result_parts: list[str] = []
     for part in parts:
-        part_lower = part.lower()
-        count = part_lower.count(_SENTINEL_NORM)
-        if count <= 1:
-            result_parts.append(part)
-        else:
-            # 2+ sentinels: keep first, drop subsequent.
-            idx = part_lower.find(_SENTINEL_NORM)
-            first = part[:idx + len(_SENTINEL)]
-            rest = part[idx + len(_SENTINEL):]
-            # Remove all subsequent sentinel occurrences and clean punctuation.
-            rest = rest.replace(_SENTINEL, "")
-            rest = re.sub(r"\s*[-,;:]+(\s)", r"\1", rest)
-            rest = rest.lstrip()
-            result_parts.append(first + rest)
+        cleaned = _drop_fabricated_clauses(part)
+        if cleaned:
+            result_parts.append(cleaned)
     return " ".join(result_parts)
 
 

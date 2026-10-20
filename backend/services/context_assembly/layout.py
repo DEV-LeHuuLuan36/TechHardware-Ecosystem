@@ -50,6 +50,14 @@ class SegmentMeta:
     #: non-product segments.
     variants: List[dict] | None = None
 
+    #: The SKU of the specific variant that was priced in the F-block
+    #: for this product. Used by the spec validator to scope spec
+    #: facts strictly to the correct variant (e.g. AirPods 4 no-ANC vs
+    #: AirPods 4 ANC — different specs, different SKU).
+    #: Populated in ``layout._render_R`` from the build plan's
+    #: F_pricing_results. ``None`` for non-product segments.
+    variant_sku: str | None = None
+
 
 #: Hard guard string repeated at the END of the prompt — closest to
 #: the question, where retrieval is strongest. Required by the design
@@ -128,7 +136,18 @@ def _render_D(segments: List[DocSegment]) -> tuple[str, List[SegmentMeta]]:
     return "\n".join(parts), metas
 
 
-def _render_R(records: List[ProductRecord]) -> tuple[str, List[SegmentMeta]]:
+def _render_R(
+    records: List[ProductRecord],
+    *,
+    variant_sku_by_product_id: dict[str, str] | None = None,
+) -> tuple[str, List[SegmentMeta]]:
+    """Render the R block (products) plus segment metadata.
+
+    ``variant_sku_by_product_id`` maps ``product_id`` → ``variant_sku``
+    for the specific variant priced in the F-block. Used to populate
+    ``SegmentMeta.variant_sku`` so the spec validator can scope facts
+    to the correct variant only.
+    """
 
 
     if not records:
@@ -139,6 +158,9 @@ def _render_R(records: List[ProductRecord]) -> tuple[str, List[SegmentMeta]]:
     for rec in records:
         oi += 1
         parts.append(rec.body)
+        variant_sku = (
+            (variant_sku_by_product_id or {}).get(rec.product_id) or None
+        )
         metas.append(SegmentMeta(
             source_type="product",
             source_id=rec.product_id,
@@ -149,6 +171,7 @@ def _render_R(records: List[ProductRecord]) -> tuple[str, List[SegmentMeta]]:
             text=rec.body,
             specs=list(rec.specs or []),
             variants=list(rec.variants or []),
+            variant_sku=variant_sku,
         ))
     return "\n".join(parts), metas
 
@@ -205,7 +228,38 @@ def compose(
     )
 
     D_text, D_metas = _render_D(plan.D_segments)
-    R_text, R_metas = _render_R(plan.R)
+    # Build the variant-sku map for the R-block metadata.
+    # F_pricing_results carries the variant_sku that was actually priced
+    # in the F-block; this is the correct scoping key for spec validation.
+    #
+    # A single ``F_pricing_results`` block can carry multiple rows
+    # for the same ``product_id`` (e.g. a multi-line bulk quote breaks
+    # the same product down by storage / color). When two rows map
+    # to different ``variant_sku`` values, the previous implementation
+    # silently kept only the LAST one — losing the earlier variants
+    # and letting the later variant's specs leak into the R-block for
+    # the wrong pricing line. We now keep the FIRST pinning and log
+    # the conflict so ops can spot any collector that emits multiple
+    # variants of the same product on one path. This is the minimal
+    # fix the validator needs to scope specs to the right variant.
+    import logging
+    sku_map: dict[str, str] = {}
+    for pr in (plan.F_pricing_results or []):
+        if isinstance(pr, dict):
+            pid = str(pr.get("product_id") or "")
+            sv = pr.get("selected_variant")
+            if pid and isinstance(sv, dict):
+                v_sku = str(sv.get("variant_sku") or "")
+                if v_sku:
+                    if pid in sku_map and sku_map[pid] != v_sku:
+                        logging.getLogger(__name__).warning(
+                            "layout._render_R: product_id=%s already pinned to "
+                            "variant_sku=%s; ignoring later pinning to %s.",
+                            pid, sku_map[pid], v_sku,
+                        )
+                        continue
+                    sku_map[pid] = v_sku
+    R_text, R_metas = _render_R(plan.R, variant_sku_by_product_id=sku_map)
     P_text, P_metas = _render_P(plan.P)
     F_text, F_metas = _render_F(plan.F)
     # Fill F's token_count using the budgeter's count.

@@ -4,11 +4,15 @@
 from __future__ import annotations
 
 import logging
+import re
 import time
 from typing import Any
 
 from services.llm_gateway import LLMRequest, llm_gateway
-from services.answer_validator import validate_answer
+from services.answer_validator import (
+    RULE_HALLUCINATED_SPEC,
+    validate_answer,
+)
 from services.quote_content import (
     DEFAULT_INTRO_VI,
     DEFAULT_OUTRO_VI,
@@ -347,6 +351,22 @@ async def generate_content(
         if val.corrected_answer:
             corrected_answer = val.corrected_answer
         validation_warnings = list(val.warnings)
+        # ``val.findings`` is the canonical record of what was
+        # detected DURING the validator run — including spec scrub
+        # events whose original token was already replaced with
+        # the sentinel or the real value in ``corrected_answer``.
+        # The previous implementation re-scanned ``corrected_answer``
+        # and found nothing (the token was gone), so the history
+        # of "this fabrication was scrubbed" was lost. Persist
+        # the validator's findings directly so Sales sees what
+        # was rewritten; re-scanning the scrubbed text is kept
+        # only as a safety net for findings the validator missed
+        # entirely (e.g. facade phrases not anchored to a spec
+        # token).
+        spec_findings_from_validator = [
+            f for f in (val.findings or [])
+            if f.rule == RULE_HALLUCINATED_SPEC
+        ]
         # Ratchet: only an explicit PASSTHROUGH promotes to OK.
         # Validator states:
         #   PASSTHROUGH -> OK         (no intervention needed)
@@ -365,17 +385,56 @@ async def generate_content(
                 val.outcome,
             )
 
-        # spec hallucination check. The validator's
-        # scrub=True pass already rewrote the offending tokens in
-        # ``corrected_answer``; this function only builds the human-
-        # readable warning strings for the FE list.
+        # Pre-compute the merged target-ids list once so both the
+        # validator scope and the spec_warnings dispatcher agree on
+        # what "the target product" means.
+        merged_target_ids: list[str] = []
+        if target_product_id:
+            merged_target_ids.append(str(target_product_id))
+        if selected_product_ids:
+            for pid in selected_product_ids:
+                sp = str(pid)
+                if sp not in merged_target_ids:
+                    merged_target_ids.append(sp)
+
+        # spec hallucination check. There are TWO sources of truth:
+        #
+        #   1. ``val.findings`` (validator run on the raw LLM answer)
+        #      — captures every spec that was scrubbed or flagged,
+        #        BEFORE the answer text was rewritten. This is the
+        #        "history" of corrections and must NOT be lost.
+        #   2. The post-scrub dispatcher `_run_br09_spec_check` —
+        #        a safety net for findings the validator missed
+        #        (e.g. facade phrases the validator's regex didn't
+        #        recognise). Re-scanning the scrubbed text is
+        #        known to drop already-fixed items, so we ONLY
+        #        trust the finding list for the actual original
+        #        tokens.
+        #
+        # Both lists are merged and de-duplicated so the same
+        # finding is not surfaced twice (validator + safety-net).
+        spec_warnings: list[str] = []
         if content_type in _MARKETING_TYPES:
-            spec_warnings = _run_br09_spec_check(
-                answer=corrected_answer,
+            # Resolve the variant(s) actually pinned on the build's
+            # product segments — the validator previously used only
+            # ``target_product_id`` (a list of base IDs) which could
+            # not tell AirPods-ANC from AirPods-no-ANC.
+            from services.answer_validator import _pinned_variants_for_targets
+            merged_target_ids_set = [
+                str(pid) for pid in (merged_target_ids or []) if pid
+            ]
+            pinned_variants = _pinned_variants_for_targets(
+                build, merged_target_ids_set or None,
+            )
+            spec_warnings = _merge_spec_warnings(
+                validator_findings=spec_findings_from_validator,
+                raw_answer=llm_result.answer or "",
+                corrected_answer=corrected_answer,
                 build=build,
                 target_product_id=target_product_id,
                 selected_product_ids=selected_product_ids,
-                original_answer=llm_result.answer or "",
+                target_ids_for_dispatcher=merged_target_ids,
+                target_variant_skus=pinned_variants or None,
             )
     else:
         # LLM call did NOT succeed (timeout/connect/http/empty). Surface
@@ -449,16 +508,38 @@ async def _build_fresh_context(
     source_query: str,
     selected_product_ids: list[str] | None,
 ):
-    """Build a fresh CAA context from the source query."""
+    """Build a fresh CAA context from the source query.
+
+    For marketing content, ``selected_product_ids`` contains the target
+    product(s). We extract the product name(s) and pass them as
+    ``product_keywords_hint`` so the collector finds the correct product
+    in the R-block even when the session filter would otherwise exclude
+    it (e.g. the product was added to the DB after the current DOCX
+    session was approved).
+    """
     from services.context_assembly import ContextBuildOptions, build_context
     from services.context_assembly.orchestrator import SnapshotNotBuilt
+
+    # Build keyword hints from the target product names so the collector
+    # always surfaces the correct product in the R-block.
+    product_keywords: list[str] | None = None
+    if selected_product_ids:
+        from repositories.products import product_repo
+        pids = [p for p in selected_product_ids if p]
+        if pids:
+            rows = await product_repo.get_by_ids(pids)
+            product_keywords = [
+                str(r.get("name") or "")
+                for r in rows
+                if r.get("name")
+            ]
 
     try:
         build = await build_context(
             ContextBuildOptions(
                 query=source_query,
                 qty=1,
-                product_keywords=None,
+                product_keywords=product_keywords,
             )
         )
         return build
@@ -510,7 +591,7 @@ def _run_br09_spec_check(
     build: Any,
     target_product_id: str | None,
     selected_product_ids: list[str] | None,
-    original_answer: str | None = None,
+    target_variant_skus: list[str] | None = None,
 ) -> list[str]:
 
 
@@ -527,12 +608,16 @@ def _run_br09_spec_check(
             if sp not in target_ids:
                 target_ids.append(sp)
 
-    # Re-detect against the ORIGINAL answer (not the scrubbed one) so
-    # the warning list survives the validator's rewrite.
+    # Scan the answer argument (which is the scrubbed corrected text when
+    # called from generate_content, or the raw answer in other contexts).
+    # Scanning the scrubbed text keeps spec_warnings in sync with
+    # content_final: if the validator replaced H2 with "[chưa có trong
+    # hệ thống]", we report the replacement, not the original fabrication.
     findings, _ = _detect_hallucinated_specs(
-        answer=original_answer if original_answer is not None else answer,
+        answer=answer,  # scrubbed corrected text
         build=build,
         target_product_ids=target_ids or None,
+        target_variant_skus=target_variant_skus or None,
         scrub=False,
     )
     out: list[str] = []
@@ -541,6 +626,87 @@ def _run_br09_spec_check(
         if getattr(f, "snippet", None):
             snippet = f" (trong: «{f.snippet[:80]}…»)" if len(f.snippet) > 80 else f" (trong: «{f.snippet}»)"
         out.append(f"[BR-09] {f.reason}{snippet}")
+    return out
+
+
+def _finding_to_warning(f: Any) -> str:
+    """Convert a validator :class:`ValidationFinding` into a
+    ``spec_warnings``-compatible string.
+
+    Mirrors the format produced by ``_run_br09_spec_check`` so the FE
+    (MarketingStudio badges, Admin Quality dashboard) does not need
+    to know which code path produced each warning.
+    """
+    snippet = getattr(f, "snippet", None) or ""
+    if snippet:
+        snippet = (
+            f" (trong: «{snippet[:80]}…»)"
+            if len(snippet) > 80
+            else f" (trong: «{snippet}»)"
+        )
+    return f"[BR-09] {getattr(f, 'reason', '')}{snippet}"
+
+
+def _merge_spec_warnings(
+    *,
+    validator_findings: list[Any],
+    raw_answer: str,
+    corrected_answer: str,
+    build: Any,
+    target_product_id: str | None,
+    selected_product_ids: list[str] | None,
+    target_ids_for_dispatcher: list[str],
+    target_variant_skus: list[str] | None = None,
+) -> list[str]:
+    """Build the human-readable ``spec_warnings`` list.
+
+    Contract:
+      * Findings produced by ``validate_answer`` (which scrubbed or
+        flagged spec tokens in the raw answer) ALWAYS survive into the
+        output, even when the offending token has been replaced in
+        ``corrected_answer`` by the sentinel or the correct value.
+        This is the "history of corrections" guarantee.
+      * The dispatcher re-scan is ONLY a safety net for findings the
+        validator missed (e.g. spec-shaped phrases that did not match
+        its regex set); its results are merged in but de-duplicated
+        against the validator findings so we never surface the same
+        token twice.
+      * The output preserves declaration order so the FE can render
+        the badges in the order the corrections happened.
+    """
+    seen_keys: set[tuple[str, str]] = set()
+    out: list[str] = []
+
+    for f in validator_findings:
+        raw = (getattr(f, "original_value", "") or "").strip()
+        repl = getattr(f, "replaced_with", None)
+        key = (
+            raw.lower(),
+            ("" if repl is None else str(repl)).lower(),
+        )
+        if not raw or key in seen_keys:
+            continue
+        seen_keys.add(key)
+        out.append(_finding_to_warning(f))
+
+    safety_net = _run_br09_spec_check(
+        answer=corrected_answer,
+        build=build,
+        target_product_id=target_product_id,
+        selected_product_ids=selected_product_ids,
+        target_variant_skus=target_variant_skus,
+    )
+    # The safety net scans the SCRUBBED text. Findings are
+    # already strings; we treat them as new entries unless the
+    # same "<raw_value>" already came from the validator path.
+    for line in safety_net:
+        m = re.search(r"«([^»]+)»", line)
+        token = (m.group(1).lower() if m else line.lower()).strip()
+        if token in {k[0] for k in seen_keys}:
+            continue
+        # Record the token so a follow-up pass cannot double-insert.
+        seen_keys.add((token, "safety_net"))
+        out.append(line)
     return out
 
 

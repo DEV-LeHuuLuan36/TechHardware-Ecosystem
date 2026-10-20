@@ -1,20 +1,23 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+﻿import React, {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
-  Bot,
   Check,
   ClipboardCopy,
   Eye,
   Loader2,
-  Megaphone,
   PencilLine,
   Save,
   Search,
   Send,
-  Sparkles,
+  Settings2,
   Square,
   ThumbsDown,
   ThumbsUp,
-  RotateCcw,
   X,
 } from 'lucide-react';
 import { useLocation, useNavigate } from 'react-router-dom';
@@ -28,6 +31,10 @@ import type {
 import { CitationPanel } from '../components/CitationPanel';
 import { ContextViewer } from '../components/ContextViewer';
 import { ModeBadge, NoDataBanner } from '../components/ModeBadge';
+import FunctionMenu, {
+  type AssistantFunction,
+  type ContentTone,
+} from '../components/FunctionMenu';
 import {
   RUN_SLOT_KEYS,
   AssistantChatRequest,
@@ -55,6 +62,7 @@ type ChatTurn =
       draftId: string;
       contentGenerated: string;
       contentFinal: string;
+      contentType?: ContentType;
       specWarnings?: string[];
       isEditing?: boolean;
       isSaving?: boolean;
@@ -64,8 +72,6 @@ type ChatTurn =
       citations?: AssistantCitation[];
     };
 
-type AssistantMode = 'qa' | 'content' | 'marketing';
-
 type ContentType =
   | 'customer_reply'
   | 'quote_email'
@@ -73,56 +79,27 @@ type ContentType =
   | 'marketing_post'
   | 'marketing_description';
 
-type ContentTone =
-  | 'friendly'
-  | 'formal'
-  | 'concise'
-  | 'persuasive'
-  | 'informative'
-  | 'playful';
+/** Marketing is one full-post function; the server picks the exact
+ *  shape (title + intro + benefits + CTA) from the request and the
+ *  verified data. There is no client-side sub-type any more. */
+const MARKETING_POST_TYPE = 'marketing_post' as const;
 
-const CONTENT_MODE_OPTIONS: Array<{
-  value: 'customer_reply' | 'quote_email' | 'cskh_script';
-  labelKey: string;
-}> = [
-  { value: 'customer_reply', labelKey: 'assistant.typeCustomerReply' },
-  { value: 'quote_email', labelKey: 'assistant.typeQuoteEmail' },
-  { value: 'cskh_script', labelKey: 'assistant.typeCskhScript' },
-];
+/** The reply function sends this safe default and lets the backend
+ *  decide reply / bulk quote / CSKH script from the message. */
+const CUSTOMER_REPLY_TYPE = 'customer_reply' as const;
 
-const MARKETING_MODE_OPTIONS: Array<{
-  value: 'marketing_post' | 'marketing_description';
-  labelKey: string;
-}> = [
-  { value: 'marketing_post', labelKey: 'assistant.typeMarketingPost' },
-  { value: 'marketing_description', labelKey: 'assistant.typeMarketingDescription' },
-];
-
-const CONTENT_TONE_OPTIONS: Array<{ value: ContentTone; labelKey: string }> = [
+/** The three voices both drafting functions share. */
+const TONE_OPTIONS: Array<{ value: ContentTone; labelKey: string }> = [
   { value: 'friendly', labelKey: 'assistant.toneFriendly' },
   { value: 'formal', labelKey: 'assistant.toneFormal' },
   { value: 'concise', labelKey: 'assistant.toneConcise' },
 ];
 
-const MARKETING_TONE_OPTIONS: Array<{ value: ContentTone; labelKey: string }> = [
-  { value: 'friendly', labelKey: 'assistant.toneFriendly' },
-  { value: 'formal', labelKey: 'assistant.toneFormal' },
-  { value: 'concise', labelKey: 'assistant.toneConcise' },
-  { value: 'persuasive', labelKey: 'assistant.tonePersuasive' },
-  { value: 'informative', labelKey: 'assistant.toneInformative' },
-  { value: 'playful', labelKey: 'assistant.tonePlayful' },
-];
-
-interface MarketingProduct {
-  id: string;
-  name: string;
-  brand: string;
-  model_family?: string | null;
-  list_price?: number | null;
-  variant_label?: string | null;
+function toneLabelKey(tone: ContentTone): string {
+  return TONE_OPTIONS.find((o) => o.value === tone)?.labelKey ?? 'assistant.toneFriendly';
 }
 
-function parseModeFromUrl(value: string | null): AssistantMode {
+function parseModeFromUrl(value: string | null): AssistantFunction {
   if (value === 'content') return 'content';
   if (value === 'marketing') return 'marketing';
   return 'qa';
@@ -132,11 +109,106 @@ function isContentMarketingTurn(turn: ChatTurn): turn is Extract<ChatTurn, { kin
   return turn.kind === 'content' || turn.kind === 'marketing';
 }
 
-function assistantModeForType(t: ContentType): AssistantMode {
-  if (t === 'marketing_post' || t === 'marketing_description') return 'marketing';
-  return 'content';
+/** One real catalogue product the Sales can confirm. Marketing uses this
+ *  when the backend could not pick a single target from the message. */
+interface MarketingProductOption {
+  label: string;
+  productId: string;
 }
 
+/**
+ * Turn a Marketing product-resolution failure into a conversation turn.
+ *
+ * The server refuses to guess: an ambiguous mention comes back with the
+ * real candidates so we ask the Sales to pick one, and a lookup outage
+ * is reported as an error rather than as "no such product". Returns
+ * `null` for every other failure so the normal error path runs.
+ */
+function readMarketingProductBlock(
+  e: any,
+  t: (key: string, fallback?: string) => string,
+): { message: string; options: MarketingProductOption[] } | null {
+  const status = e?.response?.status;
+  const detail = e?.response?.data?.detail;
+
+  if (status === 503) {
+    return {
+      message: t('assistant.marketingProductLookupFailed'),
+      options: [],
+    };
+  }
+  if (status !== 422 || typeof detail !== 'object' || detail === null) return null;
+
+  const reason = (detail as { reason?: string }).reason;
+  if (reason === 'marketing_product_not_found') {
+    return { message: t('assistant.marketingProductNotFound'), options: [] };
+  }
+  if (reason !== 'marketing_product_ambiguous') return null;
+
+  const raw = Array.isArray((detail as { candidates?: unknown }).candidates)
+    ? ((detail as { candidates: unknown[] }).candidates as Array<{
+        id?: string;
+        name?: string;
+        brand?: string;
+        variant_label?: string | null;
+        list_price?: number | null;
+      }>)
+    : [];
+  const options: MarketingProductOption[] = raw
+    .filter((c) => typeof c?.id === 'string' && c.id)
+    .map((c) => ({
+      label: [c.brand, c.name, c.variant_label].filter(Boolean).join(' · '),
+      productId: c.id as string,
+    }));
+  return { message: t('assistant.marketingProductAmbiguous'), options };
+}
+
+/**
+ * Convert light markdown to plain text so the copy action pastes cleanly.
+ *
+ * - Strips `**bold**` / `*italic*` / `` `code` `` / `[label](url)`.
+ * - Headings, blockquotes and list markers become blank-line breaks so
+ *   the structure survives a paste into Zalo / email.
+ * - Never touches the model's own line breaks.
+ */
+function markdownToPlainText(input: string): string {
+  if (!input) return '';
+  let s = input;
+  // Inline code: `code` -> code
+  s = s.replace(/`([^`]+)`/g, '$1');
+  // Bold/italic markers (keep text content, drop the markers)
+  s = s.replace(/\*\*([^*]+)\*\*/g, '$1');
+  s = s.replace(/(^|[^*])\*([^*]+)\*(?!\*)/g, '$1$2');
+  s = s.replace(/__([^_]+)__/g, '$1');
+  s = s.replace(/(^|[^_])_([^_]+)_(?!_)/g, '$1$2');
+  // Markdown links [label](url) -> label (url) - keep URL for traceability
+  s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '$1 ($2)');
+  // Headings at line start: "# ", "## " ...
+  // Use [ \t] instead of \s so \n is not swallowed by the marker.
+  s = s.replace(/^[ \t]{0,3}#{1,6}[ \t]+/gm, '');
+  // Block quote prefix
+  s = s.replace(/^[ \t]{0,3}>[ \t]?/gm, '');
+  // Ordered/unordered list markers at line start, keep the content
+  s = s.replace(/^[ \t]{0,3}(?:-|\*|\+|\d+\.)[ \t]+/gm, '');
+  // Trim trailing spaces per line
+  s = s
+    .split('\n')
+    .map((line) => line.replace(/[ \t]+$/g, ''))
+    .join('\n');
+  // Collapse 3+ blank lines to 2
+  s = s.replace(/\n{3,}/g, '\n\n');
+  return s.trim();
+}
+
+/**
+ * Label for the concrete `content_type` the backend actually used.
+ *
+ * In "Customer reply" the Sales never picks the sub-type, so the badge
+ * reflects what the SERVER inferred from the message (a bulk quote
+ * becomes `quote_email`, a follow-up-care request becomes
+ * `cskh_script`). That is the whole point of the badge: the Sales can
+ * see what they got.
+ */
 function contentTypeLabelKey(t: ContentType): string {
   if (t === 'marketing_post') return 'assistant.typeMarketingPost';
   if (t === 'marketing_description') return 'assistant.typeMarketingDescription';
@@ -147,32 +219,25 @@ function contentTypeLabelKey(t: ContentType): string {
 
 export const Assistant: React.FC = () => {
   const { t } = useTranslation();
-  const { hasRole, user } = useAuth();
+  const { hasRole } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
   const search = location.search;
 
-  const [mode, setMode] = useState<AssistantMode>(() => {
+  const [mode, setMode] = useState<AssistantFunction>(() => {
     const params = new URLSearchParams(search);
     return parseModeFromUrl(params.get('mode'));
   });
 
-  // Re-sync mode when the URL changes (e.g. user clicks a footer
-  // link to /assistant?mode=content).
+  // Re-sync mode when the URL changes (footer links land on
+  // /assistant?mode=content, header "new chat" adds ?new=<nonce>).
   useEffect(() => {
     const params = new URLSearchParams(search);
     const next = parseModeFromUrl(params.get('mode'));
     setMode((prev) => (prev === next ? prev : next));
   }, [search]);
 
-  // Mode-specific form state.
-  const [contentType, setContentType] = useState<ContentType>('customer_reply');
   const [contentTone, setContentTone] = useState<ContentTone>('friendly');
-  const [marketingProductId, setMarketingProductId] = useState('');
-  const [marketingProducts, setMarketingProducts] = useState<MarketingProduct[]>([]);
-  const [marketingProductsLoading, setMarketingProductsLoading] = useState(false);
-  const [marketingSearch, setMarketingSearch] = useState('');
-  const [marketingProductError, setMarketingProductError] = useState<string | null>(null);
 
   const [turns, setTurns] = useState<ChatTurn[]>([]);
   const [input, setInput] = useState('');
@@ -184,7 +249,25 @@ export const Assistant: React.FC = () => {
   const [catalogueProductCount, setCatalogueProductCount] = useState<number | null>(null);
   const [conversationId, setConversationId] = useState<string | null>(null);
   const [clarificationData, setClarificationData] = useState<NonNullable<AssistantAskResponse['needs_clarification']> | null>(null);
+  // Marketing product candidates awaiting confirmation. Kept separate
+  // from the Q&A clarification block so neither clobbers the other.
+  const [marketingCandidates, setMarketingCandidates] = useState<MarketingProductOption[]>([]);
+  // The Marketing request that produced those candidates, replayed when
+  // the Sales confirms one.
+  const [marketingRetryTopic, setMarketingRetryTopic] = useState('');
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
+
+  // ---- Composer internals -------------------------------------------------
+  /** Auto-growing textarea (grows to ~160px, then scrolls internally). */
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const composerRef = useRef<HTMLDivElement | null>(null);
+  const functionTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const [functionMenuOpen, setFunctionMenuOpen] = useState(false);
+  const [copyError, setCopyError] = useState<string | null>(null);
+  const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
+  /** True while an IME (Vietnamese Telex / English) is composing - Enter
+   *  must insert a newline instead of submitting until composition ends. */
+  const composingRef = useRef(false);
 
   // App-level slot: keeps the QA request alive across route navigation.
   // Content/Marketing runs use the dedicated content/marketing slots.
@@ -198,50 +281,43 @@ export const Assistant: React.FC = () => {
     mode === 'qa'
       ? (assistantSlot.request?.query ?? null)
       : (marketingSlot.request?.topic ??
-         (marketingSlot.request as unknown as { sourceQuery?: string } | null)?.sourceQuery ??
-         null);
+        (marketingSlot.request as unknown as { sourceQuery?: string } | null)?.sourceQuery ??
+        null);
 
-  // Scroll to bottom when turns change or a slot is streaming.
+  // Scroll to the newest turn when the conversation changes or a slot is
+  // streaming. Deliberately NOT fired on mount: that is what used to clip
+  // the empty-state guidance on short conversations.
+  const firstRenderRef = useRef(true);
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    if (firstRenderRef.current) {
+      firstRenderRef.current = false;
+      return;
+    }
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
   }, [turns, isRunning]);
 
-  // Load marketing target products on demand.
+  // Auto-grow the composer textarea between one and ~7 lines.
+  const resizeTextarea = useCallback(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    const max = 160;
+    const next = Math.min(el.scrollHeight, max);
+    el.style.height = `${next}px`;
+    el.style.overflowY = el.scrollHeight > max ? 'auto' : 'hidden';
+  }, []);
+
   useEffect(() => {
-    if (mode !== 'marketing') return;
-    if (marketingProducts.length > 0) return;
-    let cancelled = false;
-    setMarketingProductError(null);
-    setMarketingProductsLoading(true);
-    marketingAPI
-      .listTargetProducts()
-      .then((res) => {
-        if (cancelled) return;
-        const items = ((res.data as { items?: MarketingProduct[] })?.items ||
-          []) as MarketingProduct[];
-        setMarketingProducts(items);
-        if (items.length === 0) {
-          setMarketingProductError(
-            t('assistant.draftLoadFailed', 'Không tải được sản phẩm để chọn. Thử lại sau.'),
-          );
-        }
-      })
-      .catch(() => {
-        if (cancelled) return;
-        setMarketingProductError(
-          t('assistant.draftLoadFailed', 'Không tải được sản phẩm để chọn. Thử lại sau.'),
-        );
-      })
-      .finally(() => {
-        if (!cancelled) setMarketingProductsLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [mode, marketingProducts.length, t]);
+    resizeTextarea();
+  }, [input, resizeTextarea]);
+
+  // Reset the pill height when the conversation is cleared.
+  useEffect(() => {
+    if (turns.length === 0) resizeTextarea();
+  }, [turns.length, resizeTextarea]);
 
   // Load in-context suggestions on mount and when the user starts a new
-  // chat. The backend pulls from the current catalogue snapshot — the
+  // chat. The backend pulls from the current catalogue snapshot - the
   // LLM is NOT called.
   useEffect(() => {
     if (mode !== 'qa') {
@@ -279,18 +355,18 @@ export const Assistant: React.FC = () => {
     };
   }, [suggestionNonce, mode]);
 
-  // Keep the content type's mode consistent. If the user is in
-  // marketing mode, restrict the picker to marketing types. If in
-  // content mode, restrict to non-marketing types. Switching modes
-  // does NOT auto-send a request.
+  // Header "new conversation" navigates to /assistant?new=<nonce>.
+  // The nonce is not a mode, so drop the conversation here.
+  const newChatNonce = new URLSearchParams(search).get('new');
   useEffect(() => {
-    if (mode === 'content' && (contentType === 'marketing_post' || contentType === 'marketing_description')) {
-      setContentType('customer_reply');
-    }
-    if (mode === 'marketing' && contentType !== 'marketing_post' && contentType !== 'marketing_description') {
-      setContentType('marketing_post');
-    }
-  }, [mode, contentType]);
+    if (!newChatNonce) return;
+    setTurns([]);
+    setError(null);
+    setConversationId(null);
+    setClarificationData(null);
+    setSuggestionNonce((n) => n + 1);
+    setMode('qa');
+  }, [newChatNonce]);
 
   const stopRunning = () => {
     if (mode === 'qa') actions.cancel(RUN_SLOT_KEYS.assistant);
@@ -363,14 +439,13 @@ export const Assistant: React.FC = () => {
   };
 
   // ---- Content / Marketing send ----
-  const sendContent = async (text: string) => {
+  // `confirmedProductId` is set only when the Sales picked one of the
+  // real candidates the server offered; the first attempt always lets
+  // the server infer from the text.
+  const sendContent = async (text: string, confirmedProductId = '') => {
     const query = text.trim();
     if (!query) {
       setError(t('assistant.validationMissingQuery'));
-      return;
-    }
-    if (mode === 'marketing' && !marketingProductId) {
-      setError(t('assistant.validationMissingProduct'));
       return;
     }
     setError(null);
@@ -380,13 +455,13 @@ export const Assistant: React.FC = () => {
     const slotKey = isMarketing ? RUN_SLOT_KEYS.marketing : RUN_SLOT_KEYS.assistant;
     const reqPayload: ContentConsultRequest | MarketingConsultRequest = isMarketing
       ? ({
-          contentType,
-          productId: marketingProductId,
+          contentType: MARKETING_POST_TYPE,
+          productId: confirmedProductId,
           topic: query,
           tone: contentTone,
         } as MarketingConsultRequest)
       : ({
-          contentType,
+          contentType: CUSTOMER_REPLY_TYPE,
           sourceQuery: query,
           tone: contentTone,
         } as ContentConsultRequest);
@@ -410,18 +485,20 @@ export const Assistant: React.FC = () => {
       const res = await contentAPI.consult(
         isMarketing
           ? {
-              content_type: contentType as
-                | 'marketing_post'
-                | 'marketing_description',
-              product_id: marketingProductId,
+              content_type: MARKETING_POST_TYPE,
+              // Omitted on the first attempt so the server infers the
+              // product from the text; present once the Sales confirms.
+              ...(confirmedProductId ? { product_id: confirmedProductId } : {}),
               topic: query,
               tone: contentTone,
             }
           : {
-              content_type: contentType as
-                | 'customer_reply'
-                | 'quote_email'
-                | 'cskh_script',
+              // "Customer reply": ask the server to read the message
+              // and decide reply / bulk quote / CSKH script. The client
+              // sends the safe default; the response echoes back the
+              // concrete type it actually used.
+              content_type: CUSTOMER_REPLY_TYPE,
+              infer_content_type: true,
               source_query: query,
               tone: contentTone,
             },
@@ -431,10 +508,14 @@ export const Assistant: React.FC = () => {
         id: string;
         content: string;
         content_generated: string;
+        content_type?: ContentType;
         source_query: string;
         spec_warnings?: string[];
         warnings?: string[];
       };
+      // The server's verdict wins: show the type it actually drafted.
+      const resolvedType: ContentType =
+        data.content_type || (isMarketing ? MARKETING_POST_TYPE : CUSTOMER_REPLY_TYPE);
 
       const result = isMarketing
         ? ({
@@ -448,6 +529,10 @@ export const Assistant: React.FC = () => {
           } as ContentConsultResult);
       actions.finish(slotKey, result as unknown as AssistantChatResult);
 
+      // The product is settled — drop any pending confirmation chips.
+      setMarketingCandidates([]);
+      setMarketingRetryTopic('');
+
       setTurns((prev) => {
         if (prev.length > 0 && prev[prev.length - 1].role === 'assistant') return prev;
         return [
@@ -459,6 +544,7 @@ export const Assistant: React.FC = () => {
             draftId: data.id,
             contentGenerated: data.content_generated,
             contentFinal: data.content,
+            contentType: resolvedType,
             specWarnings: data.spec_warnings || data.warnings || [],
           },
         ];
@@ -469,6 +555,27 @@ export const Assistant: React.FC = () => {
         return;
       }
       const detail = getErrorMessage(e, t('errors.unknown'));
+      // Marketing product resolution failures are CONVERSATION
+      // outcomes, not transport errors: the server could not pick a
+      // product, so we ask the Sales instead of showing a raw error.
+      const marketingBlock = readMarketingProductBlock(e, t);
+      if (marketingBlock) {
+        setTurns((prev) => [
+          ...prev,
+          {
+            kind: 'marketing',
+            role: 'assistant',
+            content: marketingBlock.message,
+            draftId: '',
+            contentGenerated: '',
+            contentFinal: marketingBlock.message,
+            contentType: MARKETING_POST_TYPE,
+          },
+        ]);
+        setMarketingCandidates(marketingBlock.options);
+        setMarketingRetryTopic(query);
+        return;
+      }
       setError(
         t('assistant.connectionErrorPrefix', 'Không thể kết nối backend: {detail}').replace(
           '{detail}',
@@ -485,30 +592,26 @@ export const Assistant: React.FC = () => {
           draftId: '',
           contentGenerated: '',
           contentFinal: t('assistant.fallbackError'),
+          contentType: isMarketing ? MARKETING_POST_TYPE : CUSTOMER_REPLY_TYPE,
         },
       ]);
     }
   };
 
-  // Public send dispatcher used by the input form.
+  // Public send dispatcher used by the composer.
   const send = (text: string) => {
     if (mode === 'qa') return sendQa(text);
     return sendContent(text);
   };
 
   // ---- Feedback ----
-  // Sends a Sales thumbs-up/down for a single assistant answer
-  // bubble. Works for both QA answers (uses ``message_id``) and
-  // content / marketing drafts (uses ``draftId``). The same UX
-  // rules apply to both kinds:
+  // Sends a Sales thumbs-up/down for a single assistant answer bubble.
+  // Works for both QA answers (uses message_id) and content / marketing
+  // drafts (uses draftId). UX rules:
   //   - click an unselected thumb  ->  save that rating
   //   - click the selected thumb   ->  clear the rating
   //   - click the other thumb      ->  switch the rating
   //   - save failure               ->  restore the previous rating
-  //   - reload                     ->  rating stays persisted on the
-  //                                   server, so we re-fetch when
-  //                                   the conversation is restored
-  //                                   from history.
   const submitFeedback = async (
     turnIdx: number,
     rating: 'up' | 'down' | null,
@@ -517,8 +620,8 @@ export const Assistant: React.FC = () => {
     if (!turn) return;
     if (!isContentMarketingTurn(turn) && turn.kind !== 'qa') return;
 
-    // Figure out what the server should store. Toggling the same
-    // rating means "clear", clicking the other thumb means "switch".
+    // Figure out what the server should store. Toggling the same rating
+    // means "clear", clicking the other thumb means "switch".
     const currentRating = turn.feedback === 'up' || turn.feedback === 'down'
       ? turn.feedback
       : null;
@@ -534,8 +637,8 @@ export const Assistant: React.FC = () => {
       ? turn.data?.message_id
       : undefined;
 
-    // QA needs a server-side message_id; drafts need a saved
-    // draftId. Without either we cannot persist the rating.
+    // QA needs a server-side message_id; drafts need a saved draftId.
+    // Without either we cannot persist the rating.
     if (isContentMarketingTurn(turn) && !draftId) {
       setTurns((prev) => {
         const next = [...prev];
@@ -557,8 +660,8 @@ export const Assistant: React.FC = () => {
       return;
     }
 
-    // Optimistic update with a "sending" marker so the UI reflects
-    // the in-flight call and any retry / double-click is rejected.
+    // Optimistic update with a "sending" marker so the UI reflects the
+    // in-flight call and any retry / double-click is rejected.
     setTurns((prev) => {
       const next = [...prev];
       const current = next[turnIdx];
@@ -585,8 +688,8 @@ export const Assistant: React.FC = () => {
         return next;
       });
     } catch {
-      // Restore the previous rating so the bubble reflects what
-      // is actually persisted on the server.
+      // Restore the previous rating so the bubble reflects what is
+      // actually persisted on the server.
       setTurns((prev) => {
         const next = [...prev];
         const current = next[turnIdx];
@@ -644,102 +747,115 @@ export const Assistant: React.FC = () => {
     }
   };
 
-  const handleClear = () => {
-    setTurns([]);
-    setError(null);
-    setSuggestionNonce((n) => n + 1);
-    setConversationId(null);
-    setClarificationData(null);
-  };
-
-  const changeMode = (next: AssistantMode) => {
+  const changeMode = (next: AssistantFunction) => {
     setMode(next);
     const params = new URLSearchParams(location.search);
+    params.delete('new');
     if (next === 'qa') params.delete('mode');
     else params.set('mode', next);
     const qs = params.toString();
     navigate(qs ? `/assistant?${qs}` : '/assistant', { replace: true });
   };
 
-  const inputPlaceholder = (() => {
-    if (mode === 'content') return t('assistant.inputPlaceholderContent');
-    if (mode === 'marketing') return t('assistant.inputPlaceholderMarketing');
-    return t('assistant.inputPlaceholder');
-  })();
+  const inputPlaceholder = t('assistant.composerPlaceholder');
 
   // -- Copy-to-clipboard helper
-  const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
-  const handleCopy = async (idx: number, text: string) => {
+  //
+  // Rules:
+  //   1. Run markdown-to-plain-text first (answers may be light markdown).
+  //   2. No backend call, no feedback side effects.
+  //   3. Icon switches to a check for ~2s; width is not fixed, so the
+  //      row does not jump when VI/EN labels differ in length.
+  //   4. A clipboard failure must surface, never report false success.
+  //   5. Only shown once the answer is complete - i.e. final content
+  //      exists. Hidden while editing / saving.
+  const handleCopy = async (idx: number, rawText: string) => {
+    const cleaned = markdownToPlainText(rawText);
+    if (!cleaned) {
+      setCopyError(t('assistant.copyEmpty', 'Không có nội dung để sao chép.'));
+      return;
+    }
     try {
-      await navigator.clipboard.writeText(text);
+      if (typeof navigator === 'undefined' || !navigator.clipboard) {
+        throw new Error('Clipboard API unavailable');
+      }
+      await navigator.clipboard.writeText(cleaned);
       setCopiedIdx(idx);
-      setTimeout(() => setCopiedIdx((p) => (p === idx ? null : p)), 1500);
+      setCopyError(null);
+      window.setTimeout(
+        () => setCopiedIdx((p) => (p === idx ? null : p)),
+        2000,
+      );
     } catch {
-      // ignore
+      setCopyError(
+        t(
+          'assistant.copyFailed',
+          'Không sao chép được. Bạn thử lại hoặc kiểm tra quyền trình duyệt.',
+        ),
+      );
     }
   };
 
-  // -- Marketing product search
-  const filteredMarketingProducts = useMemo(() => {
-    if (!marketingSearch.trim()) return marketingProducts.slice(0, 30);
-    const q = marketingSearch.trim().toLowerCase();
-    return marketingProducts
-      .filter(
-        (p) =>
-          p.name.toLowerCase().includes(q) ||
-          p.brand.toLowerCase().includes(q) ||
-          (p.model_family || '').toLowerCase().includes(q),
-      )
-      .slice(0, 30);
-  }, [marketingProducts, marketingSearch]);
+  const functionButtonLabel =
+    mode === 'qa'
+      ? t('assistant.functionDefault')
+      : mode === 'marketing'
+        ? t('assistant.modeMarketing')
+        : t('assistant.modeCustomerReply');
+
+  const functionMenuLabels = useMemo(
+    () => ({
+      reply: {
+        label: t('assistant.modeCustomerReply'),
+        desc: t('assistant.functionDescCustomerReply'),
+      },
+      marketing: {
+        label: t('assistant.modeMarketing'),
+        desc: t('assistant.functionDescMarketing'),
+      },
+      toneLabel: t('assistant.functionMenuLabel'),
+      clearLabel: t('assistant.functionMenuClear'),
+      tones: TONE_OPTIONS.map((o) => ({
+        value: o.value,
+        label: t(o.labelKey),
+      })),
+    }),
+    [t],
+  );
 
   return (
-    <div className="max-w-4xl mx-auto px-4 py-3 w-full flex flex-col flex-1 min-h-0">
-      {/* Compact title — single line so the working area keeps the
-          largest possible height for the chat. Title is fixed to
-          "Trợ lý Sales" per task §5.2; no model / "có căn cứ" suffix. */}
-      <div className="flex items-center justify-between gap-2">
-        <h1 className="text-base sm:text-lg font-bold text-slate-100 truncate">
-          {t('assistant.title')}
-        </h1>
-        <button
-          type="button"
-          onClick={handleClear}
-          className="p-1.5 rounded-lg text-slate-400 hover:text-slate-200 hover:bg-slate-800 transition-colors shrink-0"
-          title={t('assistant.clearTitle')}
-          aria-label={t('assistant.clearTitle')}
-        >
-          <RotateCcw className="w-4 h-4" />
-        </button>
-      </div>
-
-      {/* Chat card — flex column so the message list scrolls while
-          the input bar is pinned to the bottom of the work area. */}
-      <div className="rounded-2xl border border-slate-800 bg-slate-900/50 flex-1 min-h-0 mt-3 flex flex-col">
-        <div className="flex-1 min-h-0 overflow-y-auto pr-1 space-y-3 p-3">
-          {/* Empty state — shown only for QA mode; content/marketing
-              modes still render the suggestions hint via the message
-              list, but to keep the working area compact we render
-              them inside the same scrollable container. */}
+    <div className="assistant-viewport">
+      {/* ---- Messages: blends into the page background, centred column ---- */}
+      <div
+        className="assistant-messages"
+        data-testid="assistant-messages"
+        role="log"
+        aria-live="polite"
+      >
+        {/* The inner column carries `margin-top:auto` (see index.css) so a
+            short conversation sits just above the composer instead of
+            floating at the top of a tall empty box. */}
+        <div className="assistant-messages-inner">
+          {/* Empty state - no enclosing card, just soft suggestion chips */}
           {turns.length === 0 && mode === 'qa' && (
-            <div className="rounded-xl border border-slate-800 bg-slate-900/40 p-4 text-center space-y-3">
-              <p className="text-xs text-slate-300">
+            <div className="pt-6 sm:pt-10 text-center space-y-5">
+              <p className="text-sm text-th-text-muted max-w-lg mx-auto">
                 {t('assistant.emptyStateLead')}
               </p>
-              <div className="flex flex-wrap justify-center gap-2">
+              <div className="flex flex-wrap justify-center gap-2 max-w-2xl mx-auto">
                 {suggestions === null ? (
-                  <span className="text-xs text-slate-500 italic">…</span>
+                  <span className="text-xs text-th-text-faint italic">…</span>
                 ) : suggestionLoadFailed ? (
-                  <span className="text-xs text-rose-400">
+                  <span className="text-xs text-th-danger-text">
                     {t('assistant.suggestionsLoadError', 'Không tải được gợi ý, thử lại sau.')}
                   </span>
                 ) : suggestions.length === 0 ? (
                   (catalogueProductCount ?? 0) > 0 ? (
-                    <span className="text-xs text-slate-500 italic">
+                    <span className="text-xs text-th-text-faint italic">
                       {t('assistant.suggestionsNone', 'Chưa có gợi ý phù hợp cho chế độ hiện tại.')}
                     </span>
                   ) : (
-                    <span className="text-xs text-slate-500 italic">
+                    <span className="text-xs text-th-text-faint italic">
                       {t('assistant.noProductsInKb', 'Chưa có sản phẩm trong kho tri thức.')}
                     </span>
                   )
@@ -750,7 +866,7 @@ export const Assistant: React.FC = () => {
                       type="button"
                       onClick={() => sendQa(s)}
                       disabled={isRunning}
-                      className="text-xs bg-slate-800 hover:bg-slate-700 hover:text-cyan-300 text-slate-300 border border-slate-700 rounded-full px-3 py-1.5 transition-all disabled:opacity-50"
+                      className="text-xs bg-th-surface-1 hover:bg-th-surface-2 hover:text-th-text text-th-text-muted border border-th-border-strong rounded-full px-3.5 py-2 transition-all disabled:opacity-50 cursor-pointer text-left"
                     >
                       {s}
                     </button>
@@ -759,22 +875,22 @@ export const Assistant: React.FC = () => {
               </div>
             </div>
           )}
+
+          {/* Chat turns */}
           {turns.map((turn, idx) => (
             <div
               key={idx}
-              className={`flex gap-3 ${turn.role === 'user' ? 'justify-end' : 'justify-start'}`}
+              data-testid={turn.role === 'user' ? 'turn-user' : 'turn-assistant'}
+              className={`flex ${turn.role === 'user' ? 'justify-end' : 'justify-start'}`}
             >
-              {turn.role === 'assistant' && (
-                <div className="w-9 h-9 rounded-lg bg-blue-600/20 border border-blue-500/30 flex items-center justify-center text-blue-400 shrink-0">
-                  <Sparkles className="w-4 h-4" />
-                </div>
-              )}
               <div
-                className={`relative max-w-[85%] rounded-2xl px-4 py-3 text-sm leading-relaxed ${
+                className={
                   turn.role === 'user'
-                    ? 'bg-blue-600 text-white shadow-md'
-                    : 'bg-slate-800/90 text-slate-200 border border-slate-700/80 shadow'
-                }`}
+                    ? // User: right-aligned rounded bubble on --th-surface-1
+                      'max-w-[85%] sm:max-w-[75%] rounded-2xl rounded-br-md bg-th-surface-1 border border-th-border-strong px-4 py-2.5 text-[15px] leading-relaxed text-th-text'
+                    : // Assistant: transparent canvas, no bubble chrome
+                      'w-full max-w-[95%] sm:max-w-[92%] text-[15px] text-th-text'
+                }
               >
                 {turn.role === 'assistant' && turn.data && (
                   <div className="mb-2 flex items-center gap-2 flex-wrap">
@@ -782,7 +898,7 @@ export const Assistant: React.FC = () => {
                     {turn.data.outcome === 'CORRECTED' &&
                       turn.data.corrected_fields &&
                       turn.data.corrected_fields.length > 0 && (
-                        <span className="text-[10px] text-amber-300/90">
+                        <span className="text-[11px] text-th-text-muted">
                           {t('assistant.correctedNotice', 'Đã sửa {n} số liệu cho khớp')
                             .replace('{n}', String(turn.data.corrected_fields.length))}
                         </span>
@@ -792,31 +908,28 @@ export const Assistant: React.FC = () => {
 
                 {isContentMarketingTurn(turn) && turn.role === 'assistant' && (
                   <div className="mb-2 flex items-center gap-2 flex-wrap text-[10px]">
-                    <span className="px-2 py-0.5 rounded-full bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 font-semibold">
-                      {t(contentTypeLabelKey(contentType))}
-                    </span>
-                    <span className="px-2 py-0.5 rounded-full bg-violet-500/15 text-violet-300 border border-violet-500/30">
+                    {/* The type the BACKEND resolved. In "Customer reply"
+                        this is inferred from the message, so it is the
+                        per-turn value, not the composer state. */}
+                    <span className="px-2 py-0.5 rounded-full bg-th-primary-soft text-blue-300 border border-blue-500/30 font-semibold">
                       {t(
-                        contentTone === 'friendly'
-                          ? 'assistant.toneFriendly'
-                          : contentTone === 'formal'
-                            ? 'assistant.toneFormal'
-                            : contentTone === 'concise'
-                              ? 'assistant.toneConcise'
-                              : contentTone === 'persuasive'
-                                ? 'assistant.tonePersuasive'
-                                : contentTone === 'informative'
-                                  ? 'assistant.toneInformative'
-                                  : 'assistant.tonePlayful',
+                        contentTypeLabelKey(
+                          turn.contentType ||
+                            (turn.kind === 'marketing' ? MARKETING_POST_TYPE : CUSTOMER_REPLY_TYPE),
+                        ),
                       )}
                     </span>
+                    {/* Tone is a composer choice, never inferred. */}
+                    <span className="px-2 py-0.5 rounded-full bg-th-surface-2 text-th-text-muted border border-th-border">
+                      {t(toneLabelKey(contentTone))}
+                    </span>
                     {turn.contentFinal && turn.contentFinal !== turn.contentGenerated && (
-                      <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                      <span className="px-2 py-0.5 rounded-full bg-th-success/10 text-emerald-300 border border-emerald-500/30">
                         {t('assistant.userDraftBadge')}
                       </span>
                     )}
                     {turn.contentFinal === turn.contentGenerated && turn.contentGenerated && (
-                      <span className="px-2 py-0.5 rounded-full bg-slate-700/50 text-slate-300 border border-slate-600">
+                      <span className="px-2 py-0.5 rounded-full bg-th-surface-2 text-th-text-muted border border-th-border">
                         {t('assistant.aiDraftBadge')}
                       </span>
                     )}
@@ -824,25 +937,23 @@ export const Assistant: React.FC = () => {
                 )}
 
                 {isContentMarketingTurn(turn) && turn.role === 'assistant' && turn.specWarnings && turn.specWarnings.length > 0 && (
-                  <div className="mb-2 text-[11px] text-amber-300/90 bg-amber-500/10 border border-amber-500/30 rounded-md p-2">
+                  <div className="mb-3 text-[12px] text-amber-200/90 bg-th-warning/10 border border-th-warning/30 rounded-xl p-3">
                     <div className="font-semibold mb-1">{t('assistant.specWarnings')}</div>
                     <ul className="list-disc pl-4 space-y-0.5">
-                      {turn.specWarnings.map((w, i) => (
-                        <li key={i}>{w}</li>
-                      ))}
+                      {turn.specWarnings.map((w, i) => <li key={i}>{w}</li>)}
                     </ul>
                   </div>
                 )}
 
                 {isContentMarketingTurn(turn) && turn.role === 'assistant' && turn.isEditing ? (
                   <textarea
-                    className="w-full bg-slate-950 border border-slate-700 rounded-md p-2 text-sm text-slate-100 min-h-[120px]"
+                    className="w-full bg-th-surface-1 border border-th-border-strong rounded-xl p-3 text-[15px] text-th-text min-h-[120px] focus:outline-none focus:border-th-primary"
                     value={turn.contentFinal}
                     onChange={(e) => updateDraft(idx, e.target.value)}
                     placeholder={t('assistant.draftPlaceholder')}
                   />
                 ) : (
-                  <div className="whitespace-pre-line text-sm">
+                  <div className="whitespace-pre-line">
                     {turn.content ||
                       (turn.role === 'assistant' && turn.kind === 'qa' && turn.data?.outcome === 'NO_DATA'
                         ? t('noData.title')
@@ -850,29 +961,68 @@ export const Assistant: React.FC = () => {
                   </div>
                 )}
 
-                {turn.role === 'assistant' &&
-                  turn.kind === 'qa' &&
-                  turn.data?.outcome === 'NO_DATA' && <NoDataBanner />}
+                {turn.role === 'assistant' && turn.kind === 'qa' && turn.data?.outcome === 'NO_DATA' && <NoDataBanner />}
 
-                {turn.role === 'assistant' &&
-                  turn.kind === 'qa' &&
-                  turn.citations &&
-                  turn.citations.length > 0 && (
-                    <CitationPanel citations={turn.citations} />
-                  )}
+                {turn.role === 'assistant' && turn.kind === 'qa' && turn.citations && turn.citations.length > 0 && (
+                  <CitationPanel citations={turn.citations} />
+                )}
 
                 {turn.role === 'assistant' && (
-                  <div className="mt-3 flex items-center gap-2 flex-wrap">
-                    <div className="flex items-center gap-2 text-[11px] text-slate-400">
-                      <span>{t('assistant.feedbackPrompt')}</span>
+                  <div className="mt-3 flex items-center gap-1.5 flex-wrap">
+                    {/* Action row: Copy -> Helpful -> Not helpful, then the
+                        draft-only and context-only controls. */}
+                    {(() => {
+                      // Copy only once the answer is complete:
+                      //   - QA: has content, or a finalized NO_DATA banner.
+                      //   - Content / marketing: has final content and is
+                      //     not currently saving or editing.
+                      let copyText: string | null = null;
+                      if (turn.kind === 'qa') {
+                        if (turn.content) copyText = turn.content;
+                        else if (turn.data?.outcome === 'NO_DATA' && !isRunning) {
+                          copyText = t('noData.title');
+                        }
+                      } else if (!turn.isSaving) {
+                        copyText = turn.contentFinal || turn.content || null;
+                      }
+                      const labelKey =
+                        copiedIdx === idx ? 'assistant.copied' : 'assistant.copy';
+                      if (!copyText) return null;
+                      return (
+                        <button
+                          type="button"
+                          data-testid="copy-btn"
+                          onClick={() => handleCopy(idx, copyText!)}
+                          aria-label={t(labelKey)}
+                          title={t(labelKey)}
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-medium transition-colors cursor-pointer ${
+                            copiedIdx === idx
+                              ? 'bg-th-primary-soft border-blue-500/40 text-blue-300'
+                              : 'bg-transparent hover:bg-th-surface-2 border-th-border-strong text-th-text-muted hover:text-th-text'
+                          }`}
+                        >
+                          {copiedIdx === idx ? (
+                            <Check className="w-3.5 h-3.5" />
+                          ) : (
+                            <ClipboardCopy className="w-3.5 h-3.5" />
+                          )}
+                          <span>{t(labelKey)}</span>
+                        </button>
+                      );
+                    })()}
+
+                    <div className="flex items-center gap-1">
                       <button
                         type="button"
                         onClick={() => submitFeedback(idx, 'up')}
                         aria-label={t('assistant.feedbackUp')}
-                        className={`p-1 rounded transition-colors ${
+                        title={t('assistant.feedbackUp')}
+                        aria-pressed={turn.feedback === 'up'}
+                        data-testid="feedback-up"
+                        className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
                           turn.feedback === 'up'
-                            ? 'bg-emerald-500/20 text-emerald-300'
-                            : 'hover:bg-slate-700 text-slate-400 hover:text-emerald-300'
+                            ? 'bg-th-primary-soft text-blue-300'
+                            : 'text-th-text-muted hover:bg-th-surface-2 hover:text-th-text'
                         }`}
                       >
                         <ThumbsUp className="w-3.5 h-3.5" />
@@ -881,41 +1031,29 @@ export const Assistant: React.FC = () => {
                         type="button"
                         onClick={() => submitFeedback(idx, 'down')}
                         aria-label={t('assistant.feedbackDown')}
-                        className={`p-1 rounded transition-colors ${
+                        title={t('assistant.feedbackDown')}
+                        aria-pressed={turn.feedback === 'down'}
+                        data-testid="feedback-down"
+                        className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
                           turn.feedback === 'down'
-                            ? 'bg-rose-500/20 text-rose-300'
-                            : 'hover:bg-slate-700 text-slate-400 hover:text-rose-300'
+                            ? 'bg-th-danger/12 text-th-danger-text'
+                            : 'text-th-text-muted hover:bg-th-surface-2 hover:text-th-text'
                         }`}
                       >
                         <ThumbsDown className="w-3.5 h-3.5" />
                       </button>
                       {turn.feedback === 'sending' && (
-                        <span className="text-slate-500">{t('assistant.feedbackSending')}</span>
+                        <span className="text-[11px] text-th-text-faint">{t('assistant.feedbackSending')}</span>
                       )}
                       {turn.feedback === 'failed' && (
-                        <span className="text-rose-400">{t('assistant.feedbackFailed')}</span>
+                        <span className="text-[11px] text-th-danger-text">{t('assistant.feedbackFailed')}</span>
                       )}
                     </div>
 
                     {isContentMarketingTurn(turn) && (
                       <>
-                        <button
-                          type="button"
-                          onClick={() => handleCopy(idx, turn.contentFinal || turn.content)}
-                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-700/60 hover:bg-slate-700 border border-slate-600 text-slate-200 text-[11px] font-medium transition-colors"
-                        >
-                          {copiedIdx === idx ? (
-                            <>
-                              <Check className="w-3 h-3" />
-                              {t('assistant.copied')}
-                            </>
-                          ) : (
-                            <>
-                              <ClipboardCopy className="w-3 h-3" />
-                              {t('assistant.copy')}
-                            </>
-                          )}
-                        </button>
+                        {/* Copy already lives on the row above, next to the
+                            thumbs, so there is no separate button here. */}
                         {turn.draftId && (
                           turn.isEditing ? (
                             <>
@@ -923,31 +1061,28 @@ export const Assistant: React.FC = () => {
                                 type="button"
                                 onClick={() => saveDraft(idx)}
                                 disabled={turn.isSaving}
-                                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:bg-slate-700 border border-emerald-700 text-white text-[11px] font-medium transition-colors"
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-th-primary hover:bg-th-primary-hover disabled:opacity-40 text-white text-[11px] font-medium transition-colors cursor-pointer"
                               >
                                 {turn.isSaving ? (
-                                  <Loader2 className="w-3 h-3 animate-spin" />
+                                  <><Loader2 className="w-3 h-3 animate-spin" />{t('assistant.saving')}</>
                                 ) : (
-                                  <Save className="w-3 h-3" />
+                                  <><Save className="w-3 h-3" />{t('assistant.saveDraft')}</>
                                 )}
-                                {t('assistant.saveDraft')}
                               </button>
                               <button
                                 type="button"
-                                onClick={() => {
-                                  setTurns((prev) => {
-                                    const next = [...prev];
-                                    const current = next[idx];
-                                    if (!isContentMarketingTurn(current)) return prev;
-                                    next[idx] = {
-                                      ...current,
-                                      isEditing: false,
-                                      contentFinal: current.contentGenerated,
-                                    };
-                                    return next;
-                                  });
-                                }}
-                                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-700/60 hover:bg-slate-700 border border-slate-600 text-slate-200 text-[11px] font-medium transition-colors"
+                                onClick={() => setTurns((prev) => {
+                                  const next = [...prev];
+                                  const cur = next[idx];
+                                  if (!isContentMarketingTurn(cur)) return prev;
+                                  next[idx] = {
+                                    ...cur,
+                                    isEditing: false,
+                                    contentFinal: cur.contentGenerated,
+                                  };
+                                  return next;
+                                })}
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg hover:bg-th-surface-2 border border-th-border-strong text-th-text-muted text-[11px] font-medium transition-colors cursor-pointer"
                               >
                                 {t('assistant.cancelEdit')}
                               </button>
@@ -955,24 +1090,19 @@ export const Assistant: React.FC = () => {
                           ) : (
                             <button
                               type="button"
-                              onClick={() => {
-                                setTurns((prev) => {
-                                  const next = [...prev];
-                                  const current = next[idx];
-                                  if (!isContentMarketingTurn(current)) return prev;
-                                  next[idx] = { ...current, isEditing: true };
-                                  return next;
-                                });
-                              }}
-                              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-cyan-500/10 hover:bg-cyan-500/20 border border-cyan-500/30 text-cyan-300 text-[11px] font-medium transition-colors"
+                              onClick={() => setTurns((prev) => {
+                                const next = [...prev];
+                                next[idx] = { ...next[idx], isEditing: true } as ChatTurn;
+                                return next;
+                              })}
+                              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-th-surface-2 hover:bg-th-surface-2 border border-th-border-strong text-th-text text-[11px] font-medium transition-colors cursor-pointer"
                             >
-                              <PencilLine className="w-3 h-3" />
-                              {t('assistant.editDraft')}
+                              <PencilLine className="w-3 h-3" />{t('assistant.editDraft')}
                             </button>
                           )
                         )}
                         {turn.saveError && (
-                          <span className="text-rose-400 text-[11px]">{turn.saveError}</span>
+                          <span className="text-th-danger-text text-[11px]">{turn.saveError}</span>
                         )}
                       </>
                     )}
@@ -983,335 +1113,248 @@ export const Assistant: React.FC = () => {
                         <button
                           type="button"
                           onClick={() => setViewerMessageId(turn.data!.message_id!)}
-                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-cyan-500/10 hover:bg-cyan-500/20 border border-cyan-500/30 text-cyan-300 text-[11px] font-medium transition-colors"
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-th-surface-2 hover:bg-th-surface-2 border border-th-border-strong text-th-text text-[11px] font-medium transition-colors cursor-pointer"
                           title={t('assistant.contextTitle')}
                         >
-                          <Eye className="w-3 h-3" />
-                          {t('assistant.contextBtn')}
+                          <Eye className="w-3 h-3" />{t('assistant.contextBtn')}
                         </button>
                       )}
+                  </div>
+                )}
+
+                {/* Clipboard error - shown only under the turn that was clicked */}
+                {copyError && (
+                  <div
+                    className="mt-2 text-[11px] text-th-danger-text bg-th-danger/10 border border-th-danger/30 rounded-lg px-2.5 py-1.5 inline-flex items-center gap-2"
+                    role="alert"
+                  >
+                    <span>{copyError}</span>
+                    <button
+                      type="button"
+                      onClick={() => setCopyError(null)}
+                      className="text-th-danger-text hover:text-red-300 underline-offset-2 hover:underline cursor-pointer"
+                    >
+                      {t('common.dismiss', 'Bỏ qua')}
+                    </button>
                   </div>
                 )}
               </div>
             </div>
           ))}
+
+          {/* Loading indicator */}
           {isRunning && (
-            <div className="flex gap-3 justify-start">
-              <div className="w-9 h-9 rounded-lg bg-blue-600/20 border border-blue-500/30 flex items-center justify-center text-blue-400 shrink-0">
-                <Sparkles className="w-4 h-4 animate-spin" />
-              </div>
-              <div className="bg-slate-800/90 border border-slate-700 rounded-2xl px-4 py-3 text-xs text-slate-400">
-                <span className="animate-pulse">{t('assistant.loadingThinking')}</span>
+            <div className="flex justify-start">
+              <div className="inline-flex items-center gap-2 bg-th-surface-1 border border-th-border-strong rounded-full px-3.5 py-2 text-xs text-th-text-muted">
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-th-primary" />
+                <span>{t('assistant.loadingThinking')}</span>
                 {pendingQuery && (
-                  <span className="ml-2 text-slate-500 italic line-clamp-1">{pendingQuery}</span>
+                  <span className="text-th-text-faint italic line-clamp-1 max-w-[16rem] truncate">
+                    {pendingQuery}
+                  </span>
                 )}
               </div>
             </div>
           )}
-          <div ref={messagesEndRef} />
         </div>
+        <div ref={messagesEndRef} />
+      </div>
 
-        {error && (
-          <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-xs text-rose-300 m-3 mt-0">
-            {error}
+      {/* ---- Error bar ---- */}
+      {error && (
+        <div className="shrink-0 mb-2 rounded-xl border border-th-danger/30 bg-th-danger/10 px-4 py-2.5 text-xs text-th-danger-text">
+          {error}
+        </div>
+      )}
+
+      {/* ---- Clarification buttons ---- */}
+      {clarificationData && mode === 'qa' && (
+        <div className="shrink-0 mb-2 bg-th-surface-1 border border-th-warning/30 rounded-xl p-4 space-y-3">
+          <div className="text-xs text-amber-200 font-semibold">
+            {clarificationData.reason ||
+              t('assistant.clarificationPrompt', 'Vui lòng chọn một tùy chọn:')}
           </div>
-        )}
-
-        {clarificationData && mode === 'qa' && (
-          <div className="m-3 mt-0 bg-slate-800/80 border border-amber-500/30 rounded-xl p-4 space-y-3">
-            <div className="text-xs text-amber-300 font-semibold">
-              {clarificationData.reason ||
-                t('assistant.clarificationPrompt', 'Vui lòng chọn một tùy chọn:')}
-            </div>
-            <div className="flex flex-wrap gap-2">
-              {clarificationData.candidates.map((c, i) => {
-                const label = [
-                  c.storage || '',
-                  c.color || '',
-                  c.price != null ? `${c.price.toLocaleString('vi-VN')}đ` : '',
-                ]
-                  .filter(Boolean)
-                  .join(' · ');
-                const disabled = c.price == null || c.price <= 0;
-                return (
-                  <button
-                    key={i}
-                    type="button"
-                    disabled={disabled || isRunning}
-                    onClick={() => {
-                      const storagePart = c.storage ? `bản ${c.storage.replace(/\//g, '/')}` : '';
-                      const pricePart =
-                        c.price != null && c.price > 0
-                          ? ` giá ${c.price.toLocaleString('vi-VN')}đ`
-                          : '';
-                      const pick = storagePart + pricePart;
-                      setClarificationData(null);
-                      sendQa(pick);
-                    }}
-                    className="px-4 py-2 bg-slate-700 hover:bg-slate-600 disabled:bg-slate-800 disabled:text-slate-500 text-slate-100 text-xs rounded-lg border border-slate-600 font-medium transition-colors disabled:cursor-not-allowed"
-                  >
-                    {label || `Tùy chọn ${i + 1}`}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        )}
-
-        {/* Mode selector + advanced options — compact, sits right
-            above the input bar so it never pushes the answer off
-            screen. Switching modes never auto-sends and never wipes
-            history (see changeMode / mode-switch effect). */}
-        <div className="mx-3 mb-2 space-y-2">
-          <div className="flex items-center gap-1.5 flex-wrap" role="tablist" aria-label={t('assistant.modeSelectorLabel', 'Chế độ trợ lý')}>
-            {(['qa', 'content', 'marketing'] as AssistantMode[]).map((m) => {
-              const isActive = mode === m;
-              const Icon = m === 'qa' ? Sparkles : m === 'content' ? PencilLine : Megaphone;
-              const labelKey =
-                m === 'qa'
-                  ? 'assistant.modeQa'
-                  : m === 'content'
-                    ? 'assistant.modeContent'
-                    : 'assistant.modeMarketing';
+          <div className="flex flex-wrap gap-2">
+            {clarificationData.candidates.map((c, i) => {
+              const label = [
+                c.storage || '',
+                c.color || '',
+                c.price != null ? c.price.toLocaleString('vi-VN') + 'đ' : '',
+              ]
+                .filter(Boolean)
+                .join(' · ');
+              const disabled = c.price == null || c.price <= 0;
               return (
                 <button
-                  key={m}
+                  key={i}
                   type="button"
-                  role="tab"
-                  aria-selected={isActive}
-                  onClick={() => changeMode(m)}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors ${
-                    isActive
-                      ? 'bg-blue-600/20 border-blue-500/50 text-slate-100'
-                      : 'bg-slate-900/60 border-slate-800 text-slate-300 hover:border-slate-700 hover:bg-slate-800/60'
-                  }`}
+                  disabled={disabled || isRunning}
+                  onClick={() => {
+                    setClarificationData(null);
+                    sendQa(
+                      (c.storage ? 'bản ' + c.storage + ' ' : '') +
+                      (c.price != null && c.price > 0
+                        ? 'giá ' + c.price.toLocaleString('vi-VN') + 'đ'
+                        : ''),
+                    );
+                  }}
+                  className="px-3.5 py-2 bg-th-surface-2 hover:bg-th-surface-2 disabled:bg-th-bg disabled:text-th-text-faint text-th-text text-xs rounded-full border border-th-border-strong font-medium transition-colors disabled:cursor-not-allowed cursor-pointer"
                 >
-                  <Icon className="w-3.5 h-3.5 shrink-0" />
-                  <span>{t(labelKey)}</span>
+                  {label || `Tùy chọn ${i + 1}`}
                 </button>
               );
             })}
           </div>
-
-          {mode === 'content' && (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              <div>
-                <label className="text-[10px] uppercase tracking-wider text-slate-500 font-semibold">
-                  {t('assistant.labelContentType')}
-                </label>
-                <div className="mt-1 flex flex-wrap gap-1.5">
-                  {CONTENT_MODE_OPTIONS.map((opt) => (
-                    <button
-                      key={opt.value}
-                      type="button"
-                      onClick={() => setContentType(opt.value)}
-                      className={`px-2.5 py-1 rounded-full text-xs font-medium border transition-colors ${
-                        contentType === opt.value
-                          ? 'bg-cyan-500/20 border-cyan-500/50 text-cyan-200'
-                          : 'bg-slate-900 border-slate-800 text-slate-300 hover:border-slate-700'
-                      }`}
-                    >
-                      {t(opt.labelKey)}
-                    </button>
-                  ))}
-                </div>
-              </div>
-              <div>
-                <label className="text-[10px] uppercase tracking-wider text-slate-500 font-semibold">
-                  {t('assistant.labelTone')}
-                </label>
-                <div className="mt-1 flex flex-wrap gap-1.5">
-                  {CONTENT_TONE_OPTIONS.map((opt) => (
-                    <button
-                      key={opt.value}
-                      type="button"
-                      onClick={() => setContentTone(opt.value)}
-                      className={`px-2.5 py-1 rounded-full text-xs font-medium border transition-colors ${
-                        contentTone === opt.value
-                          ? 'bg-violet-500/20 border-violet-500/50 text-violet-200'
-                          : 'bg-slate-900 border-slate-800 text-slate-300 hover:border-slate-700'
-                      }`}
-                    >
-                      {t(opt.labelKey)}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            </div>
-          )}
-
-          {mode === 'marketing' && (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              <div>
-                <label className="text-[10px] uppercase tracking-wider text-slate-500 font-semibold">
-                  {t('assistant.labelContentType')}
-                </label>
-                <div className="mt-1 flex flex-wrap gap-1.5">
-                  {MARKETING_MODE_OPTIONS.map((opt) => (
-                    <button
-                      key={opt.value}
-                      type="button"
-                      onClick={() => setContentType(opt.value)}
-                      className={`px-2.5 py-1 rounded-full text-xs font-medium border transition-colors ${
-                        contentType === opt.value
-                          ? 'bg-cyan-500/20 border-cyan-500/50 text-cyan-200'
-                          : 'bg-slate-900 border-slate-800 text-slate-300 hover:border-slate-700'
-                      }`}
-                    >
-                      {t(opt.labelKey)}
-                    </button>
-                  ))}
-                </div>
-              </div>
-              <div>
-                <label className="text-[10px] uppercase tracking-wider text-slate-500 font-semibold">
-                  {t('assistant.labelTone')}
-                </label>
-                <div className="mt-1 flex flex-wrap gap-1.5">
-                  {MARKETING_TONE_OPTIONS.map((opt) => (
-                    <button
-                      key={opt.value}
-                      type="button"
-                      onClick={() => setContentTone(opt.value)}
-                      className={`px-2.5 py-1 rounded-full text-xs font-medium border transition-colors ${
-                        contentTone === opt.value
-                          ? 'bg-violet-500/20 border-violet-500/50 text-violet-200'
-                          : 'bg-slate-900 border-slate-800 text-slate-300 hover:border-slate-700'
-                      }`}
-                    >
-                      {t(opt.labelKey)}
-                    </button>
-                  ))}
-                </div>
-              </div>
-              <div className="sm:col-span-2">
-                <label className="text-[10px] uppercase tracking-wider text-slate-500 font-semibold">
-                  {t('assistant.labelTargetProduct')}
-                </label>
-                <div className="mt-1 relative">
-                  <div className="flex items-center gap-2 bg-slate-900 border border-slate-800 rounded-xl px-3 py-2">
-                    <Search className="w-3.5 h-3.5 text-slate-500" />
-                    <input
-                      type="text"
-                      value={marketingSearch}
-                      onChange={(e) => setMarketingSearch(e.target.value)}
-                      placeholder={t('assistant.labelProductSearchPlaceholder')}
-                      className="flex-1 bg-transparent border-none outline-none text-sm text-slate-100 placeholder-slate-500"
-                    />
-                    {marketingSearch && (
-                      <button
-                        type="button"
-                        onClick={() => setMarketingSearch('')}
-                        className="p-1 text-slate-500 hover:text-slate-300"
-                      >
-                        <X className="w-3.5 h-3.5" />
-                      </button>
-                    )}
-                  </div>
-                  <div className="mt-2 max-h-44 overflow-y-auto rounded-xl border border-slate-800 bg-slate-950/60 divide-y divide-slate-800">
-                    {marketingProductsLoading ? (
-                      <div className="px-3 py-2 text-xs text-slate-500 flex items-center gap-2">
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" /> {t('common.loading')}
-                      </div>
-                    ) : marketingProductError ? (
-                      <div className="px-3 py-2 text-xs text-rose-400">{marketingProductError}</div>
-                    ) : filteredMarketingProducts.length === 0 ? (
-                      <div className="px-3 py-2 text-xs text-slate-500">
-                        {t('assistant.noProductSelected')}
-                      </div>
-                    ) : (
-                      filteredMarketingProducts.map((p) => (
-                        <button
-                          key={p.id}
-                          type="button"
-                          onClick={() => {
-                            setMarketingProductId(p.id);
-                            setMarketingSearch(
-                              `${p.brand} · ${p.name}${p.variant_label ? ' · ' + p.variant_label : ''}`,
-                            );
-                          }}
-                          className={`w-full flex items-center gap-2 px-3 py-2 text-left text-xs hover:bg-slate-800/70 ${
-                            marketingProductId === p.id ? 'bg-blue-600/15' : ''
-                          }`}
-                        >
-                          <div className="flex-1 min-w-0">
-                            <div className="text-slate-200 font-medium truncate">
-                              {p.brand} · {p.name}
-                            </div>
-                            {p.variant_label && (
-                              <div className="text-[10px] text-slate-500 truncate">
-                                {p.variant_label}
-                              </div>
-                            )}
-                          </div>
-                          {typeof p.list_price === 'number' && p.list_price > 0 && (
-                            <div className="text-slate-400 shrink-0">
-                              {p.list_price.toLocaleString('vi-VN')}đ
-                            </div>
-                          )}
-                          {marketingProductId === p.id && (
-                            <Check className="w-3.5 h-3.5 text-blue-300 shrink-0" />
-                          )}
-                        </button>
-                      ))
-                    )}
-                  </div>
-                  {marketingProductId && (
-                    <div className="mt-1 text-[10px] text-slate-500">
-                      {t('assistant.labelTargetProduct')}: {marketingProductId}
-                    </div>
-                  )}
-                </div>
-              </div>
-            </div>
-          )}
         </div>
+      )}
 
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            send(input);
-          }}
-          className="m-3 mt-0 flex items-center gap-2 bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 shadow-lg"
+      {/* ---- Marketing product confirmation ----
+          Rendered only when the server could not pick a single target
+          from the message. Every chip is a real catalogue product. */}
+      {marketingCandidates.length > 0 && mode === 'marketing' && (
+        <div className="shrink-0 mb-2 flex flex-wrap gap-2" data-testid="marketing-candidates">
+          {marketingCandidates.map((c) => (
+            <button
+              key={c.productId}
+              type="button"
+              disabled={isRunning}
+              data-testid={`marketing-candidate-${c.productId}`}
+              onClick={() => {
+                setMarketingCandidates([]);
+                sendContent(marketingRetryTopic, c.productId);
+              }}
+              className="px-3.5 py-2 bg-th-surface-2 hover:bg-th-surface-2 disabled:text-th-text-faint text-th-text text-xs rounded-full border border-th-border-strong font-medium transition-colors disabled:cursor-not-allowed cursor-pointer"
+            >
+              {c.label}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {/* ---- Unified pill composer ----
+          One rounded container: [ Chức năng ] [ textarea ......... ] [ ➤ ]
+          Everything lives inside the --th-surface-1 fill with a
+          --th-border-strong outline. No separate dropdown above the
+          input, no standalone mode tabs. */}
+      <div className="assistant-composer">
+        <div
+          ref={composerRef}
+          data-testid="composer-pill"
+          className="relative flex items-end gap-2 bg-th-surface-1 border border-th-border-strong rounded-full pl-2 pr-2 py-2 min-h-[56px]"
         >
-          <input
-            type="text"
-            placeholder={inputPlaceholder}
+          {/* Function picker (left, inside the pill) */}
+          <button
+            ref={functionTriggerRef}
+            type="button"
+            data-testid="function-trigger"
+            onClick={() => setFunctionMenuOpen((v) => !v)}
+            aria-haspopup="menu"
+            aria-expanded={functionMenuOpen}
+            aria-label={t('assistant.functionLabel')}
+            className={`shrink-0 h-10 px-3 sm:px-3.5 inline-flex items-center gap-1.5 rounded-full text-[13px] font-medium transition-colors cursor-pointer ${
+              functionMenuOpen || mode !== 'qa'
+                ? 'bg-th-primary-soft text-blue-300'
+                : 'text-th-text-muted hover:bg-th-surface-2 hover:text-th-text'
+            }`}
+          >
+            <Settings2 className="w-4 h-4 shrink-0" />
+            <span className="whitespace-nowrap max-w-[7.5rem] truncate">
+              {functionButtonLabel}
+            </span>
+          </button>
+
+          {/* Upward-anchored function popover */}
+          {functionMenuOpen && (
+            <FunctionMenu
+              labels={functionMenuLabels}
+              value={mode}
+              tone={contentTone}
+              onSelect={(next) => {
+                changeMode(next);
+                setFunctionMenuOpen(false);
+              }}
+              onSelectTone={(next) => setContentTone(next)}
+              onClear={() => {
+                changeMode('qa');
+                setFunctionMenuOpen(false);
+              }}
+              onClose={() => setFunctionMenuOpen(false)}
+              anchorRef={functionTriggerRef}
+            />
+          )}
+
+          {/* Auto-growing textarea */}
+          <textarea
+            ref={textareaRef}
+            data-testid="composer-input"
+            rows={1}
             value={input}
             onChange={(e) => setInput(e.target.value)}
-            disabled={isRunning}
-            className="flex-1 bg-transparent border-none outline-none text-sm text-slate-100 placeholder-slate-500 px-2 py-1.5"
+            onCompositionStart={() => {
+              composingRef.current = true;
+            }}
+            onCompositionEnd={() => {
+              composingRef.current = false;
+            }}
+            onKeyDown={(e) => {
+              // IME composition (Vietnamese Telex) - Enter must NOT send.
+              if (
+                e.key === 'Enter' &&
+                !e.shiftKey &&
+                !composingRef.current &&
+                !e.nativeEvent.isComposing
+              ) {
+                e.preventDefault();
+                if (input.trim()) send(input);
+              }
+            }}
+            placeholder={inputPlaceholder}
+            className="flex-1 min-w-0 bg-transparent border-none outline-none resize-none text-[15px] leading-relaxed text-th-text placeholder-th-text-faint py-2.5 max-h-[160px]"
+            style={{ scrollbarWidth: 'thin' }}
           />
+
+          {/* Circular primary send / stop button */}
           {isRunning ? (
             <button
               type="button"
               onClick={stopRunning}
-              className="p-2 bg-rose-600 hover:bg-rose-500 text-white rounded-lg shadow transition-all flex items-center justify-center"
+              data-testid="stop-btn"
               title={t('assistant.stopTitle', 'Dừng')}
+              aria-label={t('assistant.stopTitle', 'Dừng')}
+              className="w-10 h-10 shrink-0 rounded-full bg-th-primary text-white hover:bg-th-primary-hover transition-all flex items-center justify-center cursor-pointer"
             >
-              <Square className="w-4 h-4" />
+              <Square className="w-3.5 h-3.5 fill-current" />
             </button>
           ) : (
             <button
               type="submit"
+              data-testid="send-btn"
               disabled={!input.trim()}
-              className="p-2 bg-blue-600 hover:bg-blue-500 disabled:bg-slate-800 disabled:text-slate-600 text-white rounded-lg shadow transition-all flex items-center justify-center"
               title={t('assistant.sendTitle')}
+              aria-label={t('assistant.sendTitle')}
+              onClick={(e) => {
+                e.preventDefault();
+                if (input.trim()) send(input);
+              }}
+              className="w-10 h-10 shrink-0 rounded-full bg-th-primary text-white hover:bg-th-primary-hover disabled:bg-th-surface-2 disabled:text-th-text-faint transition-all flex items-center justify-center cursor-pointer disabled:cursor-not-allowed"
             >
               <Send className="w-4 h-4" />
             </button>
           )}
-        </form>
+        </div>
+
+        {/* Hint line under the pill - subtle, never a heavy footer. */}
+        {mode === 'content' && (
+          <p className="mt-2 px-4 text-[11px] text-th-text-faint text-center">
+            {t('assistant.replyHint')}
+          </p>
+        )}
       </div>
 
+      {/* Context viewer modal */}
       {viewerMessageId && (
-        <ContextViewer
-          messageId={viewerMessageId}
-          onClose={() => setViewerMessageId(null)}
-        />
+        <ContextViewer messageId={viewerMessageId} onClose={() => setViewerMessageId(null)} />
       )}
     </div>
   );
 };
-
-export default Assistant;

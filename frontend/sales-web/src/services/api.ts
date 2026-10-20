@@ -231,6 +231,10 @@ export const contentAPI = {
     selected_product_ids?: string[];
     target_product_id?: string;
     context_build_id?: string;
+    // "Trả lời khách hàng": let the server read the message and pick
+    // customer_reply / quote_email / cskh_script. The response echoes
+    // the concrete `content_type` it used.
+    infer_content_type?: boolean;
     // T43-S0 §3 — Rule Engine figures for quote_email drafts.
     quote_unit_price_before_discount?: number;
     quote_discount_percent?: number;

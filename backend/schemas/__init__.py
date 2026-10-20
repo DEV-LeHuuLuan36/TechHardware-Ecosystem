@@ -782,9 +782,9 @@ class ContentConsultRequest(BaseModel):
     product_id: str | None = Field(
         default=None,
         max_length=128,
-        description="Sản phẩm đích — một sản phẩm duy nhất. Bắt buộc "
-        "cho marketing_post / marketing_description. Chấp nhận cả "
-        "Mongo _id lẫn sku; backend sẽ chuẩn hoá về _id.",
+        description="Sản phẩm đích — một sản phẩm duy nhất. Chấp nhận cả "
+        "Mongo _id lẫn sku; backend sẽ chuẩn hoá về _id. KHÔNG bắt buộc: "
+        "khi thiếu, backend tự nhận diện sản phẩm từ yêu cầu văn bản.",
     )
     topic: str | None = Field(
         default=None,
@@ -837,6 +837,21 @@ class ContentConsultRequest(BaseModel):
     quote_selected_tier: dict[str, Any] | None = Field(default=None)
     quote_discount_policy_title: str | None = Field(default=None, max_length=200)
     quote_warranty_months: int | None = Field(default=None, ge=0, le=120)
+
+    #: The Sales Portal "Trả lời khách hàng" function no longer exposes
+    #: the three manual sub-type buttons. When this flag is true the
+    #: server decides ``customer_reply`` / ``quote_email`` /
+    #: ``cskh_script`` from the message wording via
+    #: ``services.content_type_inference.infer_content_type`` and
+    #: overwrites the caller-supplied ``content_type``. Marketing types
+    #: are never inferred — the Marketing dropdown owns that choice.
+    infer_content_type: bool = Field(
+        default=False,
+        description="Cho phép server tự suy ra content_type "
+        "(customer_reply / quote_email / cskh_script) từ nội dung "
+        "`source_query`. Chỉ áp dụng cho nhóm trả lời khách hàng; "
+        "hai loại marketing luôn do client chỉ định.",
+    )
 
     @model_validator(mode="after")
     def _legacy_source_query_required(self):

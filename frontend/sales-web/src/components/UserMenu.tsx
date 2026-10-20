@@ -1,7 +1,6 @@
-                                                                                                                                                                                                                                                                                                                                                                                       
 import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { LogOut, Menu, User, KeyRound, AlertCircle, CheckCircle2, Lock } from 'lucide-react';
+import { LogOut, User, KeyRound, AlertCircle, CheckCircle2, Lock } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useTranslation } from '../context/I18nContext';
 import { LanguageSwitcher } from './LanguageSwitcher';
@@ -60,6 +59,8 @@ export const UserMenu: React.FC = () => {
 
   return (
     <div className="relative">
+      {/* Avatar-style trigger — the approved design uses a circular
+          glyph rather than the old hamburger square. */}
       <button
         ref={triggerRef}
         type="button"
@@ -68,9 +69,10 @@ export const UserMenu: React.FC = () => {
         aria-expanded={open}
         aria-controls={menuId}
         aria-label={t('header.userMenuLabel')}
-        className="p-2 rounded-lg bg-slate-800 text-slate-300 hover:text-white hover:bg-slate-700 transition-colors cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500/60"
+        data-testid="user-menu-trigger"
+        className="w-9 h-9 rounded-lg bg-th-surface-1 border border-th-border-strong text-th-text-muted hover:bg-th-surface-2 hover:text-th-text transition-colors cursor-pointer flex items-center justify-center shrink-0"
       >
-        <Menu className="w-5 h-5" />
+        <User className="w-4 h-4" />
       </button>
       {open && (
         <div
@@ -78,25 +80,25 @@ export const UserMenu: React.FC = () => {
           id={menuId}
           role="menu"
           aria-label={t('header.userMenuLabel')}
-          className="absolute right-0 top-full mt-2 w-64 z-50 bg-slate-900 border border-slate-800 rounded-xl shadow-2xl shadow-black/40 overflow-hidden"
+          className="absolute right-0 top-full mt-2 w-64 z-50 bg-th-surface-1 border border-th-border-strong rounded-xl shadow-2xl shadow-black/50 overflow-hidden animate-pop-in"
         >
           {isAuthenticated && user && (
-            <div className="px-4 py-3 border-b border-slate-800 flex items-center gap-2">
-              <div className="w-8 h-8 rounded-full bg-slate-800 border border-slate-700 flex items-center justify-center text-slate-300 shrink-0">
+            <div className="px-4 py-3 border-b border-th-border flex items-center gap-2.5">
+              <div className="w-8 h-8 rounded-full bg-th-surface-2 border border-th-border-strong flex items-center justify-center text-th-text shrink-0">
                 <User className="w-4 h-4" />
               </div>
               <div className="min-w-0">
-                <div className="text-sm font-semibold text-slate-100 truncate">
+                <div className="text-sm font-semibold text-th-text truncate">
                   {user.full_name || user.username}
                 </div>
-                <div className="text-[11px] text-slate-400 truncate">
+                <div className="text-[11px] text-th-text-muted truncate">
                   {t(`role.${user.role}`, user.role)}
                 </div>
               </div>
             </div>
           )}
-          <div className="px-4 py-3 border-b border-slate-800">
-            <div className="text-[10px] uppercase tracking-wider text-slate-500 font-semibold mb-2">
+          <div className="px-4 py-3 border-b border-th-border">
+            <div className="text-[10px] uppercase tracking-wider text-th-text-faint font-semibold mb-2">
               {t('header.accountLanguage')}
             </div>
             <LanguageSwitcher />
@@ -107,7 +109,7 @@ export const UserMenu: React.FC = () => {
                 type="button"
                 role="menuitem"
                 onClick={() => { setShowPwd(true); closeMenu(); }}
-                className="w-full flex items-center gap-2 px-4 py-3 text-sm text-slate-200 hover:bg-slate-800/70 transition-colors text-left cursor-pointer focus:outline-none focus-visible:bg-slate-800"
+                className="w-full flex items-center gap-2 px-4 py-3 text-sm text-th-text hover:bg-th-surface-2 transition-colors text-left cursor-pointer"
               >
                 <KeyRound className="w-4 h-4" />
                 <span>{t('header.changePassword')}</span>
@@ -116,7 +118,7 @@ export const UserMenu: React.FC = () => {
                 type="button"
                 role="menuitem"
                 onClick={handleLogout}
-                className="w-full flex items-center gap-2 px-4 py-3 text-sm text-rose-300 hover:bg-rose-500/10 transition-colors text-left cursor-pointer focus:outline-none focus-visible:bg-rose-500/15"
+                className="w-full flex items-center gap-2 px-4 py-3 text-sm text-th-danger-text hover:bg-th-danger/10 transition-colors text-left cursor-pointer"
               >
                 <LogOut className="w-4 h-4" />
                 <span>{t('header.logout')}</span>
@@ -196,20 +198,20 @@ const ChangePasswordDialog: React.FC<{
     >
       <form onSubmit={handleSubmit} className="space-y-4">
         {error && (
-          <div className="p-3 bg-rose-500/10 border border-rose-500/30 rounded-xl flex items-center gap-2 text-xs text-rose-400">
+          <div className="p-3 bg-th-danger/10 border border-th-danger/30 rounded-lg flex items-center gap-2 text-xs text-th-danger-text">
             <AlertCircle className="w-4 h-4 shrink-0" />
             <span>{error}</span>
           </div>
         )}
         {success && (
-          <div className="p-3 bg-emerald-500/10 border border-emerald-500/30 rounded-xl flex items-center gap-2 text-xs text-emerald-400">
+          <div className="p-3 bg-th-success/10 border border-th-success/30 rounded-lg flex items-center gap-2 text-xs text-emerald-300">
             <CheckCircle2 className="w-4 h-4 shrink-0" />
             <span>{t('changePassword.successTitle')}</span>
           </div>
         )}
 
         <div className="space-y-1.5">
-          <label className="font-semibold text-slate-300 text-xs">
+          <label className="font-semibold text-th-text-muted text-xs">
             {t('changePassword.labelCurrent')}
           </label>
           <div className="relative">
@@ -219,15 +221,15 @@ const ChangePasswordDialog: React.FC<{
               value={current}
               onChange={(e) => setCurrent(e.target.value)}
               autoComplete="current-password"
-              className="w-full pl-9 pr-3 py-2.5 bg-slate-950 border border-slate-700 rounded-xl text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500 text-xs"
+              className="w-full pl-9 pr-3 py-2.5 bg-th-surface-1 border border-th-border-strong rounded-lg text-th-text placeholder-th-text-faint focus:outline-none focus:border-th-primary text-xs"
               placeholder={t('changePassword.currentPlaceholder')}
             />
-            <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
+            <Lock className="w-4 h-4 text-th-text-muted absolute left-3 top-3" />
           </div>
         </div>
 
         <div className="space-y-1.5">
-          <label className="font-semibold text-slate-300 text-xs">
+          <label className="font-semibold text-th-text-muted text-xs">
             {t('changePassword.labelNew')}
           </label>
           <div className="relative">
@@ -238,15 +240,15 @@ const ChangePasswordDialog: React.FC<{
               value={nextPwd}
               onChange={(e) => setNextPwd(e.target.value)}
               autoComplete="new-password"
-              className="w-full pl-9 pr-3 py-2.5 bg-slate-950 border border-slate-700 rounded-xl text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500 text-xs"
+              className="w-full pl-9 pr-3 py-2.5 bg-th-surface-1 border border-th-border-strong rounded-lg text-th-text placeholder-th-text-faint focus:outline-none focus:border-th-primary text-xs"
               placeholder={t('changePassword.newPlaceholder')}
             />
-            <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
+            <Lock className="w-4 h-4 text-th-text-muted absolute left-3 top-3" />
           </div>
         </div>
 
         <div className="space-y-1.5">
-          <label className="font-semibold text-slate-300 text-xs">
+          <label className="font-semibold text-th-text-muted text-xs">
             {t('changePassword.labelConfirm')}
           </label>
           <div className="relative">
@@ -257,17 +259,17 @@ const ChangePasswordDialog: React.FC<{
               value={confirm}
               onChange={(e) => setConfirm(e.target.value)}
               autoComplete="new-password"
-              className="w-full pl-9 pr-3 py-2.5 bg-slate-950 border border-slate-700 rounded-xl text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500 text-xs"
+              className="w-full pl-9 pr-3 py-2.5 bg-th-surface-1 border border-th-border-strong rounded-lg text-th-text placeholder-th-text-faint focus:outline-none focus:border-th-primary text-xs"
               placeholder={t('changePassword.confirmPlaceholder')}
             />
-            <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
+            <Lock className="w-4 h-4 text-th-text-muted absolute left-3 top-3" />
           </div>
         </div>
 
         <button
           type="submit"
           disabled={busy || success}
-          className="w-full py-3 bg-blue-600 hover:bg-blue-500 disabled:bg-slate-800 text-white font-bold rounded-xl shadow-lg shadow-blue-500/20 transition-all cursor-pointer text-xs"
+          className="w-full py-2.5 bg-th-primary hover:bg-th-primary-hover disabled:opacity-40 text-white font-bold rounded-lg transition-all cursor-pointer text-xs disabled:cursor-not-allowed"
         >
           {busy ? t('changePassword.submitting') : t('changePassword.submit')}
         </button>
