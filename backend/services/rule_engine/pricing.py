@@ -231,6 +231,10 @@ async def compute_pricing(
 
     # fix: resolve which variant to price
     all_product_variants = list(product.get('variants') or [])
+    variant_skus = [
+        v.get("variant_sku") for v in all_product_variants
+        if isinstance(v, dict) and v.get("variant_sku")
+    ]
     resolved_variant = None
     data_error = False  # set explicitly below for each branch
 
@@ -301,35 +305,99 @@ async def compute_pricing(
 
     # ------------------------------------------------------------------
     # PriceList lookup
+    #
+    # PriceList rows are written per ``variant_sku`` and may hold a
+    # different price per storage/colour, so resolve the row for the
+    # variant actually being priced. Falling back to the product-level
+    # row keeps legacy products (whose rows carry no ``variant_sku``)
+    # working as before.
     # ------------------------------------------------------------------
-    # ------------------------------------------------------------------
-    # PriceList lookup
-    # ------------------------------------------------------------------
-    pl = await price_list_repo.get_active(product_id=product_id, as_of=now)
-    if pl:
-        # Prefer an active ``promo_price`` over the base ``list_price``
-        # when the row carries both — the PriceList row written by a
-        # DOCX session always stores both, and the spec (mục 1e) asks
-        # the Rule Engine to charge the promo when the window is open.
+    async def price_list_for_variant(sku: Optional[str]) -> Optional[Dict[str, Any]]:
+        if not sku or not variant_skus:
+            return None
+        by_sku = await price_list_repo.get_active_by_variant_sku(
+            product_id=product_id, variant_skus=variant_skus, as_of=now,
+        )
+        return by_sku.get(sku)
+
+    def apply_price_list(pl: Optional[Dict[str, Any]]) -> None:
+        """Charge the in-window promo, else the base list price."""
+        nonlocal list_price
+        if not pl:
+            return
         promo_price = pl.get("promo_price")
         if promo_price is not None:
             try:
                 list_price = float(promo_price)
                 result.list_price = list_price
                 result.price_list_promo = True
+                return
             except (TypeError, ValueError):
                 pass
-        else:
-            pl_price = pl.get("list_price")
-            if pl_price is not None:
-                try:
-                    list_price = float(pl_price)
-                    result.list_price = list_price
-                except (TypeError, ValueError):
-                    pass
+        pl_price = pl.get("list_price")
+        if pl_price is not None:
+            try:
+                list_price = float(pl_price)
+                result.list_price = list_price
+            except (TypeError, ValueError):
+                pass
+
+    def tag_price_list(pl: Optional[Dict[str, Any]]) -> None:
+        if not pl:
+            return
         result.price_list_id = str(pl.get("id") or pl.get("_id") or "") or None
         result.price_list_version_no = pl.get("version_no")
         result.raw_price_list = pl
+
+    priced_sku = (
+        (selected_variant or {}).get("variant_sku")
+        if selected_variant is not None else None
+    )
+    pl = await price_list_for_variant(priced_sku)
+    if pl is None and priced_sku is None:
+        # No variant narrowed down: fall back to the product-level row
+        # (legacy products carry rows with no ``variant_sku``). The
+        # per-variant pass below still corrects each enumerated variant.
+        pl = await price_list_repo.get_active(product_id=product_id, as_of=now)
+    apply_price_list(pl)
+    tag_price_list(pl)
+
+    # ------------------------------------------------------------------
+    # Per-variant effective prices for F-block rendering
+    #
+    # ``all_variants`` still holds each variant's STORED price, so facts.py
+    # used to print that raw number and ignore the approved promo
+    # (Redmi Note 17: printed 6.990.000đ while 6.490.000đ was chargeable).
+    # Overlay the in-window PriceList price per SKU so the rendered line
+    # matches what is billed. Runs before the discount lookup because the
+    # no-policy branch returns early.
+    # ------------------------------------------------------------------
+    if result_all_variants and variant_skus:
+        try:
+            rows = await price_list_repo.get_active_by_variant_sku(
+                product_id=product_id, variant_skus=variant_skus, as_of=now,
+            )
+        except Exception:
+            rows = {}
+        for v in result_all_variants:
+            if not isinstance(v, dict):
+                continue
+            row = rows.get(v.get("variant_sku"))
+            if not row:
+                continue
+            is_promo = row.get("promo_price") is not None
+            candidate = row.get("promo_price") if is_promo else row.get("list_price")
+            try:
+                eff = float(candidate) if candidate is not None else None
+            except (TypeError, ValueError):
+                eff = None
+            if eff is not None and eff > 0:
+                v["effective_price"] = eff
+                v["effective_price_is_promo"] = is_promo
+                v["effective_price_source"] = (
+                    "price_lists.promo_price" if is_promo else "price_lists.list_price"
+                )
+                v["price_list_id"] = str(row.get("id") or row.get("_id") or "") or None
 
     # ------------------------------------------------------------------
     # DiscountPolicy lookup

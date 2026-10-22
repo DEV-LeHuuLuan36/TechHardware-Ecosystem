@@ -139,6 +139,7 @@
     "labelTargetProduct": "Sản phẩm mục tiêu",
     "marketingProductAmbiguous": "Bạn muốn viết cho sản phẩm nào?",
     "marketingProductNotFound": "Chưa có sản phẩm phù hợp trong hệ thống.",
+    "marketingTopicRequired": "Bạn muốn viết bài cho sản phẩm nào? Hãy nhập tên sản phẩm.",
     "marketingProductLookupFailed": "Không truy cập được dữ liệu sản phẩm. Vui lòng thử lại sau.",
     "specWarnings": "Cảnh báo thông số",
     "aiDraftBadge": "Bản AI sinh",

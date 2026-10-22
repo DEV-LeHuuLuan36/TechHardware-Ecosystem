@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import time
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -194,6 +195,28 @@ async def _infer_quote_figures(
     }
 
 
+def _revision_source(previous_content: str) -> str:
+    """Pick the product-name phrase out of a previously generated draft.
+
+    A revision request ("rút gọn còn 3 câu") carries no product name, so
+    the target has to come from the article being edited. Marketing
+    drafts repeat the product name verbatim, so the FIRST product phrase
+    found in the text is the handle. Reusing the validator's extractor
+    keeps one definition of "this looks like a product name" instead of
+    a second, looser guess here.
+    """
+    from services.answer_validator import _extract_product_phrases
+
+    text = (previous_content or "").strip()
+    if not text:
+        return ""
+    phrases = _extract_product_phrases(text)
+    if not phrases:
+        return ""
+    # The opener names the target; later mentions are comparisons.
+    return phrases[0]
+
+
 async def _resolve_product_id(key: str | None) -> str:
 
 
@@ -215,6 +238,7 @@ async def create_consult(
     user: dict = Depends(get_current_user),
 ) -> ContentConsultResponse:
     """Generate one AI draft for the requested content type."""
+    t_start = time.perf_counter()
 
     # Resolve ``product_id`` / ``selected_product_ids`` into a single
     # ``str(_id)`` so the service layer and validator see a unified key
@@ -275,40 +299,97 @@ async def create_consult(
         from services.product_mention import resolve_product_mention
 
         topic_text = (payload.topic or payload.source_query or "").strip()
+        # A revision ("rút gọn còn 3 câu", "đổi giọng") names no product —
+        # it edits the article already on screen. Resolve the target from
+        # that article so the shortened draft keeps the SAME product
+        # instead of asking the Sales to pick a new one.
+        if payload.previous_content:
+            prior = await resolve_product_mention(
+                product_repo,
+                _revision_source(payload.previous_content),
+                context_build_id=payload.context_build_id,
+            )
+            if prior.status == "resolved" and prior.product_id:
+                resolved_target = str(prior.product_id)
+                legacy_selected = [resolved_target]
         if not topic_text:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail="marketing_topic_required",
-            )
-        mention = await resolve_product_mention(
-            product_repo,
-            topic_text,
-            context_build_id=payload.context_build_id,
-        )
-        if mention.status == "resolved" and mention.product_id:
-            resolved_target = str(mention.product_id)
-            legacy_selected = [resolved_target]
-        elif mention.status == "ambiguous":
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                 detail={
-                    "reason": "marketing_product_ambiguous",
-                    "candidates": [c.to_dict() for c in mention.candidates],
+                    "reason": "marketing_topic_required",
+                    "candidates": [],
                 },
             )
-        elif mention.status == "data_unavailable":
-            # A repo/network fault, NOT "no such product". Keeping these
-            # apart stops a data outage from reading as an empty
-            # catalogue.
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="marketing_product_lookup_unavailable",
+        # A bare greeting ("Chào bạn.") names no product, so the
+        # mention resolver would report not_found and the Sales would
+        # read a 422 for a greeting. Reuse the assistant's shared
+        # greeting test and answer in code — no draft, no model call.
+        from api.v1.assistant import _is_pure_greeting
+
+        if _is_pure_greeting(topic_text):
+            answer = (
+                "Chào bạn! Bạn muốn viết bài Marketing cho sản phẩm nào? "
+                "Hãy nhập tên sản phẩm cụ thể, ví dụ tên hãng và dòng máy."
             )
+            return ContentConsultResponse(
+                # No draft row is created for a greeting, but ``id`` has
+                # a min_length of 1, so use a stable sentinel rather
+                # than an empty string (which would fail validation).
+                id="marketing_greeting",
+                content_type=content_type,
+                content=answer,
+                content_generated="",
+                source_query=topic_text,
+                context_build_id=None,
+                model_used=None,
+                prompt_tokens=None,
+                completion_tokens=None,
+                latency_ms=int((time.perf_counter() - t_start) * 1000),
+                warnings=["marketing_greeting"],
+            )
+        if resolved_target:
+            # The revision already pinned the product, so the request
+            # text ("rút gọn còn 3 câu", naming none) is not re-resolved.
+            pass
         else:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail="marketing_product_not_found",
+            mention = await resolve_product_mention(
+                product_repo,
+                topic_text,
+                context_build_id=payload.context_build_id,
             )
+            if mention.status == "resolved" and mention.product_id:
+                resolved_target = str(mention.product_id)
+                legacy_selected = [resolved_target]
+            elif mention.status == "ambiguous":
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail={
+                        "reason": "marketing_product_ambiguous",
+                        "candidates": [c.to_dict() for c in mention.candidates],
+                    },
+                )
+            elif mention.status == "data_unavailable":
+                # A repo/network fault, NOT "no such product". Keeping
+                # these apart stops a data outage from reading as an
+                # empty catalogue.
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail="marketing_product_lookup_unavailable",
+                )
+            else:
+                # Keep the same ``{reason, ...}`` shape as the ambiguous
+                # branch above. A bare string detail is serialised into
+                # ``error.message`` with ``error.detail = null``, which
+                # the client cannot classify — it then falls through to
+                # the generic "không thể kết nối backend" banner and
+                # reports a 422 as a transport error.
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail={
+                        "reason": "marketing_product_not_found",
+                        "candidates": [],
+                    },
+                )
 
     # Build the ``source_query`` that gets sent to the AI. For marketing
     # types the product name comes from the resolved target — the user's

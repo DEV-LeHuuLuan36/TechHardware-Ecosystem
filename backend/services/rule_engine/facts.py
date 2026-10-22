@@ -374,7 +374,14 @@ def _pricing_result_to_facts(result: PricingResult) -> List[Fact]:
         # Per-variant price + (when discount applies) unit-after + total-after.
         rendered: List[Tuple[float, float]] = []  # (price, total_after)
         for v in all_variants_attr:
-            v_price = v.get("price")
+            # ``effective_price`` is the in-window PriceList price for
+            # this SKU (promo when the row carries one). Prefer it over
+            # the variant's stored ``price``, which is the pre-promo
+            # list price and would otherwise be quoted to the customer.
+            v_price = v.get("effective_price")
+            is_promo = bool(v.get("effective_price_is_promo"))
+            if v_price is None:
+                v_price = v.get("price")
             v_sku = v.get("variant_sku", "")
             v_storage = v.get("storage", "")
             v_color = v.get("color", "")
@@ -394,9 +401,10 @@ def _pricing_result_to_facts(result: PricingResult) -> List[Fact]:
                 label_parts.append(v_color)
             label = " / ".join(label_parts)
             stock_str = f", còn {v_stock} máy" if v_stock is not None else ""
+            price_kind = " (khuyến mãi)" if is_promo else ""
             facts_out.append(
                 Fact.make(
-                    f"Giá {label}: {_fmt_money(price_val)}/sp{stock_str}",
+                    f"Giá {label}{price_kind}: {_fmt_money(price_val)}/sp{stock_str}",
                     source_kind="product",
                     source_id=result.product_id,
                 )
@@ -459,8 +467,14 @@ def _pricing_result_to_facts(result: PricingResult) -> List[Fact]:
         return facts_out
 
     # (b) or (c) — one representative price.
+    #
+    # ``result.list_price`` is NOT always the niêm yết price: pricing.py
+    # overwrites it with the in-window promo when the PriceList carries
+    # one, so calling it "Giá niêm yết" quoted the promo amount under
+    # the wrong label. Name the line after what the number actually is.
+    price_label = "Giá khuyến mãi" if result.price_list_promo else "Giá niêm yết"
     product_fact = Fact.make(
-        f"Giá niêm yết: {_fmt_money(result.list_price)}/sp",
+        f"{price_label}: {_fmt_money(result.list_price)}/sp",
         source_kind="product",
         source_id=result.product_id,
     )
@@ -477,7 +491,7 @@ def _pricing_result_to_facts(result: PricingResult) -> List[Fact]:
             label_parts.append(v_color)
         if label_parts:
             product_fact = Fact.make(
-                f"Giá niêm yết ({'/'.join(label_parts)}): "
+                f"{price_label} ({'/'.join(label_parts)}): "
                 f"{_fmt_money(result.list_price)}/sp",
                 source_kind="product",
                 source_id=result.product_id,

@@ -134,7 +134,9 @@ Sản phẩm đích: "{query}"
 
 Hướng dẫn cấu trúc:
 - Tiêu đề 1 dòng (không emoji), tối đa 80 ký tự
-- Mở đầu 1–2 câu gợi vấn đề hoặc nhu cầu khách hàng
+- Mở đầu 1–2 câu gợi vấn đề hoặc nhu cầu khách hàng. Mở thẳng bằng nhu cầu
+  hoặc tên sản phẩm; KHÔNG thêm câu chào lịch sự kiểu "Dạ, em tính nhanh
+  cho anh/chị nhé!" vì đó không phải bài đăng sản phẩm.
 - Thân bài 2–4 đoạn, mỗi đoạn 2–3 câu
 - Call-to-action 1 câu cuối
 
@@ -148,6 +150,15 @@ YÊU CẦU BẮT BUỘC VỀ THÔNG SỐ (BR-09):
    chỉ có Wi-Fi 6, "sạc 120W" khi DB chỉ có 45W, "RAM 32GB" khi DB chỉ có 16GB).
 4. Được phép dùng văn phong mô tả ("sang trọng", "mượt mà", "đẳng cấp")
    — đó không phải thông số, không bị validator bắt.
+5. KHÔNG lặp lại nguyên văn một giá trị thông số đã nêu. Nếu bảng ghi
+   '6.83" AMOLED 120Hz' thì viết 'màn hình AMOLED 120Hz', không viết
+   'màn hình AMOLED 6.83" AMOLED 120Hz'.
+6. KHÔNG suy ra thời gian sạc, dung lượng hay quãng đường từ công suất
+   sạc (không được viết 'sạc đầy trong 30 phút' khi dữ liệu chỉ có
+   'sạc nhanh 45W'); chỉ nêu đúng con số có sẵn.
+7. Gọi đúng tên loại giá theo dữ liệu: nếu khối dữ liệu ghi 'Giá khuyến mãi'
+   thì viết 'giá khuyến mãi' hoặc 'giá đang áp dụng', tuyệt đối không gọi con số
+   đó là 'giá niêm yết' và không tự tính lại giá.
 
 Giọng văn: {tone}.
 Độ dài: 150–300 từ (khoảng 1–2 đoạn Facebook).
@@ -187,6 +198,47 @@ _INSTRUCTIONS = {
 
                                                              
 _MARKETING_TYPES = {"marketing_post", "marketing_description"}
+
+#: Editorial guidance appended to the revision block of a marketing
+#: follow-up. A bare tone name ("trang trọng, lịch sự") was not enough
+#: for an 8B model that is mostly reading the prior article, so the
+#: tone is spelled out as what to remove as well as what to write. This
+#: describes the register to edit towards; it is not a find/replace
+#: table, because substituting words is not what changes a tone.
+_TONE_EDIT_GUIDANCE = {
+    "formal": (
+        "- Lịch sự, trung tính, đi thẳng vào thông tin; không hùng biện, "
+        "không kêu gọi cảm xúc.\n"
+        "- Bỏ lời tâng bốc và lời thúc ép mua (ví dụ 'tuyệt vời', 'lựa chọn "
+        "tuyệt vời', 'đặt hàng ngay hôm nay', 'hãy liên hệ với chúng tôi').\n"
+        "- Không tự thêm nhận xét hiệu năng, ưu đãi hay cam kết mới; giữ "
+        "nguyên các điều kiện (giá, số lượng, bảo hành, thời hạn) đã có "
+        "trong bài cũ."
+    ),
+    "concise": (
+        "- Ngắn gọn, thẳng vào vấn đề; cắt mọi câu chào hỏi lại và mở bài.\n"
+        "- Bỏ lời khen và lời thúc ép mua (ví dụ 'tuyệt vời', 'đặt hàng ngay "
+        "hôm nay').\n"
+        "- Không tự thêm nhận xét hiệu năng, ưu đãi hay cam kết mới; giữ "
+        "nguyên các điều kiện đã có trong bài cũ."
+    ),
+    "friendly": (
+        "- Thân thiện, gần gũi, nhưng không tự thêm nhận xét hiệu năng, "
+        "ưu đãi hay cam kết mới; giữ nguyên các điều kiện đã có trong bài cũ."
+    ),
+}
+
+_DEFAULT_TONE_EDIT_GUIDANCE = (
+    "- Viết lại theo đúng giọng đã chọn cho lượt này, không giữ giọng bài cũ "
+    "nếu yêu cầu có đổi giọng.\n"
+    "- Không tự thêm nhận xét hiệu năng, ưu đãi hay cam kết mới; giữ nguyên "
+    "các điều kiện đã có trong bài cũ."
+)
+
+
+def _tone_edit_guidance(tone: str) -> str:
+    """Return the tone-specific editorial rules for a revision turn."""
+    return _TONE_EDIT_GUIDANCE.get(tone, _DEFAULT_TONE_EDIT_GUIDANCE)
 
                                                                  
 #: generous — a 150–300 word Facebook post only needs 400–600 tokens,
@@ -276,6 +328,7 @@ async def generate_content(
     # ---- 3. Compose prompt --------------------------------------------
     system_prompt = _build_system_prompt(tone)
     full_context = build.C or ""
+    tone_label = _TONE_LABEL.get(tone, "thuyết phục")
 
     # instruction template can take channel/tone placeholders
     # for marketing types. The other three content types are kept
@@ -286,7 +339,7 @@ async def generate_content(
         # focuses on product + topic + approved R-block specs.
         instruction = _INSTRUCTIONS[content_type].format(
             query=source_query,
-            tone=_TONE_LABEL.get(tone, "thuyết phục"),
+            tone=tone_label,
         )
     else:
         instruction = _INSTRUCTIONS.get(content_type, "").format(query=source_query)
@@ -298,14 +351,20 @@ async def generate_content(
     # introduce a spec the R-block does not carry.
     prior = (previous_content or "").strip()
     if prior and content_type in _MARKETING_TYPES:
+        tone_rules = _tone_edit_guidance(tone)
         prompt += (
             "\n\n[BÀI ĐÃ VIẾT — CẦN CHỈNH SỬA]\n"
             f"{prior}\n\n"
             f"YÊU CẦU CHỈNH SỬA: {source_query}\n"
-            "- Sửa đúng bài trên theo yêu cầu, giữ nguyên sản phẩm và giọng văn.\n"
-            "- Chỉ xuất nội dung đã chỉnh, không giải thích thêm.\n"
-            "- Không thêm thông số mới, không bịa giá; chỉ dùng dữ kiện trong "
-            "ngữ cảnh đã duyệt."
+            f"GIỌNG VĂN CỦA LƯỢT NÀY: {tone_label}\n"
+            "- Sửa đúng bài trên theo yêu cầu, giữ nguyên sản phẩm, biến thể, "
+            "số liệu và mọi điều kiện đã xác minh trong bài cũ.\n"
+            "- Nếu yêu cầu chỉnh sửa có nói độ dài hoặc số câu, bài sau chỉnh "
+            "phải bám theo đúng độ dài/số câu đó.\n"
+            f"- Giọng văn bắt buộc của bài sau chỉnh: {tone_label}. Giọng của "
+            "bài cũ chỉ giữ khi yêu cầu chỉnh sửa không đổi giọng.\n"
+            f"{tone_rules}\n"
+            "- Chỉ xuất nội dung đã chỉnh, không giải thích thêm."
         )
 
     # ---- 4. Call LLM --------------------------------------------------

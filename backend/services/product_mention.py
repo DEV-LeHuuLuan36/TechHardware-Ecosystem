@@ -23,6 +23,8 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
+from services.assistant_turn.intents import strip_diacritics as _strip_diacritics
+
 #: A hit this weak is treated as "no match" rather than a candidate.
 _MIN_ACCEPTABLE_SCORE = 1
 
@@ -68,6 +70,93 @@ class ProductMentionResult:
     detail: str = ""
 
 
+#: Request/instruction words that may surround a product name in a
+#: Marketing brief. A window (opening/closing, style/format, CTA) adds
+#: no catalogue signal, so removing it cannot hide a real match. Stored
+#: diacritics-stripped and lower-cased so matching stays O(1).
+_INSTRUCTION_WORDS_RAW: tuple[str, ...] = (
+    # verbs / campaign nouns
+    "viet", "vung", "soan", "tao", "lam", "dung", "bieu", "dat",
+    "bai", "post", "dang", "quang", "ba", "cao", "mo", "ta", "mota",
+    "gioi", "thieu", "noi", "nhap", "khai", "cap", "nhat", "xuat",
+    "chat", "khoang", "khuc",
+    # request phrasing
+    "cho", "ve", "san", "pham", "cua", "nhom", "hang", "mau", "ma",
+    "vai", "can", "muon", "hay", "vui", "long", "giup", "toi", "anh",
+    "chi", "em", "minh", "shop", "anh",
+    # adjectives / adverbs that decorate the ask
+    "hoan", "chinh", "day", "du", "ngan", "gon", "dep", "tuy",
+    "tieng", "mot", "hai", "dai", "them", "co", "dau", "ket", "thuc",
+    "xac", "minh", "tim", "hieu", "nhu", "theo", "tinh", "huong",
+    "dien", "thoi", "trang", "sac", "dung", "luong", "mang", "tai",
+    "pin", "nhanh", "ban", "giu", "nguyen", "moi", "con",
+    "cau", "rut", "nhe", "dau", "cac", "diem", "loi",
+    "vao", "roi", "va", "duoc", "cua", "them",
+)
+
+#: Multi-word phrases removed before the word filter runs.
+_INSTRUCTION_PHRASES_RAW: tuple[str, ...] = (
+    "viet mot bai", "viet bai", "bai viet", "mot bai marketing",
+    "bai marketing", "bai dang", "mo ta san pham", "mo ta",
+    "bai viet hoan chinh", "hoan chinh", "viet day du",
+    "co mo dau", "mo dau", "co ket thuc", "ket thuc",
+    "diem noi bat", "noi bat", "loi moi", "moi tim hieu them",
+    "tim hieu them", "xac minh", "da xac minh", "duoc xac minh",
+    "gioi thieu san pham", "gioi thieu", "viet bai quang ba",
+    "bai quang ba", "bai quang cao", "cap nhat", "viet ngan gon",
+    "ngan gon", "viet gon", "viet chi tiet", "chi tiet",
+)
+
+
+def _norm_words(raw: tuple[str, ...]) -> frozenset[str]:
+    return frozenset(_strip_diacritics(w).lower() for w in raw)
+
+
+_INSTRUCTION_WORDS: frozenset[str] = _norm_words(_INSTRUCTION_WORDS_RAW)
+_INSTRUCTION_PHRASES: tuple[str, ...] = tuple(
+    _strip_diacritics(p).lower() for p in _INSTRUCTION_PHRASES_RAW
+)
+
+
+def _instruction_free_queries(text: str) -> list[str]:
+    """Return candidate product-name queries, longest run first.
+
+    Marketing briefs name the product inside a sentence. The search
+    pipeline AND-matches every token, so instruction words that are not
+    in ``FILLER_WORDS`` (``hoàn``, ``chỉnh``, ``xác``, ``mở`` …) would
+    reject a product the Sales named verbatim. Each contiguous run of
+    non-instruction words is a plausible product name; the caller tries
+    them in order and stops at the first that matches, so no run is
+    silently discarded.
+    """
+    lowered = _strip_diacritics((text or "").lower())
+    for phrase in _INSTRUCTION_PHRASES:
+        lowered = lowered.replace(phrase, " ")
+
+    words = [w for w in re.split(r"[^\w]+", lowered, flags=re.UNICODE) if w]
+    runs: list[list[str]] = [[]]
+    for w in words:
+        if w in _INSTRUCTION_WORDS:
+            if runs[-1]:
+                runs.append([])
+            continue
+        runs[-1].append(w)
+    if runs[-1]:
+        runs.append([])
+
+    # Longest first: a brand+model+storage run is the product name, a
+    # stray "câu" is not. Ties keep the original reading order.
+    ordered = sorted(
+        (r for r in runs if r), key=lambda r: (-len(r), runs.index(r))
+    )
+    out: list[str] = []
+    for run in ordered:
+        joined = " ".join(run)
+        if joined and joined not in out:
+            out.append(joined)
+    return out
+
+
 def _candidate_from_hit(hit: Any) -> ProductCandidate | None:
     doc = getattr(hit, "doc", None) or {}
     if not isinstance(doc, dict):
@@ -107,6 +196,22 @@ async def resolve_product_mention(
         from services.product_search import search_products
 
         result = await search_products(repo, query, limit=_MAX_CANDIDATES)
+        if not getattr(result, "items", None):
+            # A Marketing request is a brief wrapped around a product
+            # name ("viết bài cho <tên>, có mở đầu và lời mời").
+            # The search AND-matches every token, so any brief word
+            # missing from FILLER_WORDS zeroes the result even though
+            # the product is named verbatim. Retry on each
+            # instruction-free run, longest first, before declaring
+            # not_found.
+            for retry in _instruction_free_queries(query):
+                if retry == query:
+                    continue
+                result = await search_products(
+                    repo, retry, limit=_MAX_CANDIDATES
+                )
+                if getattr(result, "items", None):
+                    break
     except Exception as exc:  # noqa: BLE001 - any repo fault is "unavailable"
         return ProductMentionResult(status="data_unavailable", detail=str(exc))
 

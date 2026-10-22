@@ -821,6 +821,15 @@ _SPEC_UNIT_ALTS = "|".join(
     sorted(_SPEC_UNIT_KINDS, key=lambda s: -len(s))
 )
 
+#: Same set minus the two screen units that need their own boundary
+#: treatment (``inch`` is a word; the inch MARK is not).
+_SPEC_UNIT_WORD_ALTS = "|".join(
+    sorted(
+        (u for u in _SPEC_UNIT_KINDS if u not in ('"', "inch")),
+        key=lambda s: -len(s),
+    )
+)
+
 #: Network-generation tokens ("3G", "4G", "5G") look like a number
 #: plus the gram unit to the spec regex below. They are named tech,
 #: never a weight, so the numeric pass must skip them.
@@ -833,8 +842,16 @@ _SPEC_NUMERIC_RE = re.compile(
     r"(?<![\w/])"
     r"(?P<num>\d{1,3}(?:[.,]\d{3})*(?:[.,]\d+)?|\d+(?:[.,]\d+)?)"
     r"\s*"
-    r"(?P<unit>" + _SPEC_UNIT_ALTS + r")"
-    r"\b",
+    # ``inch`` needs a trailing word boundary, but the inch MARK ("")
+    # cannot take one: ``\b`` is defined between a word and a non-word
+    # character, and a quote is non-word on BOTH sides, so ``6.83\"
+    # matched nothing and every inch-mark size was reported fabricated.
+    # So the boundary is applied per-branch: word-like units keep ``\b``,
+    # the quote does not.
+    r"(?:(?P<unit_word>" + _SPEC_UNIT_WORD_ALTS + r")\b"
+    r"|(?P<unit_quote>\")"
+    r"|(?P<unit_inch>inch\b)"
+    r")",
     re.IGNORECASE,
 )
 
@@ -857,8 +874,16 @@ _IP_RATING_RE = re.compile(
 #: match "iPhone 18" (iPhone is a brand, not a spec).
 _SPEC_NAMED_TECH_RE = re.compile(
     r"\b(?:Wi-?Fi|Bluetooth|USB(?:-C)?|Thunderbolt|HDR(?:10\+)?|5G|4G|3G|NFC|"
-    r"MagSafe|PCIe(?:-Gen)?|HDMI)\s*"
-    r"(?:[A-Z0-9]+(?:[.\-][A-Z0-9]+)*)?",
+    r"MagSafe|PCIe(?:-Gen)?|HDMI)"
+    # A version suffix may be glued, hyphenated, or space-separated
+    # ("Wi-Fi 7", "USB-C 3.2", "Bluetooth 5.3"). When the suffix is a
+    # CAPACITY it belongs to a different spec, so it must not be absorbed:
+    # "5G 256GB" is a network token plus a storage token. Gluing them
+    # produced one bogus spec ("5g256gb") that no product field contains,
+    # so a valid product name was flagged as fabricated. When nothing
+    # follows, the bare network token still matches.
+    r"(?:[-.\s]?(?!\d{1,4}\s*(?:GB|TB|MB)\b)"
+    r"[A-Z0-9]+(?:[.\-][A-Z0-9]+)*(?![A-Za-z0-9]))?",
     re.IGNORECASE,
 )
 
@@ -889,6 +914,14 @@ def _normalize_spec_value(num: str, unit: str) -> str:
     # IP rating: just return "ip" (the digits are the value, "IP" is the unit).
     if unit.lower() == "ip":
         return "ip"
+
+    # Screen size: the catalogue stores ``6.83" AMOLED 120Hz`` while the
+    # answer may write ``6.83 inch`` or ``6,83 inch``. Both notations mean
+    # the same diagonal, so they must collapse to one key or the validator
+    # reports a real, on-source size as fabricated.
+    _screen = unit.strip().lower()
+    if _screen in ('"', "”", "''", "inch", '"', "in"):
+        unit = "inch"
 
     # Detect a thousands-separator pattern ("5.000" / "5,000") vs a
     # decimal pattern ("6.3" / "5,5").
@@ -990,13 +1023,29 @@ def _render_spec_value(value: str, unit: str) -> str:
     return f"{v}{unit}"
 
 
+def _match_unit(m: re.Match[str]) -> str:
+    """Return the unit captured by ``_SPEC_NUMERIC_RE``.
+
+    The regex splits the unit across three alternatives (word units,
+    the inch mark, the word "inch") because only the first can carry a
+    trailing ``\\b``. Callers read the unit through this helper so they
+    do not have to know that split.
+    """
+    return (
+        m.group("unit_word")
+        or m.group("unit_quote")
+        or m.group("unit_inch")
+        or ""
+    )
+
+
 def _extract_spec_tokens(text: str) -> list[dict[str, str]]:
     """Return ``[{raw, value, unit, kind}]`` for every spec-like token in text."""
     out: list[dict[str, str]] = []
     seen: set = set()
     for m in _SPEC_NUMERIC_RE.finditer(text):
         num = m.group("num")
-        unit = m.group("unit")
+        unit = _match_unit(m)
         # "5G" / "4G" / "3G" are network generations, not weights. The
         # named-tech pass below owns them; treating them as grams made
         # the scrubber rewrite "5G" with unrelated gram values.
@@ -1073,7 +1122,7 @@ def _verified_subnorms(value: str) -> set[str]:
         if not part:
             continue
         for m in _SPEC_NUMERIC_RE.finditer(part):
-            num, unit = m.group("num"), m.group("unit")
+            num, unit = m.group("num"), _match_unit(m)
             if unit.lower() == "g" and _NETWORK_TOKEN_RE.fullmatch(m.group(0).strip()):
                 continue
             norm = _normalize_spec_value(num, unit)
@@ -1253,6 +1302,13 @@ def _candidate_specs_for_products(
             continue
         bag = per_product.setdefault(sid, set())
         raw_list = per_product_raw.setdefault(sid, [])
+        # The product's OWN name is a legitimate source. "Redmi Note 15 Pro
+        # 5G 256GB" states the network and the capacity, but the R-block
+        # ``specs{...}`` blob carries neither, so the writer's faithful
+        # restatement of the name was flagged as fabricated. Only tokens
+        # inside THIS product's name count — another product's name can
+        # never legitimise a spec here.
+        bag.update(_verified_subnorms(m_name.group("name")))
         for sp in _parse_specs_from_r_text(chunk):
             unit = sp.get("unit", "") or ""
             value = sp.get("value", "")
@@ -1770,11 +1826,37 @@ def _reply_has_zero_money_when_f_has_numbers(
         )
     )
 
-def _format_fblock_as_answer(f_block_text: str) -> str:
-    """Format the F-block facts as a clean Vietnamese answer.
+def _strip_audit_bracket(text: str) -> str:
+    """Drop the trailing ``[product × rule]`` audit tag from a fact line."""
+    return re.sub(r"\s*\[[^\[\]]*×[^\[\]]*\]\s*$", "", text).strip()
 
-    Used when the LLM reply is unusable (FALLBACK guard fired) so the
-    user still gets an answer grounded in the Rule Engine.
+
+#: Internal section banner, e.g. "--- TỒN KHO ---". Matched so the header
+#: never reaches the customer.
+_FBLOCK_SECTION_RE = re.compile(r"^[-=*]{2,}\s*(.+?)\s*[-=*]{2,}$")
+
+
+def _collect_fblock_lines(f_block_text: str) -> list[str]:
+    """Return the fact lines of an F-block, minus banners and audit tags."""
+    out: list[str] = []
+    for raw in (f_block_text or "").strip().splitlines():
+        ln = raw.strip()
+        if not ln or _FBLOCK_SECTION_RE.match(ln):
+            continue
+        if ln.startswith("[SỰ KIỆN ĐÃ XÁC MINH"):
+            continue
+        out.append(_strip_audit_bracket(ln))
+    return [ln for ln in out if ln]
+
+
+def _format_fblock_as_answer(f_block_text: str) -> str:
+    """Render verified F-block facts as a short, plain Vietnamese answer.
+
+    Used when the LLM reply is unusable (FALLBACK guard fired). No second
+    LLM call: the Rule Engine facts are already verified, so we only
+    strip the internal markers (banner, ``--- SECTION ---`` headers and
+    ``[product × rule]`` audit brackets) and drop the per-product
+    bookkeeping lines the customer never asked for.
     """
     if not f_block_text:
         return (
@@ -1782,17 +1864,25 @@ def _format_fblock_as_answer(f_block_text: str) -> str:
             "(Ollama offline hoặc quá timeout). "
             "Sales vui lòng tra cứu trực tiếp trong kho tri thức."
         )
-    lines = f_block_text.strip().splitlines()
-    # Strip the F-block banner, the rule lines and every nested section
-    # header ("--- BẢO HÀNH ---", "--- TỒN KHO ---", "--- GIÁ & CHIẾT
-    # KHẤU ---"). Leaving them shows internal labels to the customer.
-    body_lines = [
-        ln.strip() for ln in lines[1:]
-        if ln.strip() and not re.match(r"^[-=*]{2,}.*[-=*]{2,}$", ln.strip())
-    ]
-    if not body_lines:
-        return f_block_text
-    return "\n".join(body_lines)
+
+    kept: list[str] = []
+    for ln in _collect_fblock_lines(f_block_text):
+        # "Thành tiền N sp" repeats the unit price on every line; for a
+        # 1-unit lookup it adds nothing the price line has not said.
+        if re.match(r"^Thành tiền\s+1\s+sp\b", ln):
+            continue
+        kept.append(ln)
+
+    if not kept:
+        # Only bookkeeping lines survived — nothing verified to say.
+        return (
+            "Dữ liệu tra cứu chưa đủ để trả lời câu hỏi này. "
+            "Sales vui lòng kiểm tra trực tiếp trong kho tri thức."
+        )
+
+    lines = ["Thông tin đã xác minh từ hệ thống:", ""]
+    lines.extend(f"- {ln}" for ln in kept)
+    return "\n".join(lines)
 
 # ---------------------------------------------------------------------------
 # Rule 3 - 'chua co can cu day du'
@@ -1929,6 +2019,22 @@ def validate_answer(
     # placeholders that render the paragraph unreadable.
     corrected = _consolidate_sentinel_placeholders(corrected)
 
+    # Durations inferred from a wattage have no source field, so BR-09
+    # cannot see them; strip them explicitly.
+    corrected, duration_drops = _scrub_derived_durations(corrected)
+    for clause in duration_drops:
+        findings.append(
+            ValidationFinding(
+                rule=RULE_HALLUCINATED_SPEC,
+                reason=(
+                    "thời lượng sạc/pin suy diễn từ công suất, không có "
+                    "trong nguồn nên đã bị xóa"
+                ),
+                original_value=clause,
+                snippet=clause,
+            )
+        )
+
     # Rule 3 — empty citations
     no_cite = _detect_no_citation_warning(
         answer=corrected,
@@ -2038,6 +2144,46 @@ def validate_answer(
 # Sentinel value written by the spec scrubber. Must match the fallback
 # used in _detect_hallucinated_specs.
 _SENTINEL = "[chưa có trong hệ thống]"
+
+#: A duration the model derived from a wattage ("sạc 45W" -> "sạc đầy
+#: trong 30 phút"). No source carries charging time, so any such figure
+#: is inferred, never verified — BR-09 only inspects spec tokens and
+#: cannot see it. The match is kept to the CLAUSE carrying the duration
+#: (from the previous comma/separator up to the sentence end) so the
+#: verified "sạc nhanh 45W" fact survives.
+_DERIVED_DURATION_RE = re.compile(
+    r"(?:(?<=^)|(?<=[,;.])|^)([^,;.\n]{0,70}?"
+    r"\b\d{1,3}\s*(?:ph[uú]t|minutes?|gi[oờ]|hours?)\b"
+    r"[^,;.\n]{0,50})",
+    re.IGNORECASE,
+)
+
+
+def _scrub_derived_durations(text: str) -> tuple[str, list[str]]:
+    """Remove charging/battery durations derived from a wattage.
+
+    Marketing copy turned "sạc nhanh 45W" into "sạc đầy pin chỉ trong
+    thời gian ngắn" and, when it used a number, into "30 phút". The
+    catalogue has no charging-time field, so the number is unsourced.
+    Only the clause holding the duration is dropped — the verified wattage
+    and the rest of the sentence stay untouched.
+    """
+    if not text:
+        return text, []
+    dropped: list[str] = []
+
+    def _sub(m: re.Match[str]) -> str:
+        clause = m.group(1).strip()
+        dropped.append(clause)
+        return " "
+
+    cleaned = _DERIVED_DURATION_RE.sub(_sub, text)
+    # Tidy only the seam the substitution left behind.
+    cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
+    cleaned = re.sub(r"\s+([.,;:!?])", r"\1", cleaned)
+    cleaned = re.sub(r",(\s*[.;:!?])", r"\1", cleaned)
+    cleaned = re.sub(r",\s*$", ".", cleaned)
+    return cleaned, dropped
 
 
 def _strip_diacritics(s: str) -> str:

@@ -45,6 +45,13 @@ class ContextBuildOptions:
     #: Set by the assistant orchestrator after consulting the
     #: conversation state. Pure extractor cannot decide this safely.
     is_followup_budget: bool = False
+    #: Budget agreed on earlier turns that this query does not restate
+    #: ("Trong mức đó, tôi ưu tiên pin…"). Filled in only for a value
+    #: the extractor left empty, so a budget stated in THIS query wins.
+    #: Without it the collector filters on no budget at all and the
+    #: R-block widens to whatever the price range happens to match.
+    budget_min_override: Optional[int] = None
+    budget_max_override: Optional[int] = None
 
 async def _load_snapshot() -> Dict[str, Any]:
     snapshot = await knowledge_builder.get_latest()
@@ -156,6 +163,12 @@ async def build_context(options: ContextBuildOptions) -> ContextBuild:
     # entities so the collector's budget-filter path sees it.
     if options.is_followup_budget:
         entities.is_followup_budget = True
+    # Fill in the budget agreed on an earlier turn, but only where this
+    # query states nothing — a range typed now must win.
+    if options.budget_min_override is not None and entities.budget_min is None:
+        entities.budget_min = options.budget_min_override
+    if options.budget_max_override is not None and entities.budget_max is None:
+        entities.budget_max = options.budget_max_override
     if not entities.has_signal:
         build = _NO_DATA_build(options.query)
         build.build_latency_ms = int((time.perf_counter() - t0) * 1000)

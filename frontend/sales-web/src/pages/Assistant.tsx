@@ -153,6 +153,35 @@ interface MarketingProductOption {
 }
 
 /**
+ * True when ``draftId`` is a row that really exists in
+ * ``generated_contents`` and can therefore be patched or rated.
+ *
+ * The Marketing greeting short-circuits in the backend and answers with
+ * the sentinel id ``marketing_greeting`` instead of creating a draft
+ * row. It is truthy, so a plain ``!draftId`` check would let the
+ * thumbs-up call ``/content/consult/marketing_greeting/feedback`` and
+ * take a 404. Anything without that prefix is treated as a real row.
+ */
+function hasPersistedDraft(draftId: string | undefined | null): boolean {
+  return !!draftId && !draftId.startsWith('marketing_');
+}
+
+/**
+ * True when a turn has a server-side row its rating can be stored on.
+ *
+ * QA ratings key off the persisted ``message_id``; content / marketing
+ * ratings key off the draft row. Marketing prompt-only turns (greeting,
+ * "which product?") satisfy neither, so the thumbs are hidden instead
+ * of being rendered as a control that can only fail.
+ */
+function canRateTurn(turn: ChatTurn): boolean {
+  if (turn.kind === 'qa') {
+    return turn.role === 'assistant' && !!turn.data?.message_id;
+  }
+  return turn.role === 'assistant' && hasPersistedDraft(turn.draftId);
+}
+
+/**
  * Turn a Marketing product-resolution failure into a conversation turn.
  *
  * The server refuses to guess: an ambiguous mention comes back with the
@@ -168,9 +197,17 @@ function readMarketingProductBlock(
   // The backend wraps every error in the unified envelope, so the
   // marketing detail lives under ``error.detail`` — not directly
   // under ``data.detail``. Read both so a 422 from either shape
-  // still reaches the candidate chips.
+  // still reaches the candidate chips. A plain-string detail arrives
+  // in ``error.message`` instead, so it is accepted here too —
+  // otherwise that 422 is misread as a transport fault.
   const detail =
     e?.response?.data?.error?.detail ?? e?.response?.data?.detail;
+  const reason =
+    typeof detail === 'object' && detail !== null
+      ? (detail as { reason?: string }).reason
+      : typeof detail === 'string'
+        ? detail
+        : e?.response?.data?.error?.message;
 
   if (status === 503) {
     return {
@@ -178,15 +215,21 @@ function readMarketingProductBlock(
       options: [],
     };
   }
-  if (status !== 422 || typeof detail !== 'object' || detail === null) return null;
+  if (status !== 422) return null;
 
-  const reason = (detail as { reason?: string }).reason;
   if (reason === 'marketing_product_not_found') {
     return { message: t('assistant.marketingProductNotFound'), options: [] };
   }
+  if (reason === 'marketing_topic_required') {
+    return { message: t('assistant.marketingTopicRequired'), options: [] };
+  }
   if (reason !== 'marketing_product_ambiguous') return null;
 
-  const raw = Array.isArray((detail as { candidates?: unknown }).candidates)
+  const raw = Array.isArray(
+    typeof detail === 'object' && detail !== null
+      ? (detail as { candidates?: unknown }).candidates
+      : undefined,
+  )
     ? ((detail as { candidates: unknown[] }).candidates as Array<{
         id?: string;
         name?: string;
@@ -850,7 +893,7 @@ export const Assistant: React.FC = () => {
 
     // QA needs a server-side message_id; drafts need a saved draftId.
     // Without either we cannot persist the rating.
-    if (isContentMarketingTurn(turn) && !draftId) {
+    if (isContentMarketingTurn(turn) && !hasPersistedDraft(turn.draftId)) {
       setTurns((prev) => {
         const next = [...prev];
         const current = next[turnIdx];
@@ -926,7 +969,8 @@ export const Assistant: React.FC = () => {
 
   const saveDraft = async (turnIdx: number) => {
     const turn = turns[turnIdx];
-    if (!turn || !isContentMarketingTurn(turn) || !turn.draftId) return;
+    if (!turn || !isContentMarketingTurn(turn)) return;
+    if (!hasPersistedDraft(turn.draftId)) return;
     setTurns((prev) => {
       const next = [...prev];
       const current = next[turnIdx];
@@ -1135,7 +1179,13 @@ export const Assistant: React.FC = () => {
                     <span className="px-2 py-0.5 rounded-full bg-th-surface-2 text-th-text-muted border border-th-border">
                       {t(toneLabelKey(contentTone))}
                     </span>
-                    {turn.contentFinal && turn.contentFinal !== turn.contentGenerated && (
+                    {/* "user edited" only when a draft exists AND differs from the
+                        AI text. A prompt-only turn (greeting, product
+                        question) has no draft, so comparing the two
+                        would falsely label it as user-edited. */}
+                    {turn.contentGenerated &&
+                      turn.contentFinal &&
+                      turn.contentFinal !== turn.contentGenerated && (
                       <span className="px-2 py-0.5 rounded-full bg-th-success/10 text-emerald-300 border border-emerald-500/30">
                         {t('assistant.userDraftBadge')}
                       </span>
@@ -1229,7 +1279,13 @@ export const Assistant: React.FC = () => {
                       );
                     })()}
 
-                    <div className="flex items-center gap-1">
+                    {/* Rating needs a real persisted row. A Marketing prompt-only turn
+                        (greeting, or a "which product?" question) has no
+                        draft, so a rating could never be stored — the
+                        button is hidden rather than shown as a dead
+                        control that reports a failure. */}
+                    {canRateTurn(turn) && (
+                      <div className="flex items-center gap-1">
                       <button
                         type="button"
                         onClick={() => submitFeedback(idx, 'up')}
@@ -1266,7 +1322,8 @@ export const Assistant: React.FC = () => {
                       {turn.feedback === 'failed' && (
                         <span className="text-[11px] text-th-danger-text">{t('assistant.feedbackFailed')}</span>
                       )}
-                    </div>
+                      </div>
+                    )}
 
                     {/* Source arrow. Hidden for answers that carry no
                         citation metadata at all (e.g. a bare greeting). */}
@@ -1302,11 +1359,15 @@ export const Assistant: React.FC = () => {
                       </button>
                     )}
 
-                    {isContentMarketingTurn(turn) && (
+{isContentMarketingTurn(turn) && (
                       <>
                         {/* Copy already lives on the row above, next to the
                             thumbs, so there is no separate button here. */}
-                        {turn.draftId && (
+                        {/* Edit/Save need a REAL persisted draft. The
+                            greeting reply carries a sentinel id that is not
+                            a row in ``generated_contents``, so it must not
+                            offer save — it would PATCH a missing id. */}
+                        {hasPersistedDraft(turn.draftId) && (
                           turn.isEditing ? (
                             <>
                               <button

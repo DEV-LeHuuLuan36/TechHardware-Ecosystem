@@ -129,6 +129,18 @@ _POLICY_SNAPSHOT_MISSING_EXCERPT = (
 )
 
 
+#: Function-ish words that must never be used as the "không có sản
+#: phẩm cho …" hint — they are not a product name.
+_BUDGET_NOUN_STOPWORDS = frozenset({
+    "các", "cho", "có", "dưới", "giá", "mua", "máy", "nào", "này",
+    "tầm", "tối", "đa", "đến", "điện", "thoại", "trong", "từ", "tìm",
+    "tất", "cả", "với", "không", "trên", "vậy", "rồi", "để", "là",
+    "một", "những", "cần", "giúp", "tôi", "bạn", "nếu", "sản", "phẩm",
+    "loại", "dòng", "pin", "ưu", "tiên", "chọn", "con", "thế", "sao",
+    "bao", "nhiêu", "đây", "kia", "gì", "máy", "trong", "đồ", "anh",
+})
+
+
 def _format_policy_tiers_excerpt(tiers: list[dict[str, Any]]) -> str:
 
 
@@ -1628,6 +1640,19 @@ async def _run_ask_pipeline(
         if b.lower() not in (kw.lower() for kw in product_keywords_override):
             product_keywords_override.append(b)
 
+    # fix — carry the brand agreed on an earlier listing turn into THIS
+    # turn's query BEFORE ``build_context``. "Vậy tăng lên tối đa 8
+    # triệu." names no brand, so the collector saw a brandless,
+    # category-less budget query and answered with whatever fitted the
+    # price (an unrelated Samsung charger, Xiaomi phones). Mutating
+    # ``resolution`` alone is too late — it happens after the build.
+    if state.active_brand and not resolution.brand and not resolution.product:
+        resolution.brand = state.active_brand
+        if state.active_brand.lower() not in (
+            kw.lower() for kw in product_keywords_override
+        ):
+            product_keywords_override.append(state.active_brand)
+
     # is_followup_budget decision: bypass the budget filter ONLY
     # when the active product is still in the current session AND
     # the query is a short confirmative price question. See
@@ -1663,6 +1688,11 @@ async def _run_ask_pipeline(
                     else payload.product_keywords
                 ),
                 is_followup_budget=is_followup_budget,
+                # Budget agreed earlier ("tăng lên tối đa 8 triệu"
+                # then "trong mức đó…"). Filled in only where this
+                # query states nothing, so a range typed now wins.
+                budget_min_override=state.budget_min,
+                budget_max_override=state.budget_max,
             )
         )
     except SnapshotNotBuilt as exc:
@@ -1702,16 +1732,16 @@ async def _run_ask_pipeline(
     # storage / color fields.
     entities = extract_entities(effective_query)
 
-    # Carry the brand from the previous listing turn into this one when
-    # the user only adjusts the budget ("Vậy tăng lên tối đa 8 triệu").
-    # The raw query names no brand, so without this the turn widens to the
-    # whole catalogue and answers with another brand's phones. A brand
-    # stated in THIS query always wins; we only fill a gap.
-    if state.active_brand and not resolution.brand and not resolution.product:
-        resolution.brand = state.active_brand
-        # A budget-only follow-up refines the previous listing instead of
-        # starting a new one, so it stays on the listing path rather than
-        # falling through to a catalogue-wide LLM call.
+    # ``resolution.brand`` was already back-filled from ``state`` before
+    # ``build_context`` so the collector could filter on it. Only the
+    # listing-path upgrade is left: a budget-only follow-up refines the
+    # previous listing instead of starting a new one, so it stays on the
+    # deterministic listing path rather than a catalogue-wide LLM call.
+    if (
+        state.active_brand
+        and resolution.brand == state.active_brand
+        and not resolution.product
+    ):
         if not resolution.is_listing and (
             entities.budget_min is not None or entities.budget_max is not None
         ):
@@ -1926,14 +1956,17 @@ async def _run_ask_pipeline(
     # Master context §5 requires this to happen in CODE, not in
     # the prompt, so the LLM never sees an out-of-budget context
     # it could turn into a fake quote.
-    # EXCEPTION: when the resolver says this is a brand/listing
-    # question, the deterministic Stage 4 path is the better
-    # answer source — it knows the brand even when the
-    # collector's R-block is empty.
-    _skip_budget_lockdown = (
+    # EXCEPTION: only when a DETERMINISTIC branch will actually answer
+    # this turn — a brand question, or a brand listing. Those read the
+    # catalogue directly and report "không có mẫu nào trong khoảng giá"
+    # when the budget filter emptied the set. Every other shape (e.g.
+    # "tìm Xiaomi dưới 8 triệu", where ``resolution.product`` is just
+    # the brand word) falls through to the LLM, and an empty R-block
+    # there means the model would invent a product — so the lockdown
+    # must fire.
+    _skip_budget_lockdown = bool(
         resolution.is_brand_question
-        or resolution.is_listing
-        or (resolution.brand and resolution.product)
+        or (resolution.is_listing and resolution.brand)
     )
     if not _skip_budget_lockdown:
         if bool(getattr(build, "budget_no_match", False)):
@@ -1955,48 +1988,56 @@ async def _run_ask_pipeline(
             )
             # Find a brand / category hint so the "không có" message
             # is meaningful. Priority:
-            #   1. product_keywords (the user named the product family
+            #   1. the resolver's brand / product phrase — it is what
+            #      the user actually asked for, and it stays correct
+            #      when the R-block is empty
+            #   2. product_keywords (the user named the product family
             #      explicitly: "iPhone 18 Pro Max", "OPPO Find X8")
-            #   2. document segments whose title contains one of the
+            #   3. document segments whose title contains one of the
             #      product keywords (skip generic "Chung" / overview
             #      pages and skip policy segments)
-            #   3. anything document-y, then product, then policy
             brand_hint = ""
+            for cand in (resolution.product, resolution.brand):
+                if cand and str(cand).strip():
+                    brand_hint = str(cand).strip()
+                    break
             # product_keywords often contains brand AND model fragments
             # ("iphone", "18", "pro", "max"). The brand fragments alone
             # are not useful as a "không có sản phẩm" hint. We only want
             # a hint that names the product family / line.
-            for kw in (entities.product_keywords or []):
-                if not kw or len(kw) < 4:
-                    continue
-                if kw.lower() in {
-                    # brand names — too generic
-                    "iphone", "ipad", "galaxy", "xiaomi", "oppo",
-                    "vivo", "honor", "huawei", "pixel", "apple",
-                    "samsung", "redmi", "poco", "realme", "find",
-                    "reno", "surface", "macbook",
-                    # model suffix fragments — too generic
-                    "pro", "max", "plus", "ultra", "mini", "lite",
-                    "edge", "note", "fe", "neo", "active", "titan",
-                }:
-                    continue
-                brand_hint = kw
-                break
             if not brand_hint:
-                for st_pref in ("doc", "document", "product", "policy"):
-                    for seg in build.segments:
-                        t = getattr(seg, "title", None) or ""
-                        st = str(getattr(seg, "source_type", None) or "")
-                        if st != st_pref or not t:
-                            continue
-                        # Skip generic overview titles that have no
-                        # value as a brand hint.
-                        if t.strip().lower() in {"chung", "tổng quan"}:
-                            continue
-                        brand_hint = t
-                        break
-                    if brand_hint:
-                        break
+                for kw in (entities.product_keywords or []):
+                    if not kw or len(kw) < 4:
+                        continue
+                    if kw.lower() in {
+                        # brand names — too generic
+                        "iphone", "ipad", "galaxy", "xiaomi", "oppo",
+                        "vivo", "honor", "huawei", "pixel", "apple",
+                        "samsung", "redmi", "poco", "realme", "find",
+                        "reno", "surface", "macbook",
+                        # model suffix fragments — too generic
+                        "pro", "max", "plus", "ultra", "mini", "lite",
+                        "edge", "note", "fe", "neo", "active", "titan",
+                    }:
+                        continue
+                    brand_hint = kw
+                    break
+            if not brand_hint:
+                # Last resort: the noun the user typed themselves. The
+                # retrieved segment titles are NOT safe here — they
+                # describe whatever the retriever happened to match
+                # ("Galaxy S30 dưới 1 triệu" picked up an "iPhone 18"
+                # page), naming a product the customer never asked about.
+                for m in re.finditer(
+                    r"\b[A-Za-zÀ-ỹ][\wÀ-ỹ-]*"
+                    r"(?:\s+(?:Pro|Max|Plus|Ultra|Mini|Lite))?\b",
+                    payload.query,
+                ):
+                    cand = m.group(0).strip()
+                    if len(cand) < 4 or cand.lower() in _BUDGET_NOUN_STOPWORDS:
+                        continue
+                    brand_hint = cand
+                    break
             hint_text = f" cho {brand_hint}" if brand_hint else ""
             answer = (
                 f"Hiện chưa có sản phẩm{hint_text} nào trong khoảng giá "

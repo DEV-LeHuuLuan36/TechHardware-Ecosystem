@@ -139,6 +139,7 @@
     "labelTargetProduct": "Target product",
     "marketingProductAmbiguous": "Which product should this be written for?",
     "marketingProductNotFound": "No matching product in the system yet.",
+    "marketingTopicRequired": "Which product should this be written for? Please enter a product name.",
     "marketingProductLookupFailed": "Could not reach the product data. Please try again.",
     "specWarnings": "Spec warnings",
     "aiDraftBadge": "AI draft",

@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence
 
 from bson import ObjectId
 
@@ -65,6 +65,43 @@ class PriceListRepository(BaseRepository):
         async for doc in cursor:
             return self._convert_id(doc)
         return None
+
+    async def get_active_by_variant_sku(
+        self,
+        *,
+        product_id: str,
+        variant_skus: Sequence[str],
+        as_of: datetime,
+    ) -> Dict[str, Dict[str, Any]]:
+        """Return ``{variant_sku: row}`` for in-window Approved PriceLists.
+
+        ``get_active`` collapses a whole product to ONE row, so a product
+        whose variants carry different prices (e.g. ``iPhone 17 Pro
+        256GB``: 34.990.000 vs 41.490.000đ) would keep only the newest
+        row and lose the promo for the other variants. F-block rendering
+        is per-variant, so it needs every in-window row keyed by SKU.
+        When a SKU has several rows the newest ``created_at`` wins,
+        mirroring ``get_active``.
+        """
+        skus = [s for s in (variant_skus or []) if s]
+        if not skus:
+            return {}
+        cursor = self.collection.find({
+            "product_id": product_id,
+            "variant_sku": {"$in": skus},
+            "status": "Approved",
+            "effective_from": {"$lte": as_of},
+            "$or": [
+                {"effective_to": None},
+                {"effective_to": {"$gt": as_of}},
+            ],
+        }).sort("created_at", -1)
+        out: Dict[str, Dict[str, Any]] = {}
+        async for doc in cursor:
+            sku = doc.get("variant_sku")
+            if sku and sku not in out:
+                out[str(sku)] = self._convert_id(doc)
+        return out
 
     async def set_status(
         self,
