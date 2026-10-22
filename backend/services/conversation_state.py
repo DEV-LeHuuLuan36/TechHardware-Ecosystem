@@ -72,6 +72,9 @@ class ConversationState:
         "confirmed_storage",
         "confirmed_color",
         "pending_clarification",
+        "pending_brand",
+        "budget_min",
+        "budget_max",
         "snapshot_version",
         "last_turn_kind",
         "created_at",
@@ -100,6 +103,17 @@ class ConversationState:
         # active product's variant list if candidate_variants is
         # empty).
         self.pending_clarification: Optional[str] = None
+        # Brand the assistant asked about but could not resolve yet
+        # ("OPPO dòng nào ok nhất?" → ask for the criteria). The next
+        # turn keeps this brand so the follow-up stays on topic.
+        self.pending_brand: Optional[str] = None
+        # Budget the user last stated, in VND. "Có OPPO nào tầm 5 triệu"
+        # then "tăng lên tối đa 8 triệu" then "trong mức đó, ưu tiên pin"
+        # must all keep the ceiling — the follow-ups name no money of their
+        # own, so it would otherwise be lost and turn 3 would list phones
+        # far above the agreed limit.
+        self.budget_min: Optional[int] = None
+        self.budget_max: Optional[int] = None
         self.snapshot_version: int = 0
         # "ask" | "stock" | "warranty" | "compatibility" | "accessory"
         # — what the user was asking about in the previous turn. Used
@@ -122,6 +136,9 @@ class ConversationState:
             "confirmed_storage": self.confirmed_storage,
             "confirmed_color": self.confirmed_color,
             "pending_clarification": self.pending_clarification,
+            "pending_brand": self.pending_brand,
+            "budget_min": self.budget_min,
+            "budget_max": self.budget_max,
             "snapshot_version": int(self.snapshot_version or 0),
             "last_turn_kind": self.last_turn_kind,
             "created_at": self.created_at or datetime.utcnow(),
@@ -142,6 +159,9 @@ class ConversationState:
         st.confirmed_storage = doc.get("confirmed_storage")
         st.confirmed_color = doc.get("confirmed_color")
         st.pending_clarification = doc.get("pending_clarification")
+        st.pending_brand = doc.get("pending_brand")
+        st.budget_min = doc.get("budget_min")
+        st.budget_max = doc.get("budget_max")
         st.snapshot_version = int(doc.get("snapshot_version") or 0)
         st.last_turn_kind = doc.get("last_turn_kind")
         st.created_at = doc.get("created_at")
@@ -530,6 +550,10 @@ async def update_state_from_turn(
     pending_clarification: Optional[str],
     last_turn_kind: Optional[str],
     snapshot_version: int,
+    pending_brand: Optional[str] = None,
+    active_brand: Optional[str] = None,
+    budget_min: Optional[int] = None,
+    budget_max: Optional[int] = None,
 ) -> ConversationState:
     """Persist the per-turn state into the conversation row."""
     if active_product:
@@ -541,11 +565,24 @@ async def update_state_from_turn(
         state.active_model_family = active_product.get("model_family")
         variants = _variants_of_product(active_product)
         state.candidate_variants = variants
+    elif active_brand is not None:
+        # Listing turns ("Có OPPO nào tầm 5 triệu?") never pick a single
+        # product, so active_product stays None — but the brand the user
+        # asked about must survive so a budget-only follow-up ("tăng lên
+        # tối đa 8 triệu") keeps the same brand instead of widening to
+        # the whole catalogue.
+        state.active_brand = active_brand
     if confirmed_storage is not None:
         state.confirmed_storage = confirmed_storage
     if confirmed_color is not None:
         state.confirmed_color = confirmed_color
     state.pending_clarification = pending_clarification
+    if pending_brand is not None:
+        state.pending_brand = pending_brand
+    if budget_min is not None:
+        state.budget_min = budget_min
+    if budget_max is not None:
+        state.budget_max = budget_max
     state.last_turn_kind = last_turn_kind
     state.snapshot_version = int(snapshot_version or 0)
     state.updated_at = datetime.utcnow()

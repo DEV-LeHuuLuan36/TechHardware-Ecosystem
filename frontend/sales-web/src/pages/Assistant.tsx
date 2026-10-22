@@ -1,4 +1,4 @@
-﻿import React, {
+import React, {
   useCallback,
   useEffect,
   useMemo,
@@ -7,6 +7,9 @@
 } from 'react';
 import {
   Check,
+  Check as CheckIconData,
+  ChevronDown,
+  ChevronUp,
   ClipboardCopy,
   Eye,
   Loader2,
@@ -20,8 +23,21 @@ import {
   ThumbsUp,
   X,
 } from 'lucide-react';
+import { MorphIcon } from 'morphicons/react';
+import {
+  Check as CheckIconNode,
+  ClipboardCopy as ClipboardCopyNode,
+  Send as SendIconNode,
+  Square as SquareIconNode,
+} from 'lucide';
+
+// MorphIcon needs icon *data* (IconNode), not lucide-react components.
+const SendIcon = SendIconNode;
+const SquareIcon = SquareIconNode;
+const CopyIcon = ClipboardCopyNode;
+const CopiedIcon = CheckIconNode;
 import { useLocation, useNavigate } from 'react-router-dom';
-import { assistantAPI, contentAPI, getErrorMessage, marketingAPI } from '../services/api';
+import { assistantAPI, contentAPI, getErrorMessage, getRetryAfterSeconds, historyAPI, marketingAPI } from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import { useTranslation } from '../context/I18nContext';
 import type {
@@ -30,7 +46,7 @@ import type {
 } from '../types';
 import { CitationPanel } from '../components/CitationPanel';
 import { ContextViewer } from '../components/ContextViewer';
-import { ModeBadge, NoDataBanner } from '../components/ModeBadge';
+import { NoDataBanner } from '../components/ModeBadge';
 import FunctionMenu, {
   type AssistantFunction,
   type ContentTone,
@@ -54,6 +70,9 @@ type ChatTurn =
       data?: AssistantAskResponse;
       feedback?: 'up' | 'down' | 'sending' | 'failed' | null;
       citations?: AssistantCitation[];
+      /** Mongo message id, present on restored assistant turns so the
+       *  feedback buttons still target the right answer. */
+      message_id?: string | null;
     }
   | {
       kind: 'content' | 'marketing';
@@ -88,6 +107,11 @@ const MARKETING_POST_TYPE = 'marketing_post' as const;
  *  decide reply / bulk quote / CSKH script from the message. */
 const CUSTOMER_REPLY_TYPE = 'customer_reply' as const;
 
+/** Session-scoped pointer to the conversation this tab is in, so a
+ *  reload or a revisit reopens the same thread. "New conversation"
+ *  clears it. */
+const ACTIVE_CONVERSATION_KEY = 'th_active_conversation';
+
 /** The three voices both drafting functions share. */
 const TONE_OPTIONS: Array<{ value: ContentTone; labelKey: string }> = [
   { value: 'friendly', labelKey: 'assistant.toneFriendly' },
@@ -107,6 +131,18 @@ function parseModeFromUrl(value: string | null): AssistantFunction {
 
 function isContentMarketingTurn(turn: ChatTurn): turn is Extract<ChatTurn, { kind: 'content' | 'marketing' }> {
   return turn.kind === 'content' || turn.kind === 'marketing';
+}
+
+/** Last article the backend actually produced, used as the base for a revision.
+ *  Returns '' when the newest marketing turn is still a confirmation prompt. */
+function findLastMarketingArticle(turns: ChatTurn[]): string {
+  for (let i = turns.length - 1; i >= 0; i -= 1) {
+    const turn = turns[i];
+    if (turn.kind !== 'marketing' || turn.role !== 'assistant') continue;
+    const draft = turn.contentGenerated || '';
+    return draft;
+  }
+  return '';
 }
 
 /** One real catalogue product the Sales can confirm. Marketing uses this
@@ -129,7 +165,12 @@ function readMarketingProductBlock(
   t: (key: string, fallback?: string) => string,
 ): { message: string; options: MarketingProductOption[] } | null {
   const status = e?.response?.status;
-  const detail = e?.response?.data?.detail;
+  // The backend wraps every error in the unified envelope, so the
+  // marketing detail lives under ``error.detail`` — not directly
+  // under ``data.detail``. Read both so a 422 from either shape
+  // still reaches the candidate chips.
+  const detail =
+    e?.response?.data?.error?.detail ?? e?.response?.data?.detail;
 
   if (status === 503) {
     return {
@@ -240,6 +281,12 @@ export const Assistant: React.FC = () => {
   const [contentTone, setContentTone] = useState<ContentTone>('friendly');
 
   const [turns, setTurns] = useState<ChatTurn[]>([]);
+  // Mirrors ``turns`` so async senders can read the current list without
+  // re-creating their callback on every keystroke.
+  const turnsRef = useRef<ChatTurn[]>(turns);
+  useEffect(() => {
+    turnsRef.current = turns;
+  }, [turns]);
   const [input, setInput] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [viewerMessageId, setViewerMessageId] = useState<string | null>(null);
@@ -256,6 +303,10 @@ export const Assistant: React.FC = () => {
   // the Sales confirms one.
   const [marketingRetryTopic, setMarketingRetryTopic] = useState('');
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const messagesRef = useRef<HTMLDivElement | null>(null);
+  /** Set by _scrollToBottom when the operator just sent something, so a
+   *  brand-new answer always scrolls even from a mid-history position. */
+  const forceScrollRef = useRef(false);
 
   // ---- Composer internals -------------------------------------------------
   /** Auto-growing textarea (grows to ~160px, then scrolls internally). */
@@ -265,6 +316,9 @@ export const Assistant: React.FC = () => {
   const [functionMenuOpen, setFunctionMenuOpen] = useState(false);
   const [copyError, setCopyError] = useState<string | null>(null);
   const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
+  /** Index of the answer whose source panel is expanded. Only one is open
+   *  at a time and opening one never affects the others. */
+  const [sourcesOpenIdx, setSourcesOpenIdx] = useState<number | null>(null);
   /** True while an IME (Vietnamese Telex / English) is composing - Enter
    *  must insert a newline instead of submitting until composition ends. */
   const composingRef = useRef(false);
@@ -284,14 +338,22 @@ export const Assistant: React.FC = () => {
         (marketingSlot.request as unknown as { sourceQuery?: string } | null)?.sourceQuery ??
         null);
 
-  // Scroll to the newest turn when the conversation changes or a slot is
-  // streaming. Deliberately NOT fired on mount: that is what used to clip
-  // the empty-state guidance on short conversations.
+  // Auto-scroll to the newest turn — but ONLY when the operator is
+  // already reading near the bottom, or just asked something. A new token
+  // must never yank someone who scrolled up to re-read an older answer.
+  // Deliberately not fired on mount: that used to clip the empty-state
+  // guidance on short conversations.
   const firstRenderRef = useRef(true);
   useEffect(() => {
     if (firstRenderRef.current) {
       firstRenderRef.current = false;
       return;
+    }
+    const box = messagesRef.current;
+    if (forceScrollRef.current) {
+      forceScrollRef.current = false;
+    } else if (box && box.scrollHeight - box.scrollTop - box.clientHeight > 160) {
+      return; // Reading history — leave the viewport alone.
     }
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
   }, [turns, isRunning]);
@@ -366,12 +428,124 @@ export const Assistant: React.FC = () => {
     setClarificationData(null);
     setSuggestionNonce((n) => n + 1);
     setMode('qa');
+    try {
+      // Drop the pointer too: otherwise a reload would re-open the chat
+      // the user just asked to abandon.
+      sessionStorage.removeItem(ACTIVE_CONVERSATION_KEY);
+    } catch {
+      // Storage unavailable (private mode): in-memory state still reset.
+    }
+  }, [newChatNonce]);
+
+  // Reopen the conversation this browser tab was last in. The turns and
+  // the state (active product, confirmed storage/colour, pending
+  // clarification) both come from the server, so a reload or a revisit
+  // continues the same thread instead of starting a blank one.
+  const [restoreFailed, setRestoreFailed] = useState(false);
+  // One restore attempt per mount. The token guards against a late
+  // response from an older attempt overwriting a newer one.
+  const restoreRunRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (newChatNonce || restoreRunRef.current) return;
+    let saved: string | null = null;
+    try {
+      saved = sessionStorage.getItem(ACTIVE_CONVERSATION_KEY);
+    } catch {
+      return;
+    }
+    if (!saved) return;
+    restoreRunRef.current = saved;
+    historyAPI
+      .restore(saved)
+      .then((res) => {
+        if (restoreRunRef.current !== saved) return;
+        const data = res.data as {
+          turns?: Array<{
+            role: string; text: string; message_id?: string | null;
+            outcome?: string | null; mode?: string | null;
+          }>;
+          state?: {
+            pending_clarification?: string | null;
+            last_turn_kind?: string | null;
+            candidate_variants?: Array<{
+              variant_sku?: string; storage?: string; color?: string;
+              price?: number; stock_qty?: number;
+            }>;
+          };
+        };
+        const restoredTurns = (data.turns || []).map(
+          (t): ChatTurn =>
+            t.role === 'user'
+              ? { kind: 'qa', role: 'user', content: t.text }
+              : {
+                  kind: 'qa',
+                  role: 'assistant',
+                  content: t.text,
+                  message_id: t.message_id,
+                } as ChatTurn,
+        );
+        setTurns(restoredTurns);
+        setConversationId(saved);
+        // The pending question (storage or colour) survives the reload, so
+        // the Sales still sees which attribute the thread is waiting for.
+        const pending = data.state?.pending_clarification;
+        if (pending) {
+          setClarificationData({
+            field: pending,
+            reason: '',
+            candidates: (data.state?.candidate_variants || []).map((c) => ({
+              variant_sku: c.variant_sku || '',
+              storage: c.storage || '',
+              color: c.color || '',
+              price: c.price,
+              stock_qty: c.stock_qty,
+            })),
+          });
+        } else {
+          setClarificationData(null);
+        }
+        setRestoreFailed(false);
+      })
+      .catch(() => {
+        if (restoreRunRef.current !== saved) return;
+        // The conversation is gone or not ours: start clean rather than
+        // leaving a dangling id that every next turn would carry.
+        setRestoreFailed(true);
+        try {
+          sessionStorage.removeItem(ACTIVE_CONVERSATION_KEY);
+        } catch {
+          // ignore
+        }
+      });
   }, [newChatNonce]);
 
   const stopRunning = () => {
     if (mode === 'qa') actions.cancel(RUN_SLOT_KEYS.assistant);
     else actions.cancel(RUN_SLOT_KEYS.marketing);
   };
+
+  // A suggestion chip fills the composer so the Sales can read and edit
+  // it. It never sends on its own: sending stays an explicit action.
+  // An existing unsent draft is appended to rather than discarded, so a
+  // half-written question is never silently destroyed.
+  const [draftAppendNotice, setDraftAppendNotice] = useState(false);
+  const applySuggestion = useCallback((text: string) => {
+    const suggestion = text.trim();
+    if (!suggestion) return;
+    setInput((prev) => {
+      const draft = prev.trim();
+      if (!draft) return suggestion;
+      setDraftAppendNotice(true);
+      return `${draft}\n${suggestion}`;
+    });
+    requestAnimationFrame(() => textareaRef.current?.focus());
+  }, []);
+
+  useEffect(() => {
+    if (!draftAppendNotice) return;
+    const timer = window.setTimeout(() => setDraftAppendNotice(false), 4000);
+    return () => window.clearTimeout(timer);
+  }, [draftAppendNotice]);
 
   // ---- QA send ----
   const sendQa = async (text: string) => {
@@ -382,6 +556,9 @@ export const Assistant: React.FC = () => {
 
     const started = actions.begin(RUN_SLOT_KEYS.assistant, { query } as AssistantChatRequest);
     if (!started) return;
+    // A freshly sent question always pulls the view to the bottom, even
+    // when the operator had scrolled up to re-read an older answer.
+    forceScrollRef.current = true;
     setTurns((prev) => [...prev, { kind: 'qa', role: 'user', content: query }]);
     try {
       const res = await assistantAPI.ask(
@@ -389,7 +566,14 @@ export const Assistant: React.FC = () => {
         { signal: started.abortController.signal },
       );
       const data = res.data as AssistantAskResponse;
-      if (data.conversation_id) setConversationId(data.conversation_id);
+      if (data.conversation_id) {
+        setConversationId(data.conversation_id);
+        try {
+          sessionStorage.setItem(ACTIVE_CONVERSATION_KEY, data.conversation_id);
+        } catch {
+          // Storage unavailable: the chat still works in this tab.
+        }
+      }
       setClarificationData(data.needs_clarification || null);
 
       let enriched = data.citations || [];
@@ -426,6 +610,20 @@ export const Assistant: React.FC = () => {
         setTurns((prev) => prev.slice(0, -1));
         return;
       }
+      // A 429 is a throttle, not a missing answer. Say so (with the
+      // server's retry hint) instead of showing the generic "cannot
+      // reach backend" text, which reads like an outage.
+      const retryAfter = getRetryAfterSeconds(e);
+      if (retryAfter !== null) {
+        const msg = t(
+          'assistant.rateLimited',
+          'Bạn hỏi hơi nhanh. Vui lòng thử lại sau {n} giây.',
+        ).replace('{n}', String(retryAfter));
+        setError(msg);
+        actions.fail(RUN_SLOT_KEYS.assistant, msg);
+        setTurns((prev) => prev.slice(0, -1));
+        return;
+      }
       const detail = getErrorMessage(e, t('errors.unknown'));
       setError(
         t('assistant.connectionErrorPrefix', 'Không thể kết nối backend: {detail}').replace(
@@ -453,12 +651,19 @@ export const Assistant: React.FC = () => {
 
     const isMarketing = mode === 'marketing';
     const slotKey = isMarketing ? RUN_SLOT_KEYS.marketing : RUN_SLOT_KEYS.assistant;
+    // A revision ("rút gọn", "đổi giọng") edits the article already on
+    // screen, so the client hands that text to the server instead of
+    // asking for a brand-new draft.
+    const previousArticle = isMarketing
+      ? findLastMarketingArticle(turnsRef.current)
+      : '';
     const reqPayload: ContentConsultRequest | MarketingConsultRequest = isMarketing
       ? ({
           contentType: MARKETING_POST_TYPE,
           productId: confirmedProductId,
           topic: query,
           tone: contentTone,
+          previousContent: previousArticle || undefined,
         } as MarketingConsultRequest)
       : ({
           contentType: CUSTOMER_REPLY_TYPE,
@@ -468,6 +673,7 @@ export const Assistant: React.FC = () => {
 
     const started = actions.begin(slotKey, reqPayload as unknown as AssistantChatRequest);
     if (!started) return;
+    forceScrollRef.current = true;
 
     setTurns((prev) => [
       ...prev,
@@ -491,6 +697,7 @@ export const Assistant: React.FC = () => {
               ...(confirmedProductId ? { product_id: confirmedProductId } : {}),
               topic: query,
               tone: contentTone,
+              ...(previousArticle ? { previous_content: previousArticle } : {}),
             }
           : {
               // "Customer reply": ask the server to read the message
@@ -560,6 +767,10 @@ export const Assistant: React.FC = () => {
       // product, so we ask the Sales instead of showing a raw error.
       const marketingBlock = readMarketingProductBlock(e, t);
       if (marketingBlock) {
+        // The slot must be released here. Leaving it in progress makes
+        // ``runStore.begin`` refuse every later attempt, so the Sales
+        // could never confirm one of the offered candidates.
+        actions.fail(slotKey, '');
         setTurns((prev) => [
           ...prev,
           {
@@ -805,6 +1016,10 @@ export const Assistant: React.FC = () => {
 
   const functionMenuLabels = useMemo(
     () => ({
+      qa: {
+        label: t('assistant.functionQa'),
+        desc: t('assistant.functionDescQa'),
+      },
       reply: {
         label: t('assistant.modeCustomerReply'),
         desc: t('assistant.functionDescCustomerReply'),
@@ -814,7 +1029,6 @@ export const Assistant: React.FC = () => {
         desc: t('assistant.functionDescMarketing'),
       },
       toneLabel: t('assistant.functionMenuLabel'),
-      clearLabel: t('assistant.functionMenuClear'),
       tones: TONE_OPTIONS.map((o) => ({
         value: o.value,
         label: t(o.labelKey),
@@ -827,6 +1041,7 @@ export const Assistant: React.FC = () => {
     <div className="assistant-viewport">
       {/* ---- Messages: blends into the page background, centred column ---- */}
       <div
+        ref={messagesRef}
         className="assistant-messages"
         data-testid="assistant-messages"
         role="log"
@@ -864,9 +1079,9 @@ export const Assistant: React.FC = () => {
                     <button
                       key={i}
                       type="button"
-                      onClick={() => sendQa(s)}
+                      onClick={() => applySuggestion(s)}
                       disabled={isRunning}
-                      className="text-xs bg-th-surface-1 hover:bg-th-surface-2 hover:text-th-text text-th-text-muted border border-th-border-strong rounded-full px-3.5 py-2 transition-all disabled:opacity-50 cursor-pointer text-left"
+                      className="text-xs bg-th-surface-1 hover:bg-th-surface-2 hover:text-th-text text-th-text-muted border border-th-border-strong rounded-full px-3.5 py-2 transition-colors disabled:opacity-50 cursor-pointer text-left"
                     >
                       {s}
                     </button>
@@ -892,19 +1107,16 @@ export const Assistant: React.FC = () => {
                       'w-full max-w-[95%] sm:max-w-[92%] text-[15px] text-th-text'
                 }
               >
-                {turn.role === 'assistant' && turn.data && (
-                  <div className="mb-2 flex items-center gap-2 flex-wrap">
-                    <ModeBadge mode={turn.data.mode} outcome={turn.data.outcome} compact />
-                    {turn.data.outcome === 'CORRECTED' &&
-                      turn.data.corrected_fields &&
-                      turn.data.corrected_fields.length > 0 && (
-                        <span className="text-[11px] text-th-text-muted">
-                          {t('assistant.correctedNotice', 'Đã sửa {n} số liệu cho khớp')
-                            .replace('{n}', String(turn.data.corrected_fields.length))}
-                        </span>
-                      )}
-                  </div>
-                )}
+                {turn.role === 'assistant' && turn.data?.outcome === 'CORRECTED' &&
+                  turn.data.corrected_fields &&
+                  turn.data.corrected_fields.length > 0 && (
+                    <div className="mb-2 flex items-center gap-2 flex-wrap">
+                      <span className="text-[11px] text-th-text-muted">
+                        {t('assistant.correctedNotice', 'Đã sửa {n} số liệu cho khớp')
+                          .replace('{n}', String(turn.data.corrected_fields.length))}
+                      </span>
+                    </div>
+                  )}
 
                 {isContentMarketingTurn(turn) && turn.role === 'assistant' && (
                   <div className="mb-2 flex items-center gap-2 flex-wrap text-[10px]">
@@ -963,10 +1175,6 @@ export const Assistant: React.FC = () => {
 
                 {turn.role === 'assistant' && turn.kind === 'qa' && turn.data?.outcome === 'NO_DATA' && <NoDataBanner />}
 
-                {turn.role === 'assistant' && turn.kind === 'qa' && turn.citations && turn.citations.length > 0 && (
-                  <CitationPanel citations={turn.citations} />
-                )}
-
                 {turn.role === 'assistant' && (
                   <div className="mt-3 flex items-center gap-1.5 flex-wrap">
                     {/* Action row: Copy -> Helpful -> Not helpful, then the
@@ -1002,9 +1210,19 @@ export const Assistant: React.FC = () => {
                           }`}
                         >
                           {copiedIdx === idx ? (
-                            <Check className="w-3.5 h-3.5" />
+                            <MorphIcon
+                              icon={CopiedIcon}
+                              size={14}
+                              reducedMotion="user"
+                              label={t('assistant.copied')}
+                            />
                           ) : (
-                            <ClipboardCopy className="w-3.5 h-3.5" />
+                            <MorphIcon
+                              icon={CopyIcon}
+                              size={14}
+                              reducedMotion="user"
+                              label={t('assistant.copy')}
+                            />
                           )}
                           <span>{t(labelKey)}</span>
                         </button>
@@ -1049,6 +1267,40 @@ export const Assistant: React.FC = () => {
                         <span className="text-[11px] text-th-danger-text">{t('assistant.feedbackFailed')}</span>
                       )}
                     </div>
+
+                    {/* Source arrow. Hidden for answers that carry no
+                        citation metadata at all (e.g. a bare greeting). */}
+                    {turn.citations && turn.citations.length > 0 && (
+                      <button
+                        type="button"
+                        data-testid="sources-toggle"
+                        aria-expanded={sourcesOpenIdx === idx}
+                        aria-label={
+                          sourcesOpenIdx === idx
+                            ? t('citationPanel.toggleOpenLabel')
+                            : t('citationPanel.toggleLabel')
+                        }
+                        title={
+                          sourcesOpenIdx === idx
+                            ? t('citationPanel.toggleOpenLabel')
+                            : t('citationPanel.toggleLabel')
+                        }
+                        onClick={() =>
+                          setSourcesOpenIdx((prev) => (prev === idx ? null : idx))
+                        }
+                        className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
+                          sourcesOpenIdx === idx
+                            ? 'bg-th-primary-soft text-blue-300'
+                            : 'text-th-text-muted hover:bg-th-surface-2 hover:text-th-text'
+                        }`}
+                      >
+                        {sourcesOpenIdx === idx ? (
+                          <ChevronDown className="w-3.5 h-3.5" />
+                        ) : (
+                          <ChevronUp className="w-3.5 h-3.5" />
+                        )}
+                      </button>
+                    )}
 
                     {isContentMarketingTurn(turn) && (
                       <>
@@ -1122,6 +1374,22 @@ export const Assistant: React.FC = () => {
                   </div>
                 )}
 
+                {/* Source panel opens inline under its own answer only. */}
+                {turn.role === 'assistant' && sourcesOpenIdx === idx && (
+                  <div className="mt-2">
+                    {turn.citations && turn.citations.length > 0 ? (
+                      <CitationPanel citations={turn.citations} />
+                    ) : (
+                      <div
+                        data-testid="sources-empty"
+                        className="text-[11px] text-th-text-muted border-t border-th-border pt-2"
+                      >
+                        {t('citationPanel.empty')}
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 {/* Clipboard error - shown only under the turn that was clicked */}
                 {copyError && (
                   <div
@@ -1164,6 +1432,14 @@ export const Assistant: React.FC = () => {
       {error && (
         <div className="shrink-0 mb-2 rounded-xl border border-th-danger/30 bg-th-danger/10 px-4 py-2.5 text-xs text-th-danger-text">
           {error}
+        </div>
+      )}
+      {restoreFailed && (
+        <div className="shrink-0 mb-2 rounded-xl border border-th-warning/30 bg-th-warning/10 px-4 py-2.5 text-xs text-amber-200">
+          {t(
+            'assistant.restoreFailed',
+            'Không mở lại được cuộc trò chuyện cũ. Đã bắt đầu cuộc trò chuyện mới.',
+          )}
         </div>
       )}
 
@@ -1274,10 +1550,6 @@ export const Assistant: React.FC = () => {
                 setFunctionMenuOpen(false);
               }}
               onSelectTone={(next) => setContentTone(next)}
-              onClear={() => {
-                changeMode('qa');
-                setFunctionMenuOpen(false);
-              }}
               onClose={() => setFunctionMenuOpen(false)}
               anchorRef={functionTriggerRef}
             />
@@ -1313,40 +1585,50 @@ export const Assistant: React.FC = () => {
             style={{ scrollbarWidth: 'thin' }}
           />
 
-          {/* Circular primary send / stop button */}
-          {isRunning ? (
-            <button
-              type="button"
-              onClick={stopRunning}
-              data-testid="stop-btn"
-              title={t('assistant.stopTitle', 'Dừng')}
-              aria-label={t('assistant.stopTitle', 'Dừng')}
-              className="w-10 h-10 shrink-0 rounded-full bg-th-primary text-white hover:bg-th-primary-hover transition-all flex items-center justify-center cursor-pointer"
-            >
-              <Square className="w-3.5 h-3.5 fill-current" />
-            </button>
-          ) : (
-            <button
-              type="submit"
-              data-testid="send-btn"
-              disabled={!input.trim()}
-              title={t('assistant.sendTitle')}
-              aria-label={t('assistant.sendTitle')}
-              onClick={(e) => {
-                e.preventDefault();
-                if (input.trim()) send(input);
-              }}
-              className="w-10 h-10 shrink-0 rounded-full bg-th-primary text-white hover:bg-th-primary-hover disabled:bg-th-surface-2 disabled:text-th-text-faint transition-all flex items-center justify-center cursor-pointer disabled:cursor-not-allowed"
-            >
-              <Send className="w-4 h-4" />
-            </button>
-          )}
+          {/* Circular primary send / stop button — one container, the icon
+              morphs between Send and Square so the frame never jumps. */}
+          <button
+            type={isRunning ? 'button' : 'submit'}
+            data-testid={isRunning ? 'stop-btn' : 'send-btn'}
+            disabled={!isRunning && !input.trim()}
+            title={isRunning ? t('assistant.stopTitle', 'Dừng') : t('assistant.sendTitle')}
+            aria-label={isRunning ? t('assistant.stopTitle', 'Dừng') : t('assistant.sendTitle')}
+            onClick={(e) => {
+              e.preventDefault();
+              if (isRunning) {
+                stopRunning();
+                return;
+              }
+              if (input.trim()) send(input);
+            }}
+            className="w-10 h-10 shrink-0 rounded-full bg-th-primary text-white hover:bg-th-primary-hover disabled:bg-th-surface-2 disabled:text-th-text-faint transition-colors flex items-center justify-center cursor-pointer disabled:cursor-not-allowed"
+          >
+            <MorphIcon
+              icon={isRunning ? SquareIcon : SendIcon}
+              size={16}
+              strokeWidth={2}
+              reducedMotion="user"
+              label={isRunning ? t('assistant.stopTitle', 'Dừng') : t('assistant.sendTitle')}
+            />
+          </button>
         </div>
 
         {/* Hint line under the pill - subtle, never a heavy footer. */}
         {mode === 'content' && (
           <p className="mt-2 px-4 text-[11px] text-th-text-faint text-center">
             {t('assistant.replyHint')}
+          </p>
+        )}
+        {draftAppendNotice && (
+          <p className="mt-2 px-4 text-[11px] text-th-text-faint text-center">
+            {t('assistant.suggestionAppended', 'Đã thêm gợi ý vào nội dung đang soạn.')}
+          </p>
+        )}
+        {/* AI disclaimer: appears once, after the first user message of the
+            open conversation, inside the composer layout. */}
+        {turns.some((turn) => turn.role === 'user') && (
+          <p className="mt-2 px-4 text-[11px] text-th-text-faint text-center">
+            {t('assistant.disclaimer')}
           </p>
         )}
       </div>

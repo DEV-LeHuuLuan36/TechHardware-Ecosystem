@@ -6,7 +6,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set
 
 from repositories.documents import document_version_repo
 from repositories.knowledge_snapshots import knowledge_snapshot_repo
@@ -130,6 +130,7 @@ def _product_in_budget(
     budget_max: Optional[int],
     *,
     target_category_id: Optional[str] = None,
+    accepted_category_ids: Optional[Set[str]] = None,
 ) -> bool:
     """Return True when at least one variant of ``product`` falls within
     the given VND price range.
@@ -144,12 +145,18 @@ def _product_in_budget(
     the name contains "iPhone 18 Pro" and the variant price is
     under 2 triệu. The query is asking for a PHONE under 2 triệu;
     the accessory is not the answer.
+
+    ``accepted_category_ids`` carries the category-collection spellings
+    of that slug. Products store the ``categories`` row ``_id``
+    (e.g. ``6abf9f8d3d7ad2eadca96727``), so comparing against the bare
+    slug rejected every real phone and let the request fall through to a
+    hallucinating answer.
     """
     if target_category_id:
         product_cat = str(
             product.get("category_id") or product.get("category") or ""
         ).strip().lower()
-        if product_cat and product_cat != target_category_id.strip().lower():
+        if product_cat and product_cat not in accepted_category_ids:
             return False
     if budget_min is None and budget_max is None:
         return True
@@ -310,7 +317,10 @@ def _strip_diacritics(s: str) -> str:
 
     import unicodedata
     nfkd = unicodedata.normalize("NFKD", s)
-    return "".join(ch for ch in nfkd if not unicodedata.combining(ch))
+    # "đ" (U+0111) has no canonical decomposition, so NFKD leaves it
+    # intact and "den" would never match the catalogue colour "Đen".
+    out = "".join(ch for ch in nfkd if not unicodedata.combining(ch))
+    return out.replace("đ", "d").replace("Đ", "D")
 
 def _render_product_record(product: Dict[str, Any]) -> ProductRecord:
 
@@ -350,6 +360,10 @@ def _render_product_record(product: Dict[str, Any]) -> ProductRecord:
             blob_parts.append(f"{key}='{value}'")
     # Surface each distinct variant storage into the blob.
     seen_storage: set[str] = set()
+    # Variant-level specs (screen / chip / ram / camera / battery) are
+    # the product's real specifications — they live on the variant row,
+    # so they must reach the prompt or the writer has no facts to use.
+    seen_variant_spec: set[str] = set()
     for var in variants_list:
         if not isinstance(var, dict):
             continue
@@ -357,6 +371,14 @@ def _render_product_record(product: Dict[str, Any]) -> ProductRecord:
         if stor and stor not in seen_storage:
             seen_storage.add(stor)
             blob_parts.append(f"storage='{stor}'")
+        for skey, sval in (var.get("specs") or {}).items():
+            if sval is None or sval == "":
+                continue
+            tag = f"{skey}@{stor}" if stor else str(skey)
+            if tag in seen_variant_spec:
+                continue
+            seen_variant_spec.add(tag)
+            blob_parts.append(f"{skey}='{sval}'")
     specs_blob = "specs{" + ", ".join(blob_parts) + "}" if blob_parts else ""
 
     body = (
@@ -735,9 +757,41 @@ async def collect(
 
         def _match_score(p: Dict[str, Any]) -> int:
             name = str(p.get("name") or "").lower()
-            return sum(1 for k in norm_kw if k in name)
+            # Token-boundary match, not plain substring: "17" must not
+            # match "Note 17" as a prefix of a longer word, and the
+            # storage token must be a whole word too.
+            words = set(re.findall(r"\w+", name))
+            hits = 0
+            for k in norm_kw:
+                if k in words:
+                    hits += 2
+                elif any(w.startswith(k) for w in words):
+                    hits += 1
+            return hits
 
-        unique.sort(key=_match_score, reverse=True)
+        # Rank with the shared search scorer so the product the user
+        # literally named wins. Plain keyword counting ties "Xiaomi 17
+        # 256GB" with "Xiaomi Redmi Note 17 Pro 5G 256GB" because both
+        # contain the same tokens.
+        from services.product_search import (
+            _haystack_fields,
+            _score_doc,
+            tokenize,
+        )
+
+        search_tokens = tokenize(entities.raw_query or " ".join(keywords))
+        expanded_haystack = " ".join(
+            _strip_diacritics(t.lower()) for t in search_tokens.expanded_tokens
+        )
+
+        def _rank_key(p: Dict[str, Any]) -> tuple:
+            fields = _haystack_fields(p)
+            score, _sku, _cap, _col = _score_doc(
+                p, search_tokens, expanded_haystack, fields
+            )
+            return (score, _match_score(p))
+
+        unique.sort(key=_rank_key, reverse=True)
         # Budget filter: when the query carries a price range, exclude any
         # product whose ALL variant prices fall outside that range.
         # This prevents the LLM from picking a product that contradicts the
@@ -751,11 +805,22 @@ async def collect(
             target_cat = _infer_target_category_id(
                 entities.raw_query if hasattr(entities, "raw_query") else ""
             )
+            accepted_cats: Optional[Set[str]] = None
+            if target_cat:
+                from services.context_assembly.deterministic import (
+                    _resolve_category_values,
+                )
+                accepted_cats = {
+                    str(v).strip().lower()
+                    for v in await _resolve_category_values(target_cat)
+                }
+                accepted_cats.add(target_cat.strip().lower())
             budgeted = [
                 p for p in unique
                 if _product_in_budget(
                     p, entities.budget_min, entities.budget_max,
                     target_category_id=target_cat,
+                    accepted_category_ids=accepted_cats,
                 )
             ]
             # If budget filter removes everything, set the

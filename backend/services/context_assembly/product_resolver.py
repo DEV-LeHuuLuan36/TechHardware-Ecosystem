@@ -171,7 +171,7 @@ _MODEL_TAIL_RE = re.compile(
 #: Suffix-only lines that also identify a product (no leading number):
 #: "Magic V5" (HONOR), "Find X9" (OPPO), "Galaxy S26", "AirPods Pro".
 _SUFFIX_ONLY_RE = re.compile(
-    r"(?P<line>(?:Magic\s+V\d|Find\s+X\d+|Find\s+N\d+|"
+    r"(?P<line>(?:Magic\s+V\d|Find\s+X\d+(?:\s+Ultra)?|Find\s+N\d+|"
     r"Galaxy\s+(?:S|A|Z|Watch|Buds)|"
     r"AirPods(?:\s+Pro)?(?:\s+\d)?|"
     r"Galaxy\s+Buds\d*(?:\s+Pro)?|"
@@ -179,6 +179,17 @@ _SUFFIX_ONLY_RE = re.compile(
     r"Reno\s*\d+(?:\s+Pro)?|"
     r"Watch(?:\s+\d+)?|"
     r"Buds\d*(?:\s+Pro)?))",
+    re.IGNORECASE,
+)
+
+#: A Galaxy phone line carries its model number ("Galaxy S25 Ultra").
+#: The generic suffix-only pattern stops at "Galaxy S", so the product
+#: phrase lost the number and the catalogue lookup could not find the
+#: row — "Samsung Galaxy S25 Ultra bảo hành?" then answered about a
+#: sibling model instead.
+_GALAXY_MODEL_RE = re.compile(
+    r"(?P<line>Galaxy\s+(?:S|A|Z)\d{1,2}"
+    r"(?:\s+(?:Ultra|Plus|FE|Fe))?)",
     re.IGNORECASE,
 )
 
@@ -267,6 +278,19 @@ def resolve_query(query: str) -> Resolution:
     bm = _BRAND_RE.search(norm)
     if bm:
         alias_text = bm.group(0).strip().lower()
+        # A query can name two brands: "Nếu OPPO không có thì tìm
+        # Xiaomi dưới 8 triệu". The first match is the one being
+        # *discarded*, so it must not win — the brand attached to the
+        # actual search instruction is the subject of the question.
+        all_aliases = [m.group(0).strip().lower() for m in _BRAND_RE.finditer(norm)]
+        if len(all_aliases) > 1:
+            verb = re.search(
+                r"\b(?:tim|gia|chon)\s+(?P<brand>\S+)", norm
+            )
+            if verb and _strip_diacritics(verb.group("brand")) in (
+                _strip_diacritics(a) for a in all_aliases
+            ):
+                alias_text = verb.group("brand").lower()
         # Map the matched alias to its canonical brand by looking
         # it up in the alias table.
         canonical = None
@@ -324,8 +348,15 @@ def resolve_query(query: str) -> Resolution:
             tail_text = re.sub(r"^\s+", "", tail_text)
             # Suffix-only line first: "Magic V5" / "Find X9" / "Galaxy S26"
             sm = _SUFFIX_ONLY_RE.search(tail_text)
+            gm = _GALAXY_MODEL_RE.search(tail_text)
             mm = _MODEL_TAIL_RE.match(tail_text)
-            if sm:
+            if gm and (not sm or gm.group("line").lower() != sm.group("line").lower()):
+                # "Galaxy S25 Ultra" — the model number is part of the
+                # line name, so it must survive into the product phrase.
+                model_phrase = gm.group("line").strip()
+                res.model = model_phrase
+                res.product = f"{res.brand} {model_phrase}".strip()
+            elif sm:
                 # Trim the matched line so trailing storage / colour
                 # tokens do not get attached to the product name.
                 model_phrase = sm.group("line").strip()

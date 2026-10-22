@@ -76,6 +76,31 @@ export function getErrorDetail<T = unknown>(err: unknown): T | null {
   return (d ?? null) as T | null;
 }
 
+/**
+ * Seconds the server asked us to wait before retrying.
+ *
+ * 429 responses carry the wait in the standard ``Retry-After`` header
+ * and, for the assistant rate limit, in the error detail. Returns
+ * null for any other status so callers can tell "throttled" apart
+ * from "broken".
+ */
+export function getRetryAfterSeconds(err: unknown): number | null {
+  if (!err || typeof err !== 'object') return null;
+  const ax = err as AxiosError<{
+    error?: ApiErrorEnvelope & { detail?: { retry_after_seconds?: number } };
+  }>;
+  if (ax.response?.status !== 429) return null;
+  const header = ax.response.headers?.['retry-after'];
+  const raw = Array.isArray(header) ? header[0] : header;
+  const byHeader = Number.parseInt(String(raw ?? ''), 10);
+  if (Number.isFinite(byHeader) && byHeader >= 0) return byHeader;
+  const byBody = getErrorDetail<{ retry_after_seconds?: number }>(err);
+  if (typeof byBody?.retry_after_seconds === 'number') {
+    return byBody.retry_after_seconds;
+  }
+  return null;
+}
+
 // ---------------------------------------------------------------------------
 // Input normalisation (T45 §3).
 //
@@ -197,6 +222,11 @@ export const historyAPI = {
     api.get(`/history/${messageId}`),
   getTrace: (messageId: string) =>
     api.get(`/messages/${messageId}/trace`),
+  // Reopen one chat: ordered turns plus the conversation pointers
+  // (active product, confirmed storage/colour, pending clarification)
+  // so a follow-up after a reload is still understood.
+  restore: (conversationId: string) =>
+    api.get(`/conversations/${conversationId}`),
 };
 
                                                       
@@ -218,6 +248,9 @@ export const contentAPI = {
     // new simplified marketing shape:
     product_id?: string;
     topic?: string;
+    // Article from the previous turn so "rút gọn"/"đổi giọng" edits it
+    // instead of writing a new draft from scratch.
+    previous_content?: string;
     // legacy shape kept for backward compatibility:
     source_query?: string;
     tone?:

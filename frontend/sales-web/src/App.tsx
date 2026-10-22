@@ -1,7 +1,6 @@
 ﻿import React from 'react';
 import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
 import { Header } from './components/Header';
-import { Footer } from './components/Footer';
 import { AuthProvider } from './context/AuthContext';
 import { I18nProvider } from './context/I18nContext';
 import { ProtectedRoute } from './components/ProtectedRoute';
@@ -18,24 +17,19 @@ import { Login } from './pages/Login';
 
 const Shell: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   return (
-    <>
-      {/* The chat surface is exactly 100dvh: header (auto) + main (1fr).
-          The Footer is a SIBLING of this block, so it always starts
-          below the fold and only becomes reachable by scrolling the
-          document — matching the approved design where the composer is
-          the last thing visible above the fold. */}
-      <div className="shell-viewport">
-        <div className="shell-header-row">
-          <Header />
-        </div>
-        <main className="shell-main-row">
-          <ErrorBoundary>
-            <div className="shell-route">{children}</div>
-          </ErrorBoundary>
-        </main>
+    /* The chat surface owns the whole viewport: header (auto) + main (1fr).
+       There is no page footer, so the document itself never scrolls —
+       only .assistant-messages does, via the mouse wheel over it. */
+    <div className="shell-viewport">
+      <div className="shell-header-row">
+        <Header />
       </div>
-      <Footer />
-    </>
+      <main className="shell-main-row">
+        <ErrorBoundary>
+          <div className="shell-route">{children}</div>
+        </ErrorBoundary>
+      </main>
+    </div>
   );
 };
                                                                                                                                                                                                                                                                                                                                          

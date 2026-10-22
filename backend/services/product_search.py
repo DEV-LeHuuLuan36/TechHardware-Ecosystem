@@ -33,6 +33,8 @@ from config.abbreviation import (
     STORAGE_TOKENS,
 )
 
+from services.assistant_turn.variant_resolution import storage_matches
+
 
 # ---------------------------------------------------------------------------
 # Public types
@@ -51,6 +53,16 @@ class SearchTokens:
     storage_tokens: List[str] = field(default_factory=list)
     color_tokens: List[str] = field(default_factory=list)
     number_tokens: List[str] = field(default_factory=list)
+
+    #: Glued model designators ("s25", "a56", "reno16", "x9d"). The
+    #: catalogue writes them glued too, so they are matched as whole
+    #: words instead of being split into a letter plus a number.
+    model_tokens: List[str] = field(default_factory=list)
+
+    #: The query as a diacritics-stripped phrase, one word per token
+    #: the user typed. Used to score "the name starts with the query"
+    #: above "the name merely contains the query".
+    phrase: str = ""
 
 
 @dataclass
@@ -110,10 +122,52 @@ def _split_letters_and_numbers(token: str) -> List[str]:
         for f in forms:
             if low == f.lower():
                 return [token]
-    # 3. Insert space on every letter<->digit boundary, then split.
+    # 3. Network generation — keep "5G" whole. Splitting it into
+    #    ["5", "G"] makes the matcher require the bare "G" word, which
+    #    no product name carries, so "Xiaomi Redmi Note 15 Pro 5G
+    #    256GB" never matches its catalogue row.
+    if re.fullmatch(r"[345]g", low):
+        return [token]
+    # 3b. Glued model designator ("s25", "a56", "x9d"). The catalogue
+    #     writes them glued, so splitting them into a letter plus a
+    #     number made the matcher demand a bare "25" word that no
+    #     product name carries. A short letter-run therefore stays
+    #     whole, with one trailing letter dropped ("x9d" -> "x9")
+    #     because the matcher compares by prefix.
+    designator = _glued_designator(token)
+    if designator is not None:
+        return [designator]
+    # 4. Insert space on every letter<->digit boundary, then split.
     spaced = re.sub(r"([A-Za-z]+)(\d+)", r"\1 \2", token)
     spaced = re.sub(r"(\d+)([A-Za-z]+)", r"\1 \2", spaced)
     return [t for t in spaced.split(" ") if t]
+
+
+#: Letter-runs that are brand / model abbreviations. A glued token
+#: starting with one of them ("ip18") must be SPLIT, not kept whole,
+#: because the catalogue writes the expanded form ("iPhone 18").
+_ABBREV_PREFIXES = {"ip", "iph", "ifone", "sam", "ss", "mba", "mbp", "pm",
+                    "pl", "aw", "ipad", "ipd", "samsum"}
+
+#: A glued model designator: letter-run + number (+ optional trailing
+#: letter). "s25", "x9d", "reno16". Group 2 is the model number.
+_DESIGNATOR_RE = re.compile(r"([A-Za-z]{1,4})(\d{1,3})([A-Za-z]?)")
+
+
+def _glued_designator(token: str) -> Optional[str]:
+    """Return the glued model designator of ``token``, or None.
+
+    ``"S25"`` -> ``"S25"``, ``"x9d"`` -> ``"x9"``, ``"Reno16"`` ->
+    ``"Reno16"``. A token whose letter-run is a known abbreviation
+    (``"ip18"``) is left alone so the caller splits it into ``ip`` +
+    ``18``, because the catalogue writes the expanded form.
+    """
+    m = re.fullmatch(r"([A-Za-z]{1,4})(\d{1,3})([A-Za-z]?)", token)
+    if not m:
+        return None
+    if m.group(1).lower() in _ABBREV_PREFIXES:
+        return None
+    return f"{m.group(1)}{m.group(2)}"
 
 
 def _expand_token(token: str) -> Tuple[List[str], Optional[str], Optional[str]]:
@@ -164,8 +218,11 @@ def tokenize(query: str) -> SearchTokens:
     """
     raw = (query or "").strip()
     normalized = _strip_diacritics(raw)
-    # 1. Split on whitespace / common separators first.
-    coarse = re.findall(r"[A-Za-z0-9]+", raw)
+    # 1. Split on whitespace / common separators first. The pattern must
+    #    cover Vietnamese letters too — an ASCII-only class splits
+    #    "Viết" into "Vi" + "t" and "ngắn" into "ng" + "n", so the
+    #    marketing brief words survive as bogus product tokens.
+    coarse = re.findall(r"[^\W_]+", raw, flags=re.UNICODE)
     # 2. Detect storage pairs like ``256 GB`` / ``1 TB`` BEFORE we
     #    split letters<->numbers, so the canonical token survives.
     pre: List[str] = []
@@ -198,6 +255,7 @@ def tokenize(query: str) -> SearchTokens:
     expanded: List[str] = []
     storages: List[str] = []
     colors: List[str] = []
+    models: List[str] = []
     seen_exp: set = set()
     for t in kept:
         ex, st, co = _expand_token(t)
@@ -209,8 +267,15 @@ def tokenize(query: str) -> SearchTokens:
             storages.append(st)
         if co:
             colors.append(co)
+        if _glued_designator(t) is not None:
+            models.append(_strip_diacritics(t.lower()))
     # 6. Pull numeric tokens for the "whole number" matcher.
     numbers = [t for t in kept if t.isdigit()]
+    # 7. The phrase the user actually typed, normalised. Scoring uses
+    #    it to prefer "the name starts with the query" over "the name
+    #    merely contains the query" (so "iPhone 18 Pro" does not tie
+    #    with "iPhone 18 Pro Max").
+    phrase = " ".join(_strip_diacritics(t.lower()) for t in kept)
     return SearchTokens(
         raw=raw,
         normalized=normalized,
@@ -220,6 +285,8 @@ def tokenize(query: str) -> SearchTokens:
         storage_tokens=storages,
         color_tokens=colors,
         number_tokens=numbers,
+        model_tokens=models,
+        phrase=phrase,
     )
 
 
@@ -229,21 +296,26 @@ def tokenize(query: str) -> SearchTokens:
 
 
 def _haystack_fields(doc: Dict[str, Any]) -> List[Tuple[str, str]]:
-    """Return the (name, normalised) pairs we match tokens against."""
-    fields = [
-        doc.get("name") or "",
-        doc.get("model_family") or "",
-        doc.get("brand") or "",
-        doc.get("category_id") or "",
-        doc.get("sku") or "",
-        doc.get("slug") or "",
-        doc.get("short_desc") or "",
-        doc.get("description") or "",
+    """Return the (field_name, normalised_value) pairs we match tokens against.
+
+    The key is the document field name so callers can look a specific
+    field up by name; the value is the diacritics-stripped lowercase
+    text of that field.
+    """
+    fields = {
+        "name": doc.get("name") or "",
+        "model_family": doc.get("model_family") or "",
+        "brand": doc.get("brand") or "",
+        "category_id": doc.get("category_id") or "",
+        "sku": doc.get("sku") or "",
+        "slug": doc.get("slug") or "",
+        "short_desc": doc.get("short_desc") or "",
+        "description": doc.get("description") or "",
+    }
+    return [
+        (key, _strip_diacritics(str(value).lower()))
+        for key, value in fields.items()
     ]
-    out: List[Tuple[str, str]] = []
-    for f in fields:
-        out.append((f, _strip_diacritics(str(f).lower())))
-    return out
 
 
 def _variant_haystack(v: Dict[str, Any]) -> Tuple[str, Dict[str, str]]:
@@ -269,15 +341,22 @@ def _prefix_match(token: str, value: str) -> bool:
 
 
 def _number_match(token: str, fields: List[Tuple[str, str]]) -> bool:
-    """A numeric token must match the exact numeric word inside a field."""
+    """A numeric token must match the exact numeric word inside a field.
+
+    A number glued to a model prefix counts too: the catalogue writes
+    "Samsung Galaxy S25 Ultra", so the token "25" must be accepted by
+    the word "s25" — but "25" must NOT be accepted by "s26".
+    """
     if not token.isdigit():
         return False
     for _name, norm in fields:
         if not norm:
             continue
-        # Build a set of numeric words; only accept an exact match.
-        for w in re.findall(r"\b\d+\b", norm):
+        for w in re.findall(r"\b\w+\b", norm):
             if w == token:
+                return True
+            m = _DESIGNATOR_RE.fullmatch(w)
+            if m and m.group(2) == token:
                 return True
     return False
 
@@ -296,6 +375,16 @@ def _token_in_doc(token: str, fields: List[Tuple[str, str]]) -> bool:
         if len(parts) == 1:
             if any(w == token or w.startswith(token) for w in words):
                 return True
+            # A glued designator ("s25") carries the number the user
+            # typed; match it against the same glued form only, so
+            # "25" never matches "s26".
+            m = _DESIGNATOR_RE.fullmatch(token)
+            if m:
+                num = m.group(2)
+                for w in words:
+                    wm = _DESIGNATOR_RE.fullmatch(w)
+                    if wm and wm.group(2) == num and wm.group(1).lower() == m.group(1).lower():
+                        return True
             continue
         # Multi-word: slide a window of len(parts).
         for i in range(len(words) - len(parts) + 1):
@@ -430,6 +519,18 @@ def _score_doc(
     if expanded_haystack and brand_n and expanded_haystack in brand_n:
         score += 20
 
+    # The name that STARTS with the typed phrase is the one the user
+    # meant. "iPhone 18 Pro" must not tie with "iPhone 18 Pro Max",
+    # and "Samsung Galaxy S25 Ultra" must outrank "Samsung Galaxy S26
+    # Ultra" only when the digits actually agree — the AND-matcher
+    # already enforced that, so the phrase prefix only breaks ties.
+    phrase = tokens.phrase
+    if phrase and name_n:
+        if name_n == phrase:
+            score += 60
+        elif name_n.startswith(phrase + " "):
+            score += 40
+
     # Each expanded token that matched a field gets a base score.
     for t in tokens.expanded_tokens:
         diac = _strip_diacritics(t.lower())
@@ -454,7 +555,7 @@ def _score_doc(
             v_color = hay["color"]
             cap_match = (
                 not tokens.storage_tokens
-                or any(_strip_diacritics(s.lower()) == v_storage for s in tokens.storage_tokens)
+                or any(storage_matches(v_storage, s) for s in tokens.storage_tokens)
             )
             col_match = (
                 not tokens.color_tokens
@@ -492,7 +593,7 @@ def _doc_matches_all_tokens(
         ok = False
         for _raw, hay in variant_hays:
             for s in tokens.storage_tokens:
-                if _strip_diacritics(s.lower()) == hay["storage"]:
+                if storage_matches(hay["storage"], s):
                     ok = True
                     break
             if ok:
@@ -546,6 +647,10 @@ def _doc_matches_all_tokens(
             continue
         if any(_token_in_variant(diac, hay) for _raw, hay in variant_hays):
             continue
+        # A storage token names the variant by its storage part, so
+        # "256GB" matches a "12GB/256GB" variant label.
+        if any(storage_matches(hay["storage"], diac) for _raw, hay in variant_hays):
+            continue
         return False
 
     return True
@@ -579,6 +684,9 @@ async def search_products(
     expanded_haystack = " ".join(_strip_diacritics(t.lower()) for t in tokens.expanded_tokens)
 
     # Pull a candidate pool by relaxed regex against the name field.
+    # The first expanded token is the weakest filter — for a glued
+    # designator ("s25") it is the WHOLE token, so the pool keeps
+    # only the products whose name really carries that designator.
     pattern = re.escape(expanded_haystack.split(" ")[0] if expanded_haystack else raw[:3])
     if not pattern or len(pattern) < 2:
         # Pure fillers or non-Latin. Pull all up to a cap.

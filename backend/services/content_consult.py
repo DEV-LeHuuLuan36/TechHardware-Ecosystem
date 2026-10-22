@@ -215,6 +215,7 @@ async def generate_content(
     channel: str | None = None,
     context_build_id: str | None = None,
     quote_figures: dict[str, Any] | None = None,
+    previous_content: str | None = None,
 ) -> dict[str, Any]:
     """Generate one content draft.
 
@@ -290,6 +291,22 @@ async def generate_content(
     else:
         instruction = _INSTRUCTIONS.get(content_type, "").format(query=source_query)
     prompt = f"{system_prompt}\n\n[NGỮ CẢNH ĐÃ DUYỆT]\n{full_context}\n\n{instruction}"
+
+    # A follow-up like "rút gọn còn ba câu" edits the article already
+    # produced instead of writing a new one. The prior text is quoted as
+    # the thing to edit; BR-09 still applies, so a revision can never
+    # introduce a spec the R-block does not carry.
+    prior = (previous_content or "").strip()
+    if prior and content_type in _MARKETING_TYPES:
+        prompt += (
+            "\n\n[BÀI ĐÃ VIẾT — CẦN CHỈNH SỬA]\n"
+            f"{prior}\n\n"
+            f"YÊU CẦU CHỈNH SỬA: {source_query}\n"
+            "- Sửa đúng bài trên theo yêu cầu, giữ nguyên sản phẩm và giọng văn.\n"
+            "- Chỉ xuất nội dung đã chỉnh, không giải thích thêm.\n"
+            "- Không thêm thông số mới, không bịa giá; chỉ dùng dữ kiện trong "
+            "ngữ cảnh đã duyệt."
+        )
 
     # ---- 4. Call LLM --------------------------------------------------
     num_predict = _NUM_PREDICT_BY_TYPE.get(content_type, 1200)

@@ -394,6 +394,7 @@ async def create_consult(
         channel=payload.channel,
         context_build_id=payload.context_build_id,
         quote_figures=quote_figures,
+        previous_content=payload.previous_content,
     )
     return ContentConsultResponse(**result)
 

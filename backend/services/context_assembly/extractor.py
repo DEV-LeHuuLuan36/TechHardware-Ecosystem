@@ -7,12 +7,12 @@ from typing import List, Optional
 
 class IntentKind(str, Enum):
     """Why is the user asking? Drives which facts the F-block needs."""
-
     COMPATIBILITY = "compatibility"
     PRICING = "pricing"
     WARRANTY = "warranty"
     STOCK = "stock"
     ACCESSORY = "accessory"
+    CAPACITY = "capacity"
     UNKNOWN = "unknown"
 
 
@@ -34,6 +34,11 @@ class Entities:
     #: Color mentions for variant resolution. Empty when the user
     #: did not mention a color.
     colors: List[str] = field(default_factory=list)
+
+    #: True when the question asks about RAM / ROM rather than storage
+    #: size. The catalogue packs both into one storage label
+    #: ("12GB/256GB"), so the answer must know which half to report.
+    asks_memory: bool = False
 
     #: Budget constraints in VND. ``budget_min`` and ``budget_max`` are
     #: both None when the query carries no budget signal. The collector
@@ -68,6 +73,13 @@ class Entities:
             return True
         if any(i != IntentKind.UNKNOWN for i in self.intents):
             return True
+        # A bare attribute the user typed in reply to a clarification
+        # question ("256GB", "Đen") carries no keyword of its own, but
+        # it IS a routing signal: the conversation state turns it into
+        # a confirmed variant. Without this the whole Entities row is
+        # dropped and the variant resolver never sees the storage.
+        if self.storage or self.colors:
+            return True
         # A product keyword recognised by our generic-noun regex is
         # strong enough signal.
         return any(self._is_real_product_keyword(k) for k in self.product_keywords)
@@ -98,6 +110,36 @@ DIACRITICS_MAP: dict = {
     "ề": "e", "ọ": "o", "ố": "o", "ộ": "o", "ợ": "o", "ụ": "u",
     "ứ": "u", "ừ": "u", "Đ": "d", "đ": "d",
 }
+
+#: Complete Vietnamese diacritics table. Kept local (not imported from
+#: ``services.assistant_turn``) because that package imports this
+#: module back, which would create a circular import.
+_FULL_DIACRITICS_MAP: dict = {
+    "á": "a", "à": "a", "ả": "a", "ã": "a", "ạ": "a",
+    "ấ": "a", "ầ": "a", "ẩ": "a", "ẫ": "a", "ậ": "a",
+    "ắ": "a", "ằ": "a", "ẳ": "a", "ẵ": "a", "ặ": "a",
+    "â": "a", "ă": "a",
+    "é": "e", "è": "e", "ẻ": "e", "ẽ": "e", "ẹ": "e",
+    "ế": "e", "ề": "e", "ể": "e", "ễ": "e", "ệ": "e",
+    "ê": "e",
+    "í": "i", "ì": "i", "ỉ": "i", "ĩ": "i", "ị": "i",
+    "ó": "o", "ò": "o", "ỏ": "o", "õ": "o", "ọ": "o",
+    "ố": "o", "ồ": "o", "ổ": "o", "ỗ": "o", "ộ": "o",
+    "ớ": "o", "ờ": "o", "ở": "o", "ỡ": "o", "ợ": "o",
+    "ô": "o", "ơ": "o",
+    "ú": "u", "ù": "u", "ủ": "u", "ũ": "u", "ụ": "u",
+    "ứ": "u", "ừ": "u", "ử": "u", "ữ": "u", "ự": "u",
+    "ư": "u",
+    "ý": "y", "ỳ": "y", "ỷ": "y", "ỹ": "y", "ỵ": "y",
+    "đ": "d", "Đ": "d",
+}
+
+
+def _strip_diacritics(s: str) -> str:
+    """Return ``s`` with every Vietnamese diacritic removed."""
+    if not s:
+        return ""
+    return "".join(_FULL_DIACRITICS_MAP.get(ch, ch) for ch in s)
 
 
 def _strip_diacritics_local(s: str) -> str:
@@ -145,7 +187,25 @@ _PRODUCT_STOPWORDS = {
     "trong", "ngoài", "trên", "dưới", "với", "để", "khi", "nào", "sao",
     "thì", "là", "sẽ", "đã", "đang", "rất", "quá", "nhé", "ạ", "vậy",
     "ở", "đến", "từ", "nên", "thế", "thêm", "bao", "nhiêu", "gì",
+    # Capacity / memory words. "dung lượng" and "bộ nhớ" are question
+    # words, not product names — they must never reach the R-block
+    # keyword filter, or the search looks for a product called
+    # "dung lượng".
+    "dung", "lượng", "luong", "bộ", "nhớ", "nho", "ram", "rom",
+    "memory", "dungluong",
+    # Demonstratives / pronouns. "con này bao nhiêu GB?" refers to the
+    # product already in the conversation, so these words must never
+    # become a product keyword — otherwise the search looks for a
+    # product literally named "con" and reports "no data".
+    "con", "cái", "chiếc", "món", "thứ", "này", "nay", "đó", "do",
+    "nọ", "no", "kia", "ấy", "ay", "vậy", "trên", "đó",
 }
+
+#: Diacritics-stripped view of the stopword set, so an unaccented
+#: query ("con nay bao nhieu GB") filters the same tokens.
+_STOPWORDS_CANON = frozenset(
+    _strip_diacritics(w) for w in _PRODUCT_STOPWORDS
+)
 
 #: Generic product nouns — useful as fall-back keywords when no SKU is present.
 #: Covers all phone/tablet/watch/accessory brands and the colloquial
@@ -416,34 +476,82 @@ def _detect_intents(text: str) -> List[IntentKind]:
     asking about CAPACITY, not price. The bare keyword scan would
     match "bao nhiêu" in PRICING and route the question to the price
     branch. We special-case the GB / TB / MB units to suppress the
-    pricing intent whenever a capacity unit co-occurs with the
-    price-y keyword.
+    pricing intent whenever the user explicitly asks about capacity.
+
+    A storage token that merely names a variant ("iPhone 18 Pro
+    512GB bản Đen giá bao nhiêu?") is a product attribute, not a
+    capacity question, so it must NOT suppress the pricing intent.
+
+    "RAM bao nhiêu?" is the same shape: "bao nhiêu" alone means
+    money, but after a memory word it means memory size. The memory
+    words are matched as whole tokens so "ram" never fires inside
+    another word.
     """
     lowered = text.lower()
-    capacity_unit = re.search(r"\b\d{1,4}\s*(gb|tb|mb|kb)\b", lowered)
+    # Both spellings are accepted: a query typed without diacritics
+    # ("con nay bao nhieu GB") asks the same question as the accented
+    # form. The alternatives are spelled out rather than stripped,
+    # because stripping would make "sản phẩm" collide with the
+    # stock keyword "sẵn" and "OPPO" with the accessory "ốp".
     wants_capacity = bool(
         re.search(
-            r"(bao\s*nhiêu\s*(gb|tb|mb|kb)|dung\s*lượng|bộ\s*nhớ|mấy\s*gb|gb\s*nào|gb\s*bao)",
+            r"(bao\s*nhi[eê]u\s*(gb|tb|mb|kb)|dung\s*l[uượ]ong|"
+            r"b[oộ]\s*nh[oơ]|m[aấ]y\s*gb|gb\s*n[aà]o|gb\s*bao"
+            r"|\b(ram|rom)\b|memory)",
             lowered,
         )
     )
     found: List[IntentKind] = []
+    canon = _strip_diacritics(lowered)
     for intent, kws in _INTENT_KEYWORDS.items():
         for kw in kws:
-            if kw in lowered:
-                # Suppress the PRICING intent when the user is
+            # The accented form is matched verbatim; the unaccented
+            # spelling is matched on word boundaries, because a plain
+            # substring test would let "ốp" match inside "OPPO" and
+            # "sẵn" match inside "sản phẩm".
+            kw_canon = _strip_diacritics(kw)
+            if kw in lowered or (
+                kw_canon
+                and re.search(rf"(?<!\w){re.escape(kw_canon)}(?!\w)", canon)
+            ):
+                # Suppress the PRICING intent only when the user is
                 # clearly asking about capacity instead of money.
-                if intent == IntentKind.PRICING and (
-                    capacity_unit or wants_capacity
-                ) and (
-                    "gb" in lowered
-                    or "tb" in lowered
-                    or "mb" in lowered
-                ):
+                if intent == IntentKind.PRICING and wants_capacity and not _asks_price(lowered):
                     continue
                 found.append(intent)
                 break
+    # A capacity question gets its own intent so the answer can come from
+    # the catalogue instead of the model. It is additive: a question that
+    # asks for both ("dung lượng và giá") keeps PRICING as well, and the
+    # deterministic capacity branch answers the spec while the price
+    # branch still handles the money question.
+    if wants_capacity:
+        found.append(IntentKind.CAPACITY)
     return found or [IntentKind.UNKNOWN]
+
+
+def _asks_memory(text: str) -> bool:
+    """True when the question names RAM / ROM rather than storage.
+
+    The catalogue packs both memory kinds into one storage label
+    (``"12GB/256GB"``), so the answer must know which half to report.
+    """
+    return bool(re.search(r"\b(ram|rom)\b|memory", text.lower()))
+
+
+def _asks_price(lowered: str) -> bool:
+    """True when the sentence asks for money as well as a capacity.
+
+    "512GB giá bao nhiêu?" must stay a pricing question; "dung lượng bao
+    nhiêu?" must not. Only the money-bearing phrasings count.
+    """
+    return bool(
+        re.search(
+            r"(giá|tiền|nhiêu\s*tiền|nhiêu\s*xiền|chiết\s*khấu|"
+            r"khuyến\s*mãi|giảm\s*giá|báo\s*giá|thành\s*tiền)",
+            lowered,
+        )
+    )
 
 
 def _extract_product_keywords(text: str, *, exclude: Optional[List[str]] = None) -> List[str]:
@@ -457,7 +565,9 @@ def _extract_product_keywords(text: str, *, exclude: Optional[List[str]] = None)
             keywords.append(sku)
             seen.add(sku.lower())
 
-    # 2. Generic nouns.
+    # 2. Generic nouns. Matched on the original text: the pattern
+    # spells the accented forms, and stripping them would make
+    # "OPPO" collide with the accessory noun "ốp".
     for m in _GENERIC_NOUNS.finditer(text):
         kw = m.group(0).lower()
         if kw not in seen and kw not in exclude:
@@ -467,7 +577,7 @@ def _extract_product_keywords(text: str, *, exclude: Optional[List[str]] = None)
     # 3. Long tokens (model numbers, brand names).
     for token in re.findall(r"\b[A-Za-z0-9]{4,}\b", text):
         t = token.lower()
-        if t in _PRODUCT_STOPWORDS:
+        if t in _PRODUCT_STOPWORDS or _strip_diacritics(t) in _STOPWORDS_CANON:
             continue
         if t in seen or t in exclude:
             continue
@@ -520,6 +630,7 @@ def extract(query: str) -> Entities:
         raw_query=raw,
         storage=storage,
         colors=colors,
+        asks_memory=_asks_memory(raw),
         budget_min=budget_min,
         budget_max=budget_max,
         is_followup_budget=False,

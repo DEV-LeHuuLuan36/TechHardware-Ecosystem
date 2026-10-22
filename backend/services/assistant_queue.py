@@ -53,6 +53,13 @@ class AssistantQueue:
     HEARTBEAT_SECONDS: float = settings.ASSISTANT_HEARTBEAT_SECONDS
     QUEUED_TIMEOUT_SECONDS: float = 1.0
 
+    #: Grace period for a follow-up turn that arrives right after the
+    #: previous one was aborted by the client. The aborted turn needs a
+    #: moment to unwind (cancel the LLM call, release the lock) before
+    #: its slot frees up, and the new request must not be rejected just
+    #: because it arrived during that window.
+    CANCEL_GRACE_SECONDS: float = 5.0
+
     def __init__(self) -> None:
         self._lock = asyncio.Lock()
         self._waiters: list[_Waiter] = []
@@ -97,15 +104,19 @@ class AssistantQueue:
         """Run the upstream call under the global Ollama lock with heartbeats."""
 
         if self.has_user(user_id):
-            yield {
-                "type": "error",
-                "code": "ALREADY_RUNNING",
-                "message": (
-                    "User already has an active assistant request. "
-                    "Wait for it to finish before sending another."
-                ),
-            }
-            return
+            # The slot may still be held by a turn the client just
+            # aborted. Wait for it to unwind instead of rejecting the
+            # follow-up straight away.
+            if not await self._await_slot_free(user_id):
+                yield {
+                    "type": "error",
+                    "code": "ALREADY_RUNNING",
+                    "message": (
+                        "User already has an active assistant request. "
+                        "Wait for it to finish before sending another."
+                    ),
+                }
+                return
 
         waiter = _Waiter(user_id=user_id)
         self._waiters.append(waiter)
@@ -128,6 +139,7 @@ class AssistantQueue:
                 if waiter.cancelled:
                     if waiter in self._waiters:
                         self._waiters.remove(waiter)
+                    yield {"type": "cancelled", "reason": "client_disconnected"}
                     return
                 # 2. Try to acquire the lock with a short timeout so
                 #    we can poll the cancellation flag. ``wait_for``
@@ -157,6 +169,7 @@ class AssistantQueue:
             if waiter.cancelled:
                 self._lock.release()
                 acquired = False
+                yield {"type": "cancelled", "reason": "client_disconnected"}
                 return
 
             # 2. Mark this caller as active, then tell the client
@@ -232,6 +245,7 @@ class AssistantQueue:
                             await pump_task
                         except (asyncio.CancelledError, Exception):
                             pass
+                        yield {"type": "cancelled", "reason": "client_disconnected"}
                         return
 
                     pump_wait_task = asyncio.create_task(_pump_wait())
@@ -261,6 +275,7 @@ class AssistantQueue:
                                 await pump_task
                             except (asyncio.CancelledError, Exception):
                                 pass
+                        yield {"type": "cancelled", "reason": "client_disconnected"}
                         return
 
                     if hb_task in done and pump_wait_task not in done:
@@ -335,6 +350,22 @@ class AssistantQueue:
     # ------------------------------------------------------------------
     # Helpers
     # ------------------------------------------------------------------
+
+    async def _await_slot_free(self, user_id: str) -> bool:
+        """Wait until ``user_id`` no longer holds a queue slot.
+
+        A client that aborts a turn leaves the slot occupied for a
+        short while: the upstream coroutine has to be cancelled and the
+        lock released. A follow-up sent in that window must be served,
+        not rejected with ``ALREADY_RUNNING``. Returns True when the
+        slot is free (or became free within the grace period).
+        """
+        deadline = time.monotonic() + self.CANCEL_GRACE_SECONDS
+        while self.has_user(user_id):
+            if time.monotonic() >= deadline:
+                return False
+            await asyncio.sleep(0.05)
+        return True
 
     async def _wait_cancelled(self, waiter: "_Waiter") -> None:
         """Block until ``waiter.cancelled`` is set.

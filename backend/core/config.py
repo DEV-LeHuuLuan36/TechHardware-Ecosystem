@@ -91,6 +91,16 @@ class Settings(BaseSettings):
     LOGIN_FAIL_WINDOW_SECONDS: int = 15 * 60
     ASSISTANT_HEARTBEAT_SECONDS: float = 15.0
 
+    # Debug-only kill switch for load-testing: when True, /auth/login and
+    # /assistant/ask skip the in-memory rate-limit buckets. Honoured only
+    # when ENV is not "prod", so production can never be unlimited.
+    RATE_LIMIT_DISABLED: bool = False
+
+    def rate_limit_disabled(self) -> bool:
+        if self.ENV == "prod":
+            return False
+        return self.RATE_LIMIT_DISABLED
+
     # removed ADMIN_USERNAME/EMAIL/PASSWORD fields — the legacy
     # ``admin/admin123`` default account is no longer auto-seeded. Four demo
     # users (SALES/PRODUCT_ADMIN/SALES_MANAGER/SYSTEM_ADMIN) are seeded via

@@ -33,8 +33,11 @@ ABBREVIATIONS: Dict[str, List[str]] = {
     "macbook air": ["macbook air", "mba"],
     "macbook pro": ["macbook pro", "mbp"],
     "imac": ["imac"],
-    # Model family suffixes
-    "pro max": ["pro max", "promax", "pm", "ultra"],
+    # Model family suffixes. "ultra" must NOT live under "pro max":
+    # the expansion emits BOTH tokens and the AND-matcher then demands
+    # the literal words "pro max" in the catalogue name, so every
+    # "Galaxy S25 Ultra" search returned nothing.
+    "pro max": ["pro max", "promax", "pm"],
     "pro": ["pro", "professional"],
     "plus": ["plus", "pl"],
     "ultra": ["ultra"],
@@ -93,6 +96,15 @@ FILLER_WORDS: List[str] = [
     "mua", "ban", "o", "dau", "nao", "vay", "nhe", "a", "oi",
     "khach", "dat", "moi", "cu", "xin",
     "trong kho", "trong", "kho", "them",
+    # Content-brief words. A marketing request ("Viết bài ngắn quảng
+    # bá iPhone 18 Pro") is a sentence with a product name inside it,
+    # not a product name itself — these verbs / nouns must not become
+    # search tokens or the product never matches.
+    "viet", "bai", "viet bai", "bai viet",
+    "ngan", "gon", "ngan gon",
+    "quang", "ba", "quang ba", "quang cao",
+    "post", "facebook", "zalo", "tiktok", "kenh",
+    "mo ta", "mota", "cap nhat",
 ]
 
 

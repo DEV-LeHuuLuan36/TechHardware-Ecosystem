@@ -186,6 +186,8 @@ async def rate_limit_login_dep(request: Request):
 
     from fastapi import HTTPException
 
+    if settings.rate_limit_disabled():
+        return
     ip = real_client_ip(request)
     decision = await login_fail_limiter.allow(ip)
     if not decision.allowed:
@@ -230,6 +232,8 @@ async def rate_limit_assistant_dep(request: Request):
     """
     from fastapi import HTTPException
 
+    if settings.rate_limit_disabled():
+        return
     key = real_client_ip(request)
     is_tunnel = _is_tunnel_request(request)
     # Local callers bypass the hourly cap entirely.

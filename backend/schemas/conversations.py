@@ -86,6 +86,46 @@ class MessageListResponse(BaseModel):
 
 
 # ---------------------------------------------------------------------------
+# Conversation restore
+# ---------------------------------------------------------------------------
+
+class ConversationTurn(BaseModel):
+    """One replayable turn of a conversation, oldest first."""
+
+    message_id: Optional[str] = None
+    role: str  # "user" | "assistant"
+    text: str = ""
+    outcome: Optional[str] = None
+    mode: Optional[str] = None
+    snapshot_version: Optional[int] = None
+    citations: List[dict[str, Any]] = Field(default_factory=list)
+    feedback_rating: Optional[str] = None
+    created_at: Optional[datetime] = None
+
+
+class ConversationStatePayload(BaseModel):
+    """The per-conversation pointers the FE needs to continue a chat."""
+
+    active_product_id: Optional[str] = None
+    active_product_name: Optional[str] = None
+    confirmed_storage: Optional[str] = None
+    confirmed_color: Optional[str] = None
+    pending_clarification: Optional[str] = None
+    last_turn_kind: Optional[str] = None
+    candidate_variants: List[dict[str, Any]] = Field(default_factory=list)
+
+
+class ConversationRestoreResponse(BaseModel):
+    """Everything the FE needs to reopen one conversation."""
+
+    conversation_id: str
+    turns: List[ConversationTurn] = Field(default_factory=list)
+    state: ConversationStatePayload = Field(
+        default_factory=ConversationStatePayload
+    )
+
+
+# ---------------------------------------------------------------------------
                                             
 # ---------------------------------------------------------------------------
 

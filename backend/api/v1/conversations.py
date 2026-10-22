@@ -9,6 +9,9 @@ from typing import Any
 from core.rbac import Role, check_role
 from core.security import get_current_user
 from schemas.conversations import (
+    ConversationRestoreResponse,
+    ConversationStatePayload,
+    ConversationTurn,
     MessageListItem,
     MessageListResponse,
     TracePolicySnapshot,
@@ -80,6 +83,128 @@ async def get_conversation_message(
     raise HTTPException(
         status_code=status.HTTP_404_NOT_FOUND,
         detail="message_not_found",
+    )
+
+
+# ---------------------------------------------------------------------------
+# Restore  GET /conversations/{conversation_id}
+# ---------------------------------------------------------------------------
+
+@router.get(
+    "/conversations/{conversation_id}",
+    response_model=ConversationRestoreResponse,
+)
+async def restore_conversation(
+    conversation_id: str,
+    limit: int = 200,
+    current_user: dict[str, Any] = Depends(_sales_or_manager()),
+) -> ConversationRestoreResponse:
+    """Replay one conversation so the FE can rebuild the chat.
+
+    The history list (``GET /conversations``) is message-oriented and
+    newest-first, which is fine for an audit view but not for
+    reopening a chat: the FE needs the turns in order AND the
+    conversation pointers (active product, confirmed storage/colour,
+    pending clarification) so a follow-up such as "256GB" is still
+    understood.
+    """
+    from core.database import get_database
+    from services.conversation_state import ensure_owned
+
+    db = get_database()
+    if db is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="database_unavailable",
+        )
+
+    # Owner check lives in conversation_state.ensure_owned: a row owned
+    # by another Sales user resolves to None and we answer 404 so the
+    # FE cannot probe for the existence of someone else's chat.
+    state = await ensure_owned(conversation_id, current_user)
+    uid = str(
+        current_user.get("id") or current_user.get("_id") or ""
+    )
+    is_privileged = current_user.get("role") in (
+        Role.SALES_MANAGER.value, Role.SYSTEM_ADMIN.value,
+    )
+    if state is None:
+        # No state row. Fall back to a message-ownership check so a
+        # conversation whose state was pruned still restores its text.
+        owned = await db["messages"].find_one(
+            {
+                "conversation_id": conversation_id,
+                "role": "assistant",
+                **({} if is_privileged else {"user_id": uid}),
+            },
+            sort=[("created_at", -1)],
+        )
+        if owned is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="conversation_not_found",
+            )
+
+    query: dict[str, Any] = {"conversation_id": conversation_id}
+    if not is_privileged:
+        query["user_id"] = uid
+    rows = await (
+        db["messages"]
+        .find(query)
+        .sort("created_at", 1)
+        .limit(max(1, min(limit, 500)))
+        .to_list(length=max(1, min(limit, 500)))
+    )
+
+    # Only assistant rows are persisted (each carries the user query it
+    # answered), so the user side of each exchange is rebuilt from
+    # ``query`` right before its answer.
+    turns: list[ConversationTurn] = []
+    for r in rows:
+        role = str(r.get("role") or "assistant")
+        if role == "assistant":
+            asked = str(r.get("query") or "").strip()
+            if asked:
+                turns.append(ConversationTurn(
+                    role="user",
+                    text=asked,
+                    created_at=r.get("created_at"),
+                ))
+            turns.append(ConversationTurn(
+                message_id=str(r.get("id") or r.get("_id") or "") or None,
+                role="assistant",
+                text=str(r.get("content") or ""),
+                outcome=r.get("outcome"),
+                mode=r.get("mode"),
+                snapshot_version=r.get("snapshot_version"),
+                citations=list(r.get("citations") or []),
+                feedback_rating=(r.get("feedback") or {}).get("rating"),
+                created_at=r.get("created_at"),
+            ))
+        elif role == "user":
+            turns.append(ConversationTurn(
+                message_id=str(r.get("id") or r.get("_id") or "") or None,
+                role="user",
+                text=str(r.get("query") or r.get("content") or ""),
+                created_at=r.get("created_at"),
+            ))
+
+    state_payload = ConversationStatePayload()
+    if state is not None:
+        state_payload = ConversationStatePayload(
+            active_product_id=state.active_product_id,
+            active_product_name=state.active_product_name,
+            confirmed_storage=state.confirmed_storage,
+            confirmed_color=state.confirmed_color,
+            pending_clarification=state.pending_clarification,
+            last_turn_kind=state.last_turn_kind,
+            candidate_variants=list(state.candidate_variants or []),
+        )
+
+    return ConversationRestoreResponse(
+        conversation_id=conversation_id,
+        turns=turns,
+        state=state_payload,
     )
 
 

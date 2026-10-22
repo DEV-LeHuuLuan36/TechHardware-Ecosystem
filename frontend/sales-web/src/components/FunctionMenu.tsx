@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Check, ChevronRight, Megaphone, MessageSquareReply, Settings2, X } from 'lucide-react';
+import { Check, ChevronRight, Megaphone, MessageSquareReply, Search, Settings2 } from 'lucide-react';
 
 /** Function values exposed by the composer picker. `qa` is the default. */
 export type AssistantFunction = 'qa' | 'content' | 'marketing';
@@ -8,10 +8,10 @@ export type AssistantFunction = 'qa' | 'content' | 'marketing';
 export type ContentTone = 'friendly' | 'formal' | 'concise';
 
 export interface FunctionMenuLabels {
+  qa: { label: string; desc: string };
   reply: { label: string; desc: string };
   marketing: { label: string; desc: string };
   toneLabel: string;
-  clearLabel: string;
   tones: Array<{ value: ContentTone; label: string }>;
 }
 
@@ -22,8 +22,6 @@ interface FunctionMenuProps {
   tone: ContentTone;
   onSelect: (next: AssistantFunction) => void;
   onSelectTone: (tone: ContentTone) => void;
-  /** Reset to the default Q&A function (closes the menu). */
-  onClear: () => void;
   onClose: () => void;
   /** Element that opened the menu — excluded from outside-click checks. */
   anchorRef: React.RefObject<HTMLElement | null>;
@@ -33,9 +31,9 @@ const ROW_BASE =
   'w-full flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors cursor-pointer';
 
 /**
- * Function picker popover: Chức năng (reply / marketing) plus the
- * shared Giọng văn sub-menu. Plain Q&A is the default and has no row —
- * "Đặt lại mặc định" clears whatever is selected.
+ * Function picker popover with exactly three rows — Tra cứu (default),
+ * Trả lời khách hàng and Marketing. The Giọng văn sub-menu only shows
+ * for the two drafting modes.
  */
 export const FunctionMenu: React.FC<FunctionMenuProps> = ({
   labels,
@@ -43,7 +41,6 @@ export const FunctionMenu: React.FC<FunctionMenuProps> = ({
   tone,
   onSelect,
   onSelectTone,
-  onClear,
   onClose,
   anchorRef,
 }) => {
@@ -78,6 +75,12 @@ export const FunctionMenu: React.FC<FunctionMenuProps> = ({
     label: string;
     desc: string;
   }> = [
+    {
+      key: 'qa',
+      icon: Search,
+      label: labels.qa.label,
+      desc: labels.qa.desc,
+    },
     {
       key: 'content',
       icon: MessageSquareReply,
@@ -138,56 +141,43 @@ export const FunctionMenu: React.FC<FunctionMenuProps> = ({
         );
       })}
 
-      <div className="my-1.5 h-px bg-th-border" role="separator" />
-
-      {/* Giọng văn. Opens rather than toggles: on a pointer device the
-          mouseenter has already opened it by the time the click lands. */}
-      <div className="relative">
-        <button
-          type="button"
-          role="menuitem"
-          aria-haspopup="menu"
-          aria-expanded={openSubmenu === 'tone'}
-          data-testid="function-submenu-tone"
-          onClick={() => setOpenSubmenu('tone')}
-          onMouseEnter={() => setOpenSubmenu('tone')}
-          className={`${ROW_BASE} ${
-            openSubmenu === 'tone' ? 'bg-th-surface-2' : 'hover:bg-th-surface-2'
-          }`}
-        >
-          <Settings2 className="w-4 h-4 shrink-0 text-th-text-muted" />
-          <span className="flex-1 text-[13px] text-th-text">{labels.toneLabel}</span>
-          <span className="text-[11px] text-th-text-muted truncate max-w-[6.5rem]">
-            {labels.tones.find((t) => t.value === tone)?.label}
-          </span>
-          <ChevronRight className="w-3.5 h-3.5 text-th-text-muted shrink-0" />
-        </button>
-
-        {openSubmenu === 'tone' && (
-          <SubMenuList
-            options={labels.tones}
-            selected={tone}
-            onSelect={(next) => {
-              onSelectTone(next as ContentTone);
-              setOpenSubmenu(null);
-            }}
-          />
-        )}
-      </div>
-
+      {/* Giọng văn chỉ có ý nghĩa với chế độ soạn thảo. */}
       {value !== 'qa' && (
         <>
           <div className="my-1.5 h-px bg-th-border" role="separator" />
-          <button
-            type="button"
-            role="menuitem"
-            data-testid="function-clear"
-            onClick={onClear}
-            className={`${ROW_BASE} hover:bg-th-surface-2 text-th-text-muted hover:text-th-text`}
-          >
-            <X className="w-4 h-4 shrink-0" />
-            <span className="flex-1 text-[13px]">{labels.clearLabel}</span>
-          </button>
+
+          <div className="relative">
+            <button
+              type="button"
+              role="menuitem"
+              aria-haspopup="menu"
+              aria-expanded={openSubmenu === 'tone'}
+              data-testid="function-submenu-tone"
+              onClick={() => setOpenSubmenu('tone')}
+              onMouseEnter={() => setOpenSubmenu('tone')}
+              className={`${ROW_BASE} ${
+                openSubmenu === 'tone' ? 'bg-th-surface-2' : 'hover:bg-th-surface-2'
+              }`}
+            >
+              <Settings2 className="w-4 h-4 shrink-0 text-th-text-muted" />
+              <span className="flex-1 text-[13px] text-th-text">{labels.toneLabel}</span>
+              <span className="text-[11px] text-th-text-muted truncate max-w-[6.5rem]">
+                {labels.tones.find((t) => t.value === tone)?.label}
+              </span>
+              <ChevronRight className="w-3.5 h-3.5 text-th-text-muted shrink-0" />
+            </button>
+
+            {openSubmenu === 'tone' && (
+              <SubMenuList
+                options={labels.tones}
+                selected={tone}
+                onSelect={(next) => {
+                  onSelectTone(next as ContentTone);
+                  setOpenSubmenu(null);
+                }}
+              />
+            )}
+          </div>
         </>
       )}
     </div>

@@ -7,8 +7,12 @@
 html,
 body,
 #root {
-  min-height: 100vh;
-  min-height: 100dvh;
+  height: 100vh;
+  height: 100dvh;
+  /* The chat owns the viewport, so the document itself must never
+     scroll: a wheel gesture over the message list has to move the
+     list, never the page. */
+  overflow: hidden;
 }
 
 body {
@@ -28,17 +32,17 @@ body {
 
 /* ---------- Shell layout -------------------------------------------------
  *
- * The Sales Web root is a flex column. The chat surface (.shell-viewport)
- * is exactly 100dvh — header (auto) + main (1fr) — and MUST NOT shrink,
- * because the Footer is a SIBLING of that block. That keeps the footer
- * physically below the first viewport while it still exists in the DOM
- * and renders normally once the page is scrolled down.
+ * The Sales Web root is a flex column that is exactly one viewport tall:
+ * header (auto) + main (1fr). Nothing below the fold exists — there is no
+ * page footer — so the ONLY scrollable region on the page is the message
+ * list. Every flex ancestor of that list carries `min-height: 0` so the
+ * list can actually shrink below its content height and scroll.
  */
 .shell-viewport {
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
-  flex: 0 0 auto;
+  flex: 1 1 auto;
   height: 100vh;
   height: 100dvh;
   overflow: hidden;
@@ -80,13 +84,18 @@ body {
  * The chat blends into the page background (no enclosing panel border),
  * the content column is centred at 1040px, messages sit on a transparent
  * canvas, and the composer is a single rounded pill with the function
- * picker + send button INSIDE on the right.
+ * picker on the left and the send button on the right.
+ *
+ * `min-height: 0` is load-bearing on every level: without it a flex item
+ * refuses to shrink below its content, so the message list grows past the
+ * viewport and the wheel ends up scrolling the page instead of the list.
  */
 .assistant-viewport {
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
   min-height: 0;
+  flex: 1 1 0;
   height: 100%;
   width: 100%;
   max-width: 1040px;
@@ -94,18 +103,20 @@ body {
   padding: 16px;
 }
 
-/* The scroll container. `justify-content: flex-end` + `margin-top:auto`
-   on the content wrapper is what keeps a SHORT conversation pinned to
-   the bottom (composer-adjacent) without auto-scrolling: browsers only
-   clamp scroll position when the content genuinely overflows. */
+/* The scroll container — the only region on the page that scrolls.
+   `justify-content` must stay `flex-start` (the default): on a flex
+   scroll container, `flex-end` packs overflowing content toward the
+   start edge and the browser then reports `scrollHeight === clientHeight`,
+   so the wheel has nothing to scroll. The short-conversation pinning to
+   the composer comes from `margin-top: auto` on the inner wrapper alone. */
 .assistant-messages {
   flex: 1 1 0;
   min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 8px 4px 16px;
   display: flex;
   flex-direction: column;
-  justify-content: flex-end;
   gap: 20px;
   line-height: 1.6;
   margin: 0 auto;

@@ -873,6 +873,15 @@ _OVERVIEW_TOKENS = (
     "catalog có bao nhiêu", "có mấy sản phẩm", "có bao nhiêu sku",
 )
 
+#: Tokens that describe a product ATTRIBUTE (storage, RAM) rather than
+#: its identity. They are skipped when the active product's name is
+#: injected into a follow-up query: a product named "iPhone 18 Pro
+#: 256GB" would otherwise contribute a phantom "256GB" storage token
+#: that outranks the confirmed storage in the variant resolver.
+_ATTRIBUTE_TOKEN_RE = re.compile(
+    r"\d{1,4}\s*(?:gb|tb|mb|ram)\b", re.IGNORECASE
+)
+
 
 def _format_vnd(amount: Optional[int]) -> str:
     """Render a VND amount in the short user-facing form.
@@ -902,6 +911,59 @@ def _norm_lower(text: str) -> str:
     if not text:
         return ""
     return " ".join(text.lower().split())
+
+
+#: Storage / RAM suffix a catalogue name carries but a spoken phrase
+#: rarely repeats ("Xiaomi 17 256GB" vs "Xiaomi 17"). Stripped before
+#: comparing the saved product with the one the user just named.
+_NAME_SUFFIX_RE = re.compile(
+    r"\b\d+\s*(?:gb|tb|mb)\b", re.IGNORECASE,
+)
+
+
+def _product_line_key(name: Optional[str]) -> str:
+    """Normalise a product name for "is this the same product?" checks."""
+    if not name:
+        return ""
+    from services.context_assembly.product_resolver import canonical_brand
+
+    text = _NAME_SUFFIX_RE.sub(" ", str(name).lower())
+    text = _norm_lower(text)
+    # "Apple 18 pro max" and "iPhone 18 Pro Max" are the same line: the
+    # resolver writes the canonical brand into the phrase, so compare
+    # on the alias too.
+    return _norm_lower(canonical_brand(text) or text)
+
+
+def _is_topic_switch(
+    *,
+    new_brand: Optional[str],
+    new_product: Optional[str],
+    saved_brand: Optional[str],
+    saved_product: Optional[str],
+) -> bool:
+    """True when the turn names a product other than the saved one.
+
+    A different brand is conclusive. Within one brand the model line
+    decides — "Samsung Galaxy S26 Ultra" after "Samsung Galaxy S25
+    Ultra" is a new product, while "Xiaomi 17" after "Xiaomi 17
+    256GB" is the same product asked again (the confirmed storage and
+    colour must survive that).
+    """
+    saved_key = _product_line_key(saved_product)
+    new_key = _product_line_key(new_product)
+    if not new_key:
+        return False
+    if not saved_key:
+        # Older state rows carry no brand at all. A named product still
+        # counts as a switch, otherwise the stale product silently
+        # answers a question about another one.
+        return True
+    if new_key != saved_key:
+        return True
+    new_brand_key = _norm_lower(str(new_brand or ""))
+    saved_brand_key = _norm_lower(str(saved_brand or ""))
+    return bool(new_brand_key and saved_brand_key and new_brand_key != saved_brand_key)
 
 
 def _decide_is_followup_budget(
@@ -1246,6 +1308,100 @@ async def _maybe_handle_smalltalk_or_overview(
     return None
 
 
+async def _lookup_product_by_name(
+    product_repo,
+    keywords: list[str] | None,
+    raw_query: str,
+) -> dict[str, Any] | None:
+    """Find the catalogue product a question names, for the spec branches.
+
+    The R-block can be empty for a bare spec question ("Samsung Galaxy
+    S25 Ultra dung lượng bao nhiêu?"), and without a product the spec
+    branch has nothing to answer from — the turn used to fall through to
+    the warranty table. The abbreviation-aware search finds the real row
+    the Sales named; nothing is invented here.
+    """
+    from services.product_search import search_products
+
+    candidates = [k for k in (keywords or []) if k]
+    queries: list[str] = []
+    if candidates:
+        queries.append(" ".join(candidates))
+    if raw_query:
+        queries.append(raw_query)
+    for query in queries:
+        try:
+            result = await search_products(product_repo, query, limit=3)
+        except Exception:
+            continue
+        for hit in getattr(result, "items", None) or []:
+            doc = getattr(hit, "doc", None)
+            if isinstance(doc, dict) and doc.get("variants"):
+                return doc
+    return None
+
+
+async def _maybe_handle_deterministic_intent(
+    *,
+    normalized: Any,
+    resolution: Any,
+    state: Any,
+) -> Optional[tuple[Any, str]]:
+    """Return a deterministic answer for intents the LLM must not handle.
+
+    The three intents handled here are pure catalogue facts:
+
+    * ``ranking_max`` / ``ranking_min`` — "con nào đắt nhất" must be
+      answered by ranking the session catalogue, not by the model.
+    * ``brand_listing`` — "có những hãng điện thoại nào" must list only
+      the brands that own phone products in the current session.
+    * ``best_model`` / ``consult`` — "OPPO dòng nào ok nhất" carries no
+      criterion, so we ask for one instead of picking a model.
+
+    Returns ``(answer, turn_kind)`` or ``None`` when the intent is not
+    one of these.
+    """
+    from services.context_assembly.deterministic import (
+        consult_clarifying_question,
+        phone_brand_listing,
+        rank_price_extremes,
+    )
+
+    intents = list(getattr(normalized, "intents", None) or [])
+    if not intents:
+        return None
+    primary = intents[0]
+
+    if primary in ("ranking_max", "ranking_min"):
+        direction = "desc" if primary == "ranking_max" else "asc"
+        limit = int(getattr(normalized, "rank_limit", None) or 1)
+        category = getattr(normalized, "category_name", None)
+        if category == "phone":
+            category = "điện thoại"
+        det = await rank_price_extremes(
+            direction=direction,
+            brand=getattr(normalized, "brand", None),
+            category_name=category,
+            limit=limit,
+        )
+        return det, "deterministic_rank"
+
+    if primary == "brand_listing":
+        det = await phone_brand_listing()
+        return det, "deterministic_brand_listing"
+
+    if primary == "best_model":
+        brand = (
+            getattr(resolution, "brand", None)
+            or getattr(normalized, "brand", None)
+            or getattr(state, "pending_brand", None)
+        )
+        det = await consult_clarifying_question(brand=brand)
+        return det, "deterministic_clarify_need"
+
+    return None
+
+
 async def _run_ask_pipeline(
     *,
     payload: AssistantAskRequest,
@@ -1263,14 +1419,13 @@ async def _run_ask_pipeline(
         SnapshotNotBuilt,
     )
     from services.conversation_state import (
-        ClarificationNeed,
         ConversationState,
         ensure_owned,
         new_conversation_id,
-        needs_pricing_clarification,
         resolve_followup,
         update_state_from_turn,
     )
+    from services.assistant_turn.variant_resolution import resolve_variant
     from services.context_assembly.extractor import (
         IntentKind,
         extract as extract_entities,
@@ -1366,10 +1521,11 @@ async def _run_ask_pipeline(
         _topic_resolution.brand
         and _topic_resolution.product
         and state.active_product_id
-        and state.active_brand
-        and (
-            _topic_resolution.brand != state.active_brand
-            or _topic_resolution.product != state.active_product_name
+        and _is_topic_switch(
+            new_brand=_topic_resolution.brand,
+            new_product=_topic_resolution.product,
+            saved_brand=state.active_brand,
+            saved_product=state.active_product_name,
         )
     ):
         # User has explicitly moved on. Drop the old pointers.
@@ -1424,6 +1580,7 @@ async def _run_ask_pipeline(
                     t
                     and len(t) >= 3
                     and t.lower() not in effective_query.lower()
+                    and not _ATTRIBUTE_TOKEN_RE.fullmatch(t)
                 ):
                     effective_query = f"{effective_query} {t}"
 
@@ -1432,6 +1589,24 @@ async def _run_ask_pipeline(
         pid = followup_resolution["active_product_id"]
         if pid not in product_keywords_override:
             product_keywords_override.append(pid)
+
+    # ---- Stage 0.6: carry an unanswered brand into the follow-up -----
+    # "OPPO dòng nào ok nhất" makes the bot ask for the missing
+    # criteria; the user's reply ("chụp ảnh, tầm 10 triệu") names no
+    # brand at all. Without this the R-block is unfiltered, the budget
+    # filter runs catalogue-wide and the answer names a policy instead
+    # of an OPPO phone.
+    pending_brand = getattr(state, "pending_brand", None)
+    if (
+        pending_brand
+        and state.pending_clarification == "need"
+        and not resolve_query(payload.query).brand
+    ):
+        effective_query = f"{effective_query} {pending_brand}"
+        if pending_brand.lower() not in (
+            kw.lower() for kw in product_keywords_override
+        ):
+            product_keywords_override.append(pending_brand)
     # fix — when the user named a specific product in the raw query
     # (e.g. "HONOR 600 giá nhiêu"), inject the resolver's
     # canonical product phrase as a product keyword. The R-block
@@ -1526,6 +1701,120 @@ async def _run_ask_pipeline(
     # answer branch) all need access to its intents / budget /
     # storage / color fields.
     entities = extract_entities(effective_query)
+
+    # Carry the brand from the previous listing turn into this one when
+    # the user only adjusts the budget ("Vậy tăng lên tối đa 8 triệu").
+    # The raw query names no brand, so without this the turn widens to the
+    # whole catalogue and answers with another brand's phones. A brand
+    # stated in THIS query always wins; we only fill a gap.
+    if state.active_brand and not resolution.brand and not resolution.product:
+        resolution.brand = state.active_brand
+        # A budget-only follow-up refines the previous listing instead of
+        # starting a new one, so it stays on the listing path rather than
+        # falling through to a catalogue-wide LLM call.
+        if not resolution.is_listing and (
+            entities.budget_min is not None or entities.budget_max is not None
+        ):
+            resolution.is_listing = True
+    # Keep the agreed budget when this turn names none ("trong mức đó,
+    # tôi ưu tiên pin…"). A budget stated here still wins.
+    if resolution.brand or resolution.product:
+        if entities.budget_min is None:
+            entities.budget_min = state.budget_min
+        if entities.budget_max is None:
+            entities.budget_max = state.budget_max
+
+    # ---- Stage 3.5: deterministic catalogue intents ------------------
+    # "con nào đắt nhất", "có những hãng điện thoại nào" and
+    # "OPPO dòng nào ok nhất" are pure catalogue questions. They are
+    # answered from the DB so the ranking, the brand list and the
+    # missing criteria never depend on the model.
+    try:
+        from services.query_normalizer import normalize as normalize_query
+        normalized = normalize_query(
+            payload.query,
+            active_state=state.to_doc() if state else None,
+        )
+    except Exception:
+        normalized = None
+    if normalized is not None:
+        det_result = await _maybe_handle_deterministic_intent(
+            normalized=normalized,
+            resolution=resolution,
+            state=state,
+        )
+        if det_result is not None:
+            det, turn_kind = det_result
+            latency_ms = int((time.perf_counter() - t_start) * 1000)
+            det_resp = AssistantAskResponse(
+                answer=det.answer,
+                citations=[],
+                context_build_id=str(build.id or "deterministic"),
+                outcome="OK",
+                mode="FALLBACK",
+                snapshot_version=int(build.snapshot_version or 0) or 1,
+                latency_ms=latency_ms,
+                model_used=None,
+                warnings=["deterministic_answer"],
+                conversation_id=conversation_id,
+            )
+            message_id = await _persist_message(
+                user=user, payload=payload, response=det_resp,
+                conversation_id=conversation_id,
+            )
+            if message_id:
+                det_resp.message_id = message_id
+            try:
+                # A single-item ranking answer ("con nào đắt nhất") names
+                # one concrete SKU, so the follow-up must resolve to that
+                # row: "con này bao nhiêu GB?" has to answer about the
+                # product just quoted. A multi-item answer (top-3) must
+                # NOT bind to its first element — the list is not a
+                # choice the user made.
+                rank_product: Optional[Dict[str, Any]] = None
+                rank_storage: Optional[str] = None
+                rank_color: Optional[str] = None
+                if det.product_id:
+                    picked = det.picked_variant or {}
+                    rank_product = {
+                        "id": det.product_id,
+                        "_id": det.product_id,
+                        "name": det.product_name,
+                        "brand": det.brand
+                        or (det.matched_products[0].get("brand")
+                            if det.matched_products else None),
+                    }
+                    rank_storage = (
+                        str(picked.get("storage") or "") or None
+                    )
+                    rank_color = str(picked.get("color") or "") or None
+                await update_state_from_turn(
+                    state=state,
+                    raw_query=payload.query,
+                    active_product=rank_product,
+                    confirmed_storage=(
+                        rank_storage or state.confirmed_storage
+                    ),
+                    confirmed_color=(
+                        rank_color or state.confirmed_color
+                    ),
+                    pending_clarification=(
+                        "need" if turn_kind == "deterministic_clarify_need"
+                        else state.pending_clarification
+                    ),
+                    last_turn_kind=turn_kind,
+                    snapshot_version=int(build.snapshot_version or 0),
+                    pending_brand=(
+                        det.brand if turn_kind == "deterministic_clarify_need"
+                        else state.pending_brand
+                    ),
+                )
+            except Exception:
+                pass
+            yield {"type": "citations", "items": []}
+            yield {"type": "final", "response": det_resp}
+            return
+
     if build.mode == "NO_DATA" and not (
         resolution.is_brand_question
         or resolution.is_listing
@@ -1608,6 +1897,9 @@ async def _run_ask_pipeline(
                 pending_clarification=None,
                 last_turn_kind="followup_no_data",
                 snapshot_version=int(build.snapshot_version or 0),
+                active_brand=resolution.brand,
+                budget_min=entities.budget_min,
+                budget_max=entities.budget_max,
             )
         except Exception:
             pass
@@ -1733,6 +2025,9 @@ async def _run_ask_pipeline(
                     pending_clarification=None,
                     last_turn_kind="budget_no_match",
                     snapshot_version=int(build.snapshot_version or 0),
+                    active_brand=resolution.brand,
+                    budget_min=entities.budget_min,
+                    budget_max=entities.budget_max,
                 )
             except Exception:
                 pass
@@ -1798,6 +2093,7 @@ async def _run_ask_pipeline(
             pending_clarification=None,
             last_turn_kind="brand_question",
             snapshot_version=int(build.snapshot_version or 0),
+            active_brand=resolution.brand,
         )
         yield {"type": "final", "response": det_resp}
         return
@@ -1899,6 +2195,9 @@ async def _run_ask_pipeline(
             pending_clarification=None,
             last_turn_kind="brand_listing",
             snapshot_version=int(build.snapshot_version or 0),
+            active_brand=resolution.brand,
+            budget_min=entities.budget_min,
+            budget_max=entities.budget_max,
         )
         yield {"type": "final", "response": det_resp}
         return
@@ -1910,7 +2209,28 @@ async def _run_ask_pipeline(
     # under-specified price quote — the master context §5 requires
     # the decision to happen before the answer branch.
     # ``entities`` is already extracted above for the budget lock.
+    #
+    # Two triggers for variant clarification:
+    # (a) explicit pricing intent ("giá", "bao nhiêu", "mua") — caught by
+    #     ``IntentKind.PRICING``;
+    # (b) a follow-up "256GB" / "màu đen" / "Đen" inside an active
+    #     pricing session where the user already has a pending
+    #     clarification open. The ``pending_clarification`` state tracks
+    #     which attribute the user still needs to confirm.
+    # We use ``needs_variant_facts`` in the resolve_variant call so the
+    # resolver knows whether to apply the "multiple candidates with
+    # different prices" rule even when no explicit pricing keyword is
+    # present in the raw query.
     intent_pricing = IntentKind.PRICING in entities.intents
+    # Trigger (b): active pricing session where the user is still
+    # confirming attributes (storage or color pending).
+    in_pending_pricing_session = (
+        state.active_product_id is not None
+        and state.last_turn_kind == "pricing"
+        and state.pending_clarification is not None
+    )
+    needs_variant_facts = intent_pricing or in_pending_pricing_session
+
     primary_product: Optional[Dict[str, Any]] = None
     for seg in build.segments:
         if getattr(seg, "source_type", None) != "product":
@@ -1926,59 +2246,247 @@ async def _run_ask_pipeline(
             "variants": seg_variants,
         }
         break
-    clarification: ClarificationNeed = needs_pricing_clarification(
-        product=primary_product,
-        storage=entities.storage,
-        color=entities.colors,
-        intent_pricing=intent_pricing,
-        active_product_id=state.active_product_id,
-    )
-    # When the user is doing a follow-up price question on the same
-    # already-active product, skip the storage-clarification short-circuit
-    # so the LLM can answer directly with the price (e.g. "giá 8tr à?").
-    # IMPORTANT: only skip when the user actually CONFIRMED a variant in
-    # a prior turn (``confirmed_storage`` is set). The bot PROPOSING a
-    # variant is not the same as the user CONFIRMING it. Without this
-    # guard the pipeline would skip the variant check on a fresh product
-    # and the LLM would quote whichever variant happens to be first in
-    # the catalogue.
-    skip_clarification = (
-        clarification.needs_clarification
-        and intent_pricing
+
+    # A follow-up price confirmation ("Giá 8 triệu à?") is about the
+    # product the user is already looking at, NOT about whatever the
+    # R-block happened to rank first. The budget filter is skipped for
+    # such a turn, so the block is broad and its first segment can be an
+    # unrelated accessory. Pin the active product so the variant
+    # resolver reasons about the product actually in play.
+    if (
+        is_followup_budget
         and state.active_product_id
-        and state.confirmed_storage is not None
+        and primary_product is not None
+        and str(primary_product.get("id") or "") != str(state.active_product_id)
+    ):
+        try:
+            active_doc = await product_repo.get_by_id(state.active_product_id)
+        except Exception:
+            active_doc = None
+        if active_doc is not None:
+            primary_product = {
+                "id": str(state.active_product_id),
+                "_id": str(state.active_product_id),
+                "name": active_doc.get("name") or "",
+                "variants": active_doc.get("variants") or [],
+            }
+
+    # Fallback: if no product landed in the R-block (e.g. a bare
+    # follow-up like "256GB" on an active session) but the conversation
+    # already has an active product, load it directly so the variant
+    # resolver can still reason about confirmed attributes. Without
+    # this, ``primary_product=None`` short-circuits the clarification
+    # check and the LLM fires with an empty R-block, hallucinating.
+    if primary_product is None and state.active_product_id is not None:
+        try:
+            prod_doc = await product_repo.get_by_id(state.active_product_id)
+        except Exception:
+            prod_doc = None
+        if prod_doc:
+            pid = str(prod_doc.get("_id") or "")
+            # Only use the doc if it is not stale (still in a current
+            # session) or if we have no other way to get a product.
+            cs = prod_doc.get("current_session_id")
+            if cs is not None:  # still approved / in-session
+                variants = prod_doc.get("variants") or []
+                primary_product = {
+                    "id": pid,
+                    "_id": pid,
+                    "name": prod_doc.get("name") or "",
+                    "variants": variants,
+                }
+
+    # One resolver for both call paths: it only pins a variant when the
+    # attributes the user gave identify exactly one catalogue row, and
+    # it never guesses on is_primary / list order / cheapest price.
+    variant_resolution = resolve_variant(
+        product=primary_product,
+        storage_tokens=list(entities.storage or []),
+        color_tokens=list(entities.colors or []),
+        confirmed_storage=state.confirmed_storage,
+        confirmed_color=state.confirmed_color,
+        needs_variant_facts=needs_variant_facts,
+    )
+    # ----- 4.5c2 capacity (storage/RAM) answer ------------------------
+    # "dung lượng bao nhiêu?" / "bao nhiêu GB?" is a spec question, not a
+    # money one, and must never be answered with the warranty table. It
+    # runs BEFORE the warranty branch (which wins on any product lookup)
+    # and before the price branches, using the already-resolved product
+    # and variant so the answer is grounded in the catalogue row.
+    #
+    # A question that asks for capacity AND price ("dung lượng và giá
+    # bao nhiêu?") keeps both intents; the capacity branch answers the
+    # spec and appends the money line from the same catalogue row. A
+    # question that only carries a storage token ("512GB giá bao nhiêu?")
+    # is a pure pricing question — the capacity regex does not fire, so
+    # it never reaches this branch.
+    if (
+        IntentKind.CAPACITY in entities.intents
+        and IntentKind.WARRANTY not in entities.intents
+    ):
+        from services.assistant_turn.variant_resolution import (
+            color_matches,
+            storage_matches,
+        )
+        from services.context_assembly.deterministic import (
+            DeterministicAnswer,
+            variant_capacity as det_variant_capacity,
+            variant_capacity_and_price as det_variant_capacity_and_price,
+        )
+
+        det = None
+        cap_product: Optional[Dict[str, Any]] = None
+        cap_variant: Optional[Dict[str, Any]] = None
+        # Prefer the conversation's product; fall back to the one the user
+        # just named, so the very first capacity question is answered too.
+        if primary_product is not None:
+            cap_product = primary_product
+        elif state.active_product_id:
+            try:
+                prod_doc = await product_repo.get_by_id(state.active_product_id)
+            except Exception:
+                prod_doc = None
+            if prod_doc:
+                cap_product = prod_doc
+        if cap_product is None:
+            # No product in the conversation and none in the R-block:
+            # look the name up in the live catalogue so "Samsung Galaxy
+            # S25 Ultra dung lượng bao nhiêu?" is answered from the
+            # row instead of falling through to the warranty table.
+            cap_product = await _lookup_product_by_name(
+                product_repo,
+                entities.product_keywords,
+                payload.query,
+            )
+        if cap_product is not None:
+            # Prefer the row the conversation already pinned (colour
+            # included), then the attributes the user just typed, and
+            # only then any row carrying the storage label. Choosing on
+            # storage alone could answer about a different colour than
+            # the one in play.
+            want_storage = (
+                state.confirmed_storage
+                or (entities.storage[0] if entities.storage else None)
+            )
+            want_color = state.confirmed_color or (
+                entities.colors[0] if entities.colors else None
+            )
+            if want_storage:
+                exact: Optional[Dict[str, Any]] = None
+                loose: Optional[Dict[str, Any]] = None
+                for v in (cap_product.get("variants") or []):
+                    if not storage_matches(str(v.get("storage") or ""), want_storage):
+                        continue
+                    if want_color and color_matches(
+                        str(v.get("color") or ""), want_color
+                    ):
+                        exact = v
+                        break
+                    if loose is None:
+                        loose = v
+                cap_variant = exact or loose
+            if IntentKind.PRICING in entities.intents:
+                det = await det_variant_capacity_and_price(
+                    cap_product,
+                    variant=cap_variant,
+                    asks_memory=entities.asks_memory,
+                )
+            else:
+                det = await det_variant_capacity(
+                    cap_product,
+                    variant=cap_variant,
+                    asks_memory=entities.asks_memory,
+                )
+        elif cap_product is None and not state.active_product_id:
+            # A capacity question with no product to read the spec from.
+            # The turn must NOT fall through to the warranty table or a
+            # generic answer — the data is missing, so we say so and ask
+            # which product the Sales means.
+            det = DeterministicAnswer(
+                answer=(
+                    "Anh/chị cho em biết sản phẩm cần hỏi dung lượng "
+                    "và RAM để em tra đúng thông số trong hệ thống nhé."
+                ),
+                product_name="",
+            )
+        if det is not None:
+            latency_ms = int((time.perf_counter() - t_start) * 1000)
+            cap_resp = AssistantAskResponse(
+                answer=det.answer,
+                citations=[],
+                context_build_id=str(build.id or "deterministic"),
+                outcome="OK",
+                mode="FALLBACK",
+                snapshot_version=int(build.snapshot_version or 0) or 1,
+                latency_ms=latency_ms,
+                model_used=None,
+                warnings=["deterministic_answer"],
+                conversation_id=conversation_id,
+            )
+            if det.needs_clarification:
+                cap_resp.outcome = "NEEDS_CLARIFICATION"
+                cap_resp.needs_clarification = det.needs_clarification
+            message_id = await _persist_message(
+                user=user, payload=payload, response=cap_resp,
+                conversation_id=conversation_id,
+            )
+            if message_id:
+                cap_resp.message_id = message_id
+            await update_state_from_turn(
+                state=state, raw_query=payload.query,
+                active_product=(
+                    {
+                        "id": str(cap_product.get("id") or cap_product.get("_id") or ""),
+                        "_id": str(cap_product.get("_id") or ""),
+                        "name": cap_product.get("name"),
+                        "brand": cap_product.get("brand"),
+                        "model_family": cap_product.get("model_family"),
+                    }
+                    if cap_product is not None else None
+                ),
+                confirmed_storage=(
+                    entities.storage[0] if entities.storage
+                    else state.confirmed_storage
+                ),
+                confirmed_color=(
+                    entities.colors[0] if entities.colors else state.confirmed_color
+                ),
+                pending_clarification=(
+                    det.needs_clarification.get("field")
+                    if det.needs_clarification else None
+                ),
+                last_turn_kind="capacity",
+                snapshot_version=int(build.snapshot_version or 0),
+            )
+            yield {"type": "final", "response": cap_resp}
+            return
+
+    # A follow-up price question on the SAME already-confirmed variant
+    # must not re-ask. Confirmation requires both attributes to be
+    # settled; the bot proposing a variant is not the user confirming it.
+    skip_clarification = (
+        variant_resolution.needs_clarification
+        and (intent_pricing or in_pending_pricing_session)
+        and state.active_product_id is not None
         and primary_product is not None
         and str(primary_product.get("id") or primary_product.get("_id") or "")
         == state.active_product_id
+        and state.confirmed_storage is not None
+        and state.confirmed_color is not None
     )
-    if clarification.needs_clarification and intent_pricing and not skip_clarification:
+    if variant_resolution.needs_clarification and (intent_pricing or in_pending_pricing_session) and not skip_clarification:
         latency_ms = int((time.perf_counter() - t_start) * 1000)
         clr_resp = AssistantAskResponse(
-            answer=clarification.reason,
+            answer=variant_resolution.reason,
             citations=[],
             context_build_id=str(build.id or "clarification"),
             outcome="NEEDS_CLARIFICATION",
-            mode=build.mode,
+            mode=_response_mode(build.mode),
             snapshot_version=int(build.snapshot_version or 0) or 1,
             latency_ms=latency_ms,
             model_used=None,
             warnings=["variant_clarification_needed"],
-            needs_clarification={
-                "field": clarification.field,
-                "reason": clarification.reason,
-                "product_id": clarification.product_id,
-                "product_name": clarification.product_name,
-                "candidates": [
-                    {
-                        "variant_sku": str(c.get("variant_sku") or ""),
-                        "storage": str(c.get("storage") or ""),
-                        "color": str(c.get("color") or ""),
-                        "price": c.get("price"),
-                        "stock_qty": c.get("stock_qty"),
-                    }
-                    for c in clarification.candidates
-                ],
-            },
+            needs_clarification=variant_resolution.to_payload(),
             conversation_id=conversation_id,
         )
         await update_state_from_turn(
@@ -1991,7 +2499,7 @@ async def _run_ask_pipeline(
             confirmed_color=(
                 entities.colors[0] if entities.colors else state.confirmed_color
             ),
-            pending_clarification=clarification.field,
+            pending_clarification=variant_resolution.field_name,
             last_turn_kind="pricing",
             snapshot_version=int(build.snapshot_version or 0),
         )
@@ -2004,6 +2512,77 @@ async def _run_ask_pipeline(
         yield {"type": "citations", "items": []}
         yield {"type": "final", "response": clr_resp}
         return
+
+    # ----- 4.5c variant-pinned quote --------------------------------
+    # The variant is now fully confirmed (storage + colour narrow the
+    # catalogue to exactly one row) and the turn belongs to a pricing
+    # session. Quote from the catalogue row — never from the model, so
+    # the SKU, price and stock the Sales reads are the verified facts.
+    if variant_resolution.resolved and (intent_pricing or in_pending_pricing_session):
+        from services.context_assembly.deterministic import variant_price
+        active_doc = None
+        if variant_resolution.product_id:
+            try:
+                active_doc = await product_repo.get_by_id(
+                    variant_resolution.product_id
+                )
+            except Exception:
+                active_doc = None
+        det_v = await variant_price(
+            active_doc or {"name": variant_resolution.product_name},
+            variant_resolution.variant or {},
+        )
+        if det_v is not None:
+            await update_state_from_turn(
+                state=state,
+                raw_query=payload.query,
+                # The brand / family must ride along with the id: Stage
+                # 0.4b only drops the saved product when it can compare
+                # brands. Without them every variant-quote turn wrote a
+                # state that no later "Xiaomi 17 giá bao nhiêu?" could
+                # treat as a topic switch, so the old product answered
+                # the new question.
+                active_product={
+                    "id": variant_resolution.product_id,
+                    "_id": variant_resolution.product_id,
+                    "name": variant_resolution.product_name,
+                    "brand": (active_doc or {}).get("brand"),
+                    "model_family": (active_doc or {}).get("model_family"),
+                },
+                confirmed_storage=(
+                    str((variant_resolution.variant or {}).get("storage") or "")
+                    or state.confirmed_storage
+                ),
+                confirmed_color=(
+                    str((variant_resolution.variant or {}).get("color") or "")
+                    or state.confirmed_color
+                ),
+                pending_clarification=None,
+                last_turn_kind="pricing",
+                snapshot_version=int(build.snapshot_version or 0),
+            )
+            latency_ms = int((time.perf_counter() - t_start) * 1000)
+            quote_resp = AssistantAskResponse(
+                answer=det_v.answer,
+                citations=[],
+                context_build_id=str(build.id or "deterministic"),
+                outcome="OK",
+                mode="FALLBACK",
+                snapshot_version=int(build.snapshot_version or 0) or 1,
+                latency_ms=latency_ms,
+                model_used=None,
+                warnings=["deterministic_variant_quote"],
+                conversation_id=conversation_id,
+            )
+            message_id = await _persist_message(
+                user=user, payload=payload, response=quote_resp,
+                conversation_id=conversation_id,
+            )
+            if message_id:
+                quote_resp.message_id = message_id
+            yield {"type": "citations", "items": []}
+            yield {"type": "final", "response": quote_resp}
+            return
 
     # ----- Existing answer branch ------------------------------------
     # ----- Deterministic product-specific price/warranty path --------
@@ -2099,7 +2678,7 @@ async def _run_ask_pipeline(
                 yield {"type": "final", "response": det_resp}
                 return
 
-    # ----- 4.5b follow-up warranty / stock answer ---------------------
+# ----- 4.5b follow-up warranty / stock answer ---------------------
     # A bare "bảo hành bao lâu" or "còn hàng không" with no
     # explicit product but a still-valid active_product_id MUST
     # answer for that product. The deterministic path runs BEFORE
@@ -2129,7 +2708,17 @@ async def _run_ask_pipeline(
                 det_resp.message_id = message_id
             await update_state_from_turn(
                 state=state, raw_query=payload.query,
-                active_product=None,
+                # The warranty answer was derived FROM the active
+                # product, so that product must stay active. Clearing
+                # it here broke the next follow-up ("Giá 8 triệu à?")
+                # into a fresh budget search that answered about an
+                # unrelated accessory.
+                active_product={
+                    "id": det.product_id,
+                    "_id": det.product_id,
+                    "name": det.product_name,
+                    "brand": det.brand,
+                },
                 confirmed_storage=state.confirmed_storage,
                 confirmed_color=state.confirmed_color,
                 pending_clarification=None,
@@ -2249,7 +2838,7 @@ async def _run_ask_pipeline(
             citations=citations,
             context_build_id=str(build.id or "unknown"),
             outcome=response_outcome,
-            mode=build.mode,
+            mode=_response_mode(build.mode),
             snapshot_version=int(build.snapshot_version or 0) or 1,
             latency_ms=latency_ms,
             prompt_tokens=llm_result.prompt_tokens,
@@ -2286,6 +2875,9 @@ async def _run_ask_pipeline(
                 else "qa"
             ),
             snapshot_version=int(build.snapshot_version or 0),
+            active_brand=resolution.brand,
+            budget_min=entities.budget_min,
+            budget_max=entities.budget_max,
         )
         yield {"type": "final", "response": ok_resp}
         return
@@ -2330,6 +2922,9 @@ async def _run_ask_pipeline(
             else "qa"
         ),
         snapshot_version=int(build.snapshot_version or 0),
+        active_brand=resolution.brand,
+        budget_min=entities.budget_min,
+        budget_max=entities.budget_max,
     )
     yield {"type": "final", "response": fallback_resp}
 
@@ -2341,6 +2936,7 @@ async def _run_ask_pipeline(
 )
 async def assistant_ask(
     payload: AssistantAskRequest,
+    request: Request,
     user: dict = Depends(get_current_user),
 ) -> AssistantAskResponse:
     """Handle POST /assistant/ask and return the assistant answer.
@@ -2400,6 +2996,8 @@ async def assistant_ask(
     final_response: AssistantAskResponse | None = None
     error_code: str | None = None
     error_message: str | None = None
+    client_cancelled = False
+    t_start = time.perf_counter()
 
     async def _upstream():
         nonlocal final_response, error_code, error_message
@@ -2413,25 +3011,25 @@ async def assistant_ask(
             # the queue contract (one event per upstream yield).
             yield ev
 
-    async def _noop_receive():
-        # The JSON endpoint never sees a client disconnect; the
-        # watcher task inside the queue will sleep forever and be
-        # cancelled when the request completes.
-        await asyncio.sleep(3600)
-
     async for ev in queue.stream(
         user_id=user_id,
         upstream=_upstream,
-        receive=_noop_receive,
+        receive=request.receive,
     ):
         ev_type = ev.get("type")
+        if ev_type == "cancelled":
+            # The client hung up (Stop button / network drop). The turn
+            # was cancelled on purpose, so it is not an error.
+            client_cancelled = True
+            break
         if ev_type == "error":
             code = ev.get("code") or ""
             if code == "ALREADY_RUNNING":
                 # Another request from this user is already active.
                 raise HTTPException(
-                    status_code=status.HTTP_429_TOO_REQUESTS,
+                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
                     detail=ev,
+                    headers={"Retry-After": "2"},
                 )
             # Other errors are forwarded into the closure for
             # transport-to-HTTP mapping below.
@@ -2459,6 +3057,20 @@ async def assistant_ask(
         )
 
     if final_response is None:
+        if client_cancelled:
+            # The client aborted the turn. Return a neutral envelope so
+            # the caller sees a well-formed answer instead of a 500.
+            return AssistantAskResponse(
+                answer="",
+                citations=[],
+                context_build_id="cancelled",
+                outcome="FALLBACK",
+                mode="FALLBACK",
+                snapshot_version=1,
+                latency_ms=int((time.perf_counter() - t_start) * 1000),
+                warnings=["client_cancelled"],
+                conversation_id=conversation_id,
+            )
         # Defensive: the queue should always emit a ``final`` event
         # for an active caller. If we somehow get here, surface a
         # FALLBACK rather than a 200 with no body.
@@ -2578,6 +3190,12 @@ async def assistant_ask_stream(
                 receive=request.receive,
             ):
                 ev_type = ev.get("type") or "message"
+
+                # The client hung up mid-turn (Stop button / network
+                # drop). The turn was cancelled on purpose, so it is
+                # not an error — just close the stream.
+                if ev_type == "cancelled":
+                    return
 
                 # Heartbeats: convert to SSE comment lines so the FE
                 # keeps the connection open WITHOUT rendering extra
@@ -2812,6 +3430,20 @@ def _is_template_leak(answer: str) -> bool:
         if re.match(r"^\s*(assistant|user)\s*[:：]\s*", line, re.IGNORECASE):
             return True
     return False
+
+
+def _response_mode(build_mode: str) -> str:
+    """Map ``ContextBuild.mode`` onto the assistant-ask contract enum.
+
+    ``ContextBuild`` can be ``NO_DATA`` (nothing could be assembled),
+    but that value is not part of the response contract — it would
+    fail validation and surface as a 500. No context to serve means
+    the answer came from the Rule Engine path, which the contract
+    names ``FALLBACK``.
+    """
+    if build_mode == "NO_DATA":
+        return "FALLBACK"
+    return build_mode if build_mode in ("FULL_CONTEXT", "DOS_RAG", "FALLBACK") else "FALLBACK"
 
 
 def _status_from_outcome(outcome: str) -> str:

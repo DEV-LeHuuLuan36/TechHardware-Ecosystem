@@ -54,7 +54,9 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 from core.database import get_database
+from services.assistant_turn.variant_resolution import split_storage_label
 from services.context_assembly.product_resolver import Resolution
+from services.product_display import base_product_name, variant_display_name
 
 logger = logging.getLogger(__name__)
 
@@ -72,6 +74,13 @@ class DeterministicAnswer:
     brand: Optional[str] = None
     matched_products: List[Dict[str, Any]] = None
     used_deterministic: bool = True
+    #: Set when the question cannot be answered for one product yet and
+    #: the caller must ask which variant the user means.
+    needs_clarification: Optional[Dict[str, Any]] = None
+    #: The exact catalogue variant row a single-item answer came from.
+    #: Lets the caller bind the follow-up context ("con này bao nhiêu
+    #: GB?") to the SKU that was actually quoted.
+    picked_variant: Optional[Dict[str, Any]] = None
 
     def __post_init__(self) -> None:
         if self.matched_products is None:
@@ -241,6 +250,19 @@ def _warranty_label(months: Optional[int]) -> str:
     if not months or months <= 0:
         return "bảo hành chưa rõ"
     return f"bảo hành {months} tháng"
+
+
+def _variant_display_for_row(row: Any) -> str:
+    """Render a ranking row as "<product> — <storage> · <colour>".
+
+    The product name already ends in one variant's storage, so the base
+    name is used and the quoted row's own storage/colour is appended
+    instead. Keeps "256GB" from being announced alongside "1TB".
+    """
+    return variant_display_name(
+        row.raw_product or {"name": row.product_name},
+        row.raw_variant or {"storage": row.storage, "color": row.color},
+    ) or row.product_name
 
 
 def _variant_price_label(v: Dict[str, Any], price: Optional[float]) -> str:
@@ -681,21 +703,327 @@ async def product_price(product: Dict[str, Any]) -> DeterministicAnswer:
         )
     pick_v, pick_price, pick_src = min(priced, key=lambda t: t[1])
     line = _variant_price_label(pick_v, pick_price)
+    # ``line`` already spells out the quoted row's storage/colour, so the
+    # head is the base name — the raw name would repeat the storage.
+    base = base_product_name(name) or name
     return DeterministicAnswer(
-        answer=f"{name}: {line}.",
+        answer=f"{base}: {line}.",
         product_id=str(product.get("_id") or product.get("id") or ""),
         product_name=name,
+    )
+
+
+async def variant_price(
+    product: Dict[str, Any], variant: Dict[str, Any],
+) -> Optional[DeterministicAnswer]:
+    """Quote ONE confirmed variant.
+
+    Used once storage and colour have narrowed the catalogue to a
+    single row. Same price source as ``product_price`` (in-effect
+    price_list first, variant price as fallback) so the two paths can
+    never disagree; returns ``None`` when no price can be grounded.
+    """
+    if not product or not variant:
+        return None
+    sku = str(variant.get("variant_sku") or "").strip()
+    if not sku:
+        return None
+    price_idx = await _price_index_for_current_session()
+    eff, _src = _effective_price_for_variant(variant, price_idx)
+    if eff is None or eff <= 0:
+        return None
+    name = product.get("name") or "Sản phẩm"
+    storage = (variant.get("storage") or "").strip()
+    color = (variant.get("color") or "").strip()
+    # The catalogue name bakes in one variant's storage ("iPhone 18 Pro
+    # 256GB"); quoting it for a 1TB row would contradict the SKU.
+    display = variant_display_name(product, variant) or name
+    lines = [
+        f"{display}.",
+        f"Mã sản phẩm: {sku}.",
+        f"Giá: {_vnd(eff)}/chiếc.",
+    ]
+    stock = variant.get("stock_qty")
+    if isinstance(stock, (int, float)) and int(stock) > 0:
+        lines.append(f"Tồn kho: {int(stock)} chiếc.")
+    lines.append(
+        "Từ 10 chiếc trở lên áp dụng chiết khấu theo số lượng — "
+        "anh/chị cho em biết số lượng cần để em báo giá chi tiết nhé."
+    )
+    return DeterministicAnswer(
+        answer="\n".join(lines),
+        product_id=str(product.get("_id") or product.get("id") or ""),
+        product_name=name,
+    )
+
+
+async def variant_capacity(
+    product: Dict[str, Any],
+    *,
+    variant: Optional[Dict[str, Any]] = None,
+    asks_memory: bool = False,
+) -> Optional[DeterministicAnswer]:
+    """Answer a capacity question from the catalogue row itself.
+
+    A pinned variant answers with its own storage label; a product with
+    several distinct storages lists the real options instead of guessing.
+    RAM is reported only when the label actually carries it, because the
+    catalogue packs ``"12GB/256GB"`` into the storage field and phones
+    store ``"256GB"`` alone.
+
+    ``asks_memory`` selects which half of the label to report: a RAM
+    question must not be answered with the storage size, and vice versa.
+    """
+    if not product:
+        return None
+    name = str(product.get("name") or "Sản phẩm")
+    variants = list(product.get("variants") or [])
+    if not variants:
+        return None
+
+    def _label(v: Dict[str, Any]) -> str:
+        return str(v.get("storage") or "").strip()
+
+    chosen = variant
+    if chosen is None:
+        storages = {v for v in (_label(x) for x in variants) if v}
+        if len(storages) == 1:
+            chosen = next(x for x in variants if _label(x))
+    if chosen is None:
+        options = sorted(
+            {v for v in (_label(x) for x in variants) if v},
+            key=lambda s: -_capacity_gb(s),
+        )
+        if not options:
+            return None
+        listed = ", ".join(options)
+        return DeterministicAnswer(
+            answer=(
+                f"{name} có các dung lượng: {listed}. "
+                "Anh/chị muốn hỏi bản nào?"
+            ),
+            product_id=str(product.get("_id") or product.get("id") or ""),
+            product_name=name,
+            needs_clarification={
+                "field": "storage",
+                "reason": (
+                    f"{name} có các dung lượng: {listed}. "
+                    "Anh/chị muốn hỏi bản nào?"
+                ),
+                "product_id": str(product.get("_id") or product.get("id") or ""),
+                "product_name": name,
+                "candidates": [
+                    {
+                        "variant_sku": str(x.get("variant_sku") or ""),
+                        "storage": _label(x),
+                        "color": str(x.get("color") or ""),
+                        "price": x.get("price"),
+                        "stock_qty": x.get("stock_qty"),
+                    }
+                    for x in variants if _label(x)
+                ],
+            },
+        )
+
+    label = _label(chosen)
+    if not label:
+        return None
+    ram, storage = split_storage_label(label)
+    if asks_memory:
+        # The catalogue stores RAM in the variant's specs; a label that
+        # carries no RAM part means the value is not on record.
+        spec_ram = str((chosen.get("specs") or {}).get("ram") or "").strip()
+        ram_value = ram or spec_ram
+        if not ram_value or not re.search(r"\d", ram_value):
+            lines = [
+                f"{name} không ghi nhận dung lượng RAM trong hệ thống.",
+                f"Dung lượng lưu trữ của bản này là {storage}.",
+            ]
+        else:
+            lines = [f"{name} có RAM {ram_value}."]
+            lines.append(f"Dung lượng lưu trữ: {storage}.")
+    else:
+        lines = [f"{name} có dung lượng lưu trữ {storage}."]
+        if ram:
+            lines.append(f"RAM: {ram}.")
+    sku = str(chosen.get("variant_sku") or "").strip()
+    if sku:
+        lines.append(f"Mã sản phẩm: {sku}.")
+    return DeterministicAnswer(
+        answer="\n".join(lines),
+        product_id=str(product.get("_id") or product.get("id") or ""),
+        product_name=name,
+    )
+
+
+def _capacity_gb(label: str) -> float:
+    """Sort key for a storage label: bigger capacity first."""
+    from services.assistant_turn.variant_resolution import _capacity_value
+
+    return _capacity_value(label)
+
+
+async def variant_capacity_and_price(
+    product: Dict[str, Any],
+    *,
+    variant: Optional[Dict[str, Any]] = None,
+    asks_memory: bool = False,
+) -> Optional[DeterministicAnswer]:
+    """Answer a question that asks for BOTH capacity and price.
+
+    "iPhone 18 Pro dung lượng và giá bao nhiêu?" needs both facts.
+    The capacity answer and the price quote come from the same
+    catalogue row, so the two halves can never disagree.
+    """
+    cap = await variant_capacity(
+        product, variant=variant, asks_memory=asks_memory
+    )
+    if cap is None:
+        return None
+    price = await variant_price(product, variant or {})
+    if price is None:
+        return cap
+    # Keep the capacity lines (name / storage / SKU) and append the
+    # money line, dropping the price answer's repeated header.
+    price_lines = [
+        line for line in price.answer.split("\n")
+        if line.startswith(("Giá:", "Tồn kho:"))
+    ]
+    answer = "\n".join([cap.answer] + price_lines)
+    return DeterministicAnswer(
+        answer=answer,
+        product_id=cap.product_id,
+        product_name=cap.product_name,
+    )
+
+
+async def rank_price_extremes(
+    *,
+    direction: str = "desc",
+    brand: Optional[str] = None,
+    category_name: Optional[str] = None,
+    limit: int = 1,
+) -> DeterministicAnswer:
+    """Answer "con nào đắt nhất" / "OPPO rẻ nhất" from the session catalogue.
+
+    The ranking is computed over every priced SKU of the current DOCX
+    session — never over a keyword shortlist — so the LLM cannot invent
+    an order of its own.
+    """
+    from services import catalog_query
+
+    summary = await catalog_query.rank_by_price(
+        brand=brand,
+        category_name=category_name,
+        direction=direction,
+        limit=limit,
+    )
+    if not summary.ranking:
+        return DeterministicAnswer(
+            answer=(
+                summary.explanation
+                or "Chưa có sản phẩm nào trong dữ liệu hiện tại để so sánh giá."
+            ),
+            brand=brand,
+        )
+    label = "đắt nhất" if direction == "desc" else "rẻ nhất"
+    scope = ""
+    cat_key = (category_name or "").strip().lower()
+    is_phone = cat_key in ("phone", "điện thoại", "dien thoai")
+    if brand and is_phone:
+        scope = f" điện thoại {brand}"
+    elif brand:
+        scope = f" {brand}"
+    elif is_phone:
+        scope = " điện thoại"
+    lines: List[str] = []
+    for idx, row in enumerate(summary.ranking[: max(1, int(limit or 1))], start=1):
+        item = _variant_display_for_row(row)
+        price = _vnd(row.price_effective)
+        if limit > 1:
+            lines.append(f"{idx}. {item} — {price}")
+        else:
+            lines.append(f"{item} — {price}")
+    head = f"Sản phẩm{scope} {label} trong dữ liệu hiện tại:"
+    if limit > 1:
+        return DeterministicAnswer(
+            answer=head + "\n" + "\n".join(lines),
+            brand=brand,
+            matched_products=[r.raw_product for r in summary.ranking[:limit]],
+        )
+    picked = summary.ranking[0]
+    sku = picked.variant_sku or ""
+    body = _variant_display_for_row(picked)
+    detail = f"{head}\n- {body} — {_vnd(picked.price_effective)}"
+    if sku:
+        detail += f"\nMã sản phẩm: {sku}."
+    return DeterministicAnswer(
+        answer=detail,
+        brand=brand,
+        product_id=picked.product_id,
+        product_name=picked.product_name,
+        matched_products=[picked.raw_product],
+        picked_variant=picked.raw_variant,
+    )
+
+
+async def phone_brand_listing() -> DeterministicAnswer:
+    """Answer "bạn có những sản phẩm điện thoại hãng nào".
+
+    Only brands that own at least one product in the phone category are
+    listed — accessories and chargers of the same brand never appear.
+    """
+    from services import catalog_query
+
+    brands = await catalog_query.list_phone_brands()
+    if not brands:
+        return DeterministicAnswer(
+            answer="Hiện chưa có sản phẩm điện thoại nào trong dữ liệu hiện tại.",
+        )
+    listed = ", ".join(brands)
+    return DeterministicAnswer(
+        answer=f"Các hãng điện thoại đang có trong dữ liệu hiện tại: {listed}.",
+    )
+
+
+async def consult_clarifying_question(
+    brand: Optional[str] = None,
+) -> DeterministicAnswer:
+    """Ask the missing criteria before recommending a phone.
+
+    "OPPO dòng nào ok nhất" carries no usable criterion, so we ask
+    instead of guessing the most expensive model. The brand stays in the
+    conversation context for the next turn.
+    """
+    scope = f" {brand}" if brand else ""
+    answer = (
+        f"Để em chọn đúng máy {scope.strip()} phù hợp, anh/chị cho em biết: "
+        "ưu tiên chụp ảnh, chơi game hay pin, và ngân sách khoảng bao nhiêu?"
+    )
+    return DeterministicAnswer(
+        answer=answer,
+        brand=brand,
+        needs_clarification={
+            "field": "need",
+            "reason": answer,
+        },
     )
 
 
 __all__ = [
     "DeterministicAnswer",
     "brand_question",
+    "consult_clarifying_question",
     "list_models_for_accessory_query",
     "list_models_of_brand",
+    "phone_brand_listing",
     "product_price",
     "product_warranty",
+    "rank_price_extremes",
     "specific_accessory_for_model",
+    "variant_capacity",
+    "variant_capacity_and_price",
+    "variant_price",
 ]
 
 
@@ -773,7 +1101,8 @@ async def specific_accessory_for_model(
     for p in matches[:5]:
         v = (p.get("variants") or [{}])[0]
         eff, _src = _effective_price_for_variant(v, price_idx)
-        lines.append(f"- {p.get('name')}: {_variant_price_label(v, eff)}")
+        head = base_product_name(p.get("name")) or (p.get("name") or "")
+        lines.append(f"- {head}: {_variant_price_label(v, eff)}")
     return DeterministicAnswer(
         answer=("Dưới đây là kết quả phù hợp:\n" + "\n".join(lines)),
         brand=brand,

@@ -1,4 +1,4 @@
-﻿
+
 
 
 from __future__ import annotations
@@ -6,7 +6,7 @@ from __future__ import annotations
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Dict, Tuple
 
 from schemas import AssistantCitation
 
@@ -111,6 +111,14 @@ _INTERNAL_LABEL_PATTERNS: tuple[str, ...] = (
     # TTS / role scaffolding
     r"^\s*assistant\s*:\s*",
     r"^\s*Assistant\s*:\s*",
+    # Marketing structure labels the model echoes back. They are part of
+    # the drafting template, not of the published article.
+    r"\bT[iê]u\s+đ[ềe]\s*[:\-–]?\s*",
+    r"\bM[ởo]\s+đ[ầa]u\s*[:\-–]?\s*",
+    r"\bTh[âa]n\s+b[àa]i\s*[:\-–]?\s*",
+    r"\bCall[\s\-–—]*to[\s\-–—]*action\s*[:\-–]?\s*",
+    r"\bK[ếe]t\s+th[âa]o\s+[đd][âa]?m\s*[:\-–]?\s*",
+    r"\bL[ưu]\s+[đd][ậa]m\s*[:\-–]?\s*",
     # "Chào khách..." script opener
     r"^\s*Ch[àa]o\s+kh[áa]ch\s*[,!.]?\s*",
 )
@@ -534,6 +542,8 @@ def _detect_hallucinated_products(
         phrase_norm = _strip_diacritics(_normalize_ws(phrase).lower())
         if not phrase_norm:
             continue
+        if _is_not_a_product(phrase):
+            continue
         if phrase_norm in valid_norm:
             continue
         # storage-stripped fallback. If the LLM mentioned
@@ -544,6 +554,17 @@ def _detect_hallucinated_products(
             _strip_storage_tokens(phrase).lower()
         )
         if phrase_stripped and phrase_stripped in valid_stripped:
+            continue
+        # The answer may name a real product with a SHORTER form than
+        # the catalogue title: "Xiaomi Redmi Note 15 Pro" for
+        # "Xiaomi Redmi Note 15 Pro 5G 256GB", or "iPhone 18 Pro" for
+        # "iPhone 18 Pro 256GB". A phrase that is a token-prefix of a
+        # valid title names that product — it is not a hallucination.
+        # The prefix must cover at least the brand plus one more token
+        # so a bare brand word never matches.
+        if len(phrase_norm.split()) >= 2 and any(
+            v_norm.startswith(phrase_norm + " ") for v_norm in valid_norm
+        ):
             continue
         # Variant: phrase starts with a known model_family head token
         # (e.g. "iPhone 99 Ultra" -> head "iphone" is in NOISE_TOKENS).
@@ -603,10 +624,16 @@ def _extract_product_phrases(text: str) -> list[str]:
     sku_re = re.compile(r"\b[A-Za-z][A-Za-z0-9]*[-_][A-Za-z0-9][A-Za-z0-9_-]{2,}\b")
 
     out: list[str] = []
-    seen: set = set()
+    seen: set[str] = set()
     for m in brand_re.finditer(text):
-        phrase = m.group("m").strip()
+        phrase = _trim_to_product_phrase(m.group("m").strip())
         if len(phrase) < 4:
+            continue
+        # A bare brand name is prose, not a product. "sản phẩm hot nhất
+        # của Xiaomi" leaves "Xiaomi" after trimming, and treating that
+        # as a product outside the R-set would replace a good draft with
+        # the Rule Engine facts.
+        if _is_brand_only(phrase):
             continue
         if phrase in seen:
             continue
@@ -616,11 +643,137 @@ def _extract_product_phrases(text: str) -> list[str]:
         candidate = m.group(0)
         if len(candidate) < 4:
             continue
+        # A chip / part code ("G100-Ultra", "IP18-PRO-256VN") looks like
+        # a SKU but names a COMPONENT, not a product. Those are checked
+        # against the spec table, not the product R-set.
+        if _looks_like_component_code(candidate):
+            continue
         if candidate in seen:
             continue
         seen.add(candidate)
         out.append(candidate)
     return out
+
+
+#: Chip / part codes that share the SKU shape. The brand prefix and a
+#: leading "G"/"M"/"T" series marker are the give-away; the catalogue
+#: never names a phone that way.
+_COMPONENT_CODE_RE = re.compile(
+    r"^(?:[A-Z]{1,3}\d{2,4}[-–—][A-Za-z0-9]+"   # G100-Ultra, SD-845
+    r"|\d{3,5}[-–—](?:Ultra|Pro|Plus|Max|Turbo)"
+    r"|(?:Snapdragon|Dimensity|Helio|Exynos|骁龙|SD|MTK)\b.*)$",
+    re.IGNORECASE,
+)
+
+
+def _looks_like_component_code(candidate: str) -> bool:
+    """True for chip / part codes that are specs, not product names."""
+    if _COMPONENT_CODE_RE.match(candidate):
+        return True
+    # A short brand+digits code ("G100", "A15") is a component name.
+    return bool(re.fullmatch(r"[A-Z]{1,3}\d{2,5}", candidate))
+
+
+#: Words that belong to a product name even in lower case. Everything
+#: else that trails a brand phrase is prose ("iPhone 18 Pro có pin") and
+#: must be trimmed before the phrase is compared with the R-set.
+_PRODUCT_VOCAB = {
+    "iphone", "ipad", "macbook", "galaxy", "xiaomi", "oppo", "samsung",
+    "watch", "buds", "airpods", "pro", "max", "ultra", "plus", "mini",
+    "air", "se", "lite", "note", "redmi", "series", "edge", "neo",
+}
+
+#: Names that FOLLOW a brand but name something other than a product
+#: line — an operating system, a platform, a media label. "Xiaomi
+#: HyperOS 2" is the phone's OS, not another handset, so the
+#: anti-hallucination rule must not treat it as a product outside the
+#: R-set. The same applies to the markdown labels the writer uses
+#: ("Call-to-action", "Mở đầu", "Thân bài").
+_NOT_A_PRODUCT_TAIL = {
+    "hyperos", "android", "ios", "harmonyos", "oneui", "miui",
+    "windows", "macos", "chromeos", "wearos", "coloros", "funtouch",
+    "call", "cta", "action", "title", "mo", "than", "bai",
+}
+
+#: Brand names on their own. A phrase that is nothing but a brand
+#: names the manufacturer, not a product, so the anti-hallucination
+#: rule must leave it alone.
+_BRAND_NAMES = {
+    "iphone", "ipad", "macbook", "galaxy", "xiaomi", "oppo", "samsung",
+    "sone", "huawei", "honor", "realme", "vivo", "nokia", "motorola",
+    "airpods", "watch", "buds", "dell", "hp", "asus", "lenovo", "acer",
+    "lg", "sony", "jbl", "anker", "logitech", "apple", "microsoft",
+}
+
+
+def _is_brand_only(phrase: str) -> bool:
+    """True when the phrase is nothing but a brand name."""
+    tokens = _normalize_ws(phrase).strip(" *_#").lower().split()
+    return len(tokens) == 1 and tokens[0] in _BRAND_NAMES
+
+#: Markdown section labels the content writer uses. They contain a
+#: hyphen, so the SKU-shaped extractor mistakes them for a model code.
+_CONTENT_LABEL_RE = re.compile(
+    r"^(?:call[- ]to[- ]action|mở đầu|mo dau|thân bài|than bai|"
+    r"kết luận|ket luan|tiêu đề|tieu de)$",
+    re.IGNORECASE,
+)
+
+
+#: Vietnamese connectives that end a product name in running text. The
+#: greedy extractor stops at the first non-word character, so "OPPO
+#: Reno15 Pro là 18.990.000đ" comes back as "OPPO Reno15 Pro là 18"
+#: and every priced answer looked like a hallucination. Cutting at the
+#: connective keeps the numbers a price leaves behind out of the phrase.
+_PRODUCT_PHRASE_BREAK = {
+    "la", "co", "cua", "re", "gia", "dang", "gom", "voi", "va", "cung",
+    "nay", "duoc", "moi", "hien", "tai", "san", "pham", "dungluong",
+    "mau", "pin", "sac", "manhinh", "chip", "camera", "tinh", "dung",
+    "vua", "nhan", "ban", "phienban", "may", "mayc", "dong",
+}
+
+
+def _trim_to_product_phrase(phrase: str) -> str:
+    """Drop trailing prose words from a brand phrase.
+
+    The extractor matches greedily, so "iPhone 18 Pro 512GB có pin"
+    comes back whole. The prose tail has to go before the phrase can be
+    compared with the catalogue titles. A Vietnamese connective ends the
+    name outright, so the phrase is cut there first.
+    """
+    tokens = _normalize_ws(phrase).split()
+    # Never cut below brand + one model token ("OPPO là ..." is prose).
+    for i in range(2, len(tokens)):
+        if _strip_diacritics(tokens[i]).lower() in _PRODUCT_PHRASE_BREAK:
+            tokens = tokens[:i]
+            break
+    while len(tokens) > 1:
+        last = tokens[-1]
+        if last.isalpha() and last.islower() and last not in _PRODUCT_VOCAB:
+            tokens.pop()
+            continue
+        break
+    return " ".join(tokens)
+
+
+def _is_not_a_product(phrase: str) -> bool:
+    """True for a phrase that names something other than a product.
+
+    The leading brand makes the phrase look like a product name, but
+    "Xiaomi HyperOS 2" is the phone's operating system and
+    "Call-to-action" is a section label. Flagging either as a product
+    outside the R-set replaces a good draft with the Rule Engine
+    facts, so both must be left alone.
+    """
+    plain = _normalize_ws(phrase).strip(" *_#")
+    if _CONTENT_LABEL_RE.match(plain):
+        return True
+    tokens = plain.lower().split()
+    if len(tokens) < 2:
+        return False
+    # The token right after the brand decides: an OS / platform name
+    # or a media label.
+    return tokens[1] in _NOT_A_PRODUCT_TAIL
 
 # ---------------------------------------------------------------------------
 # SPEC HALLUCINATION DETECTION
@@ -667,6 +820,11 @@ _SPEC_UNIT_KINDS = (
 _SPEC_UNIT_ALTS = "|".join(
     sorted(_SPEC_UNIT_KINDS, key=lambda s: -len(s))
 )
+
+#: Network-generation tokens ("3G", "4G", "5G") look like a number
+#: plus the gram unit to the spec regex below. They are named tech,
+#: never a weight, so the numeric pass must skip them.
+_NETWORK_TOKEN_RE = re.compile(r"\b[345]G\b", re.IGNORECASE)
 
 # A regex that grabs "<number> <unit>" where unit is one of the kinds
 # above. We allow a thousands separator (".", ",") inside the number
@@ -755,6 +913,83 @@ def _normalize_spec_value(num: str, unit: str) -> str:
     except ValueError:
         return f"{n}{unit.lower()}"
 
+#: Which spec units a given R-block key may legitimately carry. The
+#: replacement picker uses this to avoid substituting an unrelated
+#: value for a flagged token — matching on "the key contains the unit
+#: letter" let the unit "g" pick up "storage" / "region" values.
+_KEY_UNIT_AFFINITY: Dict[str, Tuple[str, ...]] = {
+    "storage": ("gb", "tb", "mb"),
+    "dungluong": ("gb", "tb", "mb"),
+    "ram": ("gb", "tb", "mb"),
+    "bomho": ("gb", "tb", "mb"),
+    "fastcharging": ("w", "kw"),
+    "sac": ("w", "kw"),
+    "screen": ("inch", '"'),
+    "manhinh": ("inch", '"'),
+    "camera": ("mp",),
+    "camera_rear": ("mp",),
+    "camerafront": ("mp",),
+    "battery": ("mah", "wh"),
+    "pin": ("mah", "wh"),
+    "weight": ("g", "kg"),
+    "weightkg": ("g", "kg"),
+    "refreshrate": ("hz",),
+    "brightness": ("nits",),
+    "chip": (),
+    "vixuly": (),
+    "vxl": (),
+    "cpu": (),
+    "soc": (),
+    "os": (),
+    "region": (),
+    "color": (),
+    "mau": (),
+    "warrantychinhhang": (),
+    "warrantynhapkhau": (),
+}
+
+
+def _key_unit_affinity(key: str) -> Tuple[str, ...]:
+    """Return the units a spec key may carry (empty = none).
+
+    An empty tuple means the key never holds a measurable value, so it
+    must never be used to replace a flagged numeric token.
+    """
+    k = _norm_loose(key or "")
+    if not k:
+        return ()
+    if k in _KEY_UNIT_AFFINITY:
+        return _KEY_UNIT_AFFINITY[k]
+    # A key like "storage_gb" still declares its unit in the name.
+    for suffix in ("gb", "tb", "mb", "mah", "wh", "mp", "w", "inch", "hz", "nits"):
+        if k.endswith(suffix) and k != suffix:
+            return (suffix,)
+    return ()
+
+
+def _render_spec_value(value: str, unit: str) -> str:
+    """Render a spec value with its unit, never doubling the unit.
+
+    The catalogue packs RAM and storage into one label ("12GB/256GB").
+    Appending the unit blindly produced "12GB/256GBG"; the unit is
+    only added when the value does not already end with it.
+    """
+    v = (value or "").strip()
+    if not v:
+        return ""
+    unit = (unit or "").strip()
+    if not unit:
+        return v
+    tail = v.rsplit("/", 1)[-1].strip()
+    if tail.lower().endswith(unit.lower()):
+        return v
+    # A quoted measurement already states its unit ("6.32\" AMOLED
+    # 120Hz" is an inch value). Appending produced "120Hzinch".
+    if '"' in v or "”" in v:
+        return v
+    return f"{v}{unit}"
+
+
 def _extract_spec_tokens(text: str) -> list[dict[str, str]]:
     """Return ``[{raw, value, unit, kind}]`` for every spec-like token in text."""
     out: list[dict[str, str]] = []
@@ -762,6 +997,11 @@ def _extract_spec_tokens(text: str) -> list[dict[str, str]]:
     for m in _SPEC_NUMERIC_RE.finditer(text):
         num = m.group("num")
         unit = m.group("unit")
+        # "5G" / "4G" / "3G" are network generations, not weights. The
+        # named-tech pass below owns them; treating them as grams made
+        # the scrubber rewrite "5G" with unrelated gram values.
+        if unit.lower() == "g" and _NETWORK_TOKEN_RE.fullmatch(m.group(0).strip()):
+            continue
         norm = _normalize_spec_value(num, unit)
         if not norm or norm in seen:
             continue
@@ -813,6 +1053,39 @@ def _extract_spec_tokens(text: str) -> list[dict[str, str]]:
         })
     return out
 
+def _verified_subnorms(value: str) -> set[str]:
+    """Return the spec norms carried INSIDE a composite catalogue value.
+
+    Several R-set values pack several facts into one string ("6.32\"
+    AMOLED 120Hz", "200MP + 50MP + 50MP", "12GB/256GB"). Without
+    decomposing them, a token the answer lifted straight from the
+    catalogue ("120Hz", "256GB") matched nothing and was rewritten as
+    fabricated.
+    """
+    out: set[str] = set()
+    if not value:
+        return out
+    # Split on the separators that join independent facts. The numeric
+    # regex has a ``(?<![\w/])`` guard, so without this "12GB/256GB"
+    # only ever contributed its first half and "256GB" looked invented.
+    for part in re.split(r"[/+]", value):
+        part = part.strip()
+        if not part:
+            continue
+        for m in _SPEC_NUMERIC_RE.finditer(part):
+            num, unit = m.group("num"), m.group("unit")
+            if unit.lower() == "g" and _NETWORK_TOKEN_RE.fullmatch(m.group(0).strip()):
+                continue
+            norm = _normalize_spec_value(num, unit)
+            if norm:
+                out.add(norm)
+        for m in _SPEC_NAMED_TECH_RE.finditer(part):
+            norm = _norm_loose(m.group(0))
+            if norm:
+                out.add(norm)
+    return out
+
+
 def _candidate_specs_for_products(
     build: Any,
     target_product_ids: list[str] | None,
@@ -853,6 +1126,9 @@ def _candidate_specs_for_products(
                 )
                 if norm:
                     bag.add(norm)
+                # A composite catalogue value ("6.32\" AMOLED 120Hz")
+                # also verifies every spec packed inside it.
+                bag.update(_verified_subnorms(value))
                 if key:
                     bag.add(_norm_loose(key))
                 raw.append({
@@ -869,6 +1145,38 @@ def _candidate_specs_for_products(
         for var in variants:
             if not isinstance(var, dict):
                 continue
+            # The variant's own specs (screen / chip / ram / camera /
+            # battery) are part of the product's verified facts. They
+            # live on the variant row, not on the product row, so they
+            # must be read here — otherwise every one of them looks
+            # fabricated and the answer is stripped of real data.
+            for skey, sval in (var.get("specs") or {}).items():
+                if sval is None or sval == "":
+                    continue
+                sval_str = str(sval).strip()
+                sval_unit = ""
+                sval_match = _R_VALUE_UNIT_RE.match(sval_str)
+                if sval_match:
+                    sval_str = sval_match.group("num")
+                    sval_unit = sval_match.group("unit")
+                sval_norm = (
+                    _normalize_spec_value(sval_str, sval_unit)
+                    if sval_unit
+                    else _norm_loose(sval_str)
+                )
+                if sval_norm:
+                    bag.add(sval_norm)
+                # Composite value ("6.32\" AMOLED 120Hz") also verifies
+                # every spec packed inside it.
+                bag.update(_verified_subnorms(sval_str))
+                if skey:
+                    bag.add(_norm_loose(skey))
+                raw.append({
+                    "key": str(skey),
+                    "value": sval_str,
+                    "unit": sval_unit,
+                    "norm": sval_norm,
+                })
             for vk in ("storage", "color", "region"):
                 vv = var.get(vk)
                 if vv is None or vv == "":
@@ -895,6 +1203,30 @@ def _candidate_specs_for_products(
                     "unit": unit,
                     "norm": norm,
                 })
+                # A combined RAM/storage label ("6GB/128GB") carries two
+                # real capacities. Only the whole label reached the bag
+                # before, so "128GB" looked fabricated even though the
+                # variant stores it.
+                if key == "storage" and "/" in str(vv):
+                    for part in str(vv).split("/"):
+                        part = part.strip()
+                        if not part:
+                            continue
+                        part_match = _R_VALUE_UNIT_RE.match(part)
+                        if part_match:
+                            p_num = part_match.group("num")
+                            p_unit = part_match.group("unit")
+                            p_norm = _normalize_spec_value(p_num, p_unit)
+                        else:
+                            p_norm = _norm_loose(part)
+                        if p_norm:
+                            bag.add(p_norm)
+                        raw.append({
+                            "key": "storage",
+                            "value": part_match.group("num") if part_match else part,
+                            "unit": part_match.group("unit") if part_match else "",
+                            "norm": p_norm,
+                        })
         per_product[scope_key] = bag
         per_product_raw[scope_key] = raw
 
@@ -931,6 +1263,9 @@ def _candidate_specs_for_products(
             )
             if norm:
                 bag.add(norm)
+            # Composite value ("6.32\" AMOLED 120Hz") also verifies
+            # every spec packed inside it.
+            bag.update(_verified_subnorms(value))
             if sp.get("key"):
                 bag.add(_norm_loose(sp["key"]))
             raw_list.append({
@@ -1065,19 +1400,22 @@ def _pick_replacement_for_finding(
                 matches.append(rendered)
                 seen.add(rendered)
     if not matches:
-        # Looser fallback — match on key containing the unit.
+        # Looser fallback — match on key that actually describes this
+        # unit. Matching ANY key containing the unit letter was the
+        # root cause of the garbage rewrites: the unit "g" matched
+        # "storage" / "region" / "fast_charging", so a single flagged
+        # token was replaced by "12GB/256GBG / Chính hãng VNG / 80G".
         for c in candidates:
-            k = _norm_loose(c.get("key", ""))
-            if unit_lower in k or k.endswith(unit_lower):
-                v = (c.get("value", "") or "").strip()
-                if not v:
-                    continue
-                # When the key matches by name we don't have an explicit
-                # unit on this candidate — fall back to the LLM's unit.
-                rendered = f"{v}{unit}"
-                if rendered not in seen:
-                    matches.append(rendered)
-                    seen.add(rendered)
+            allowed = _key_unit_affinity(c.get("key", ""))
+            if not allowed or unit_lower not in allowed:
+                continue
+            v = (c.get("value", "") or "").strip()
+            if not v:
+                continue
+            rendered = _render_spec_value(v, unit)
+            if rendered not in seen:
+                matches.append(rendered)
+                seen.add(rendered)
     if matches:
         return " / ".join(matches)
     return "[chưa có trong hệ thống]"
@@ -1445,8 +1783,13 @@ def _format_fblock_as_answer(f_block_text: str) -> str:
             "Sales vui lòng tra cứu trực tiếp trong kho tri thức."
         )
     lines = f_block_text.strip().splitlines()
-    body_lines = [ln.strip() for ln in lines[1:] if ln.strip()
-                  and not re.match(r"^---+$", ln)]
+    # Strip the F-block banner, the rule lines and every nested section
+    # header ("--- BẢO HÀNH ---", "--- TỒN KHO ---", "--- GIÁ & CHIẾT
+    # KHẤU ---"). Leaving them shows internal labels to the customer.
+    body_lines = [
+        ln.strip() for ln in lines[1:]
+        if ln.strip() and not re.match(r"^[-=*]{2,}.*[-=*]{2,}$", ln.strip())
+    ]
     if not body_lines:
         return f_block_text
     return "\n".join(body_lines)
@@ -1551,15 +1894,26 @@ def validate_answer(
     # "Để trả lời..."). These are noise — strip them so the answer
     # is user-facing only.
     corrected = _scrub_internal_labels(corrected)
-    findings.extend(f_numeric) if False else None  # keep linter quiet
 
-    # Rule 2 — hallucinated products (warning-only — never re-writes
-                                            
-    findings.extend(_detect_hallucinated_products(corrected, build))
+    # Rule 2 — hallucinated products. A model-family name outside the
+    # R-set means the draft talks about a different product, so it never
+    # reaches the bubble, the history or the copy action: the Rule
+    # Engine facts are shown instead.
+    product_findings = _detect_hallucinated_products(corrected, build)
+    findings.extend(product_findings)
+    if product_findings:
+        return ValidationOutcome(
+            outcome="FALLBACK",
+            corrected_answer=_format_fblock_as_answer(f_block_text),
+            findings=findings,
+            warnings=[
+                "answer named a product outside the verified set; "
+                "Rule Engine facts returned instead"
+            ],
+        )
 
-                                                              
-    # intervention: every fabricated spec is physically replaced
-                                                                
+    # Rule 2.5 — fabricated specs. The assistant path passes None so no
+    # per-product narrowing applies (see _candidate_specs_for_products).
     # reach Sales with fabricated numbers. The marketing path
     # passes the target product; the assistant path passes None
     # (no per-product narrowing, see ``_candidate_specs_for_products``).
@@ -1759,6 +2113,13 @@ def _consolidate_sentinel_placeholders(text: str) -> str:
             idx = text_lower_stripped_local.find(sentinel_stripped)
             look_back = sentence[max(0, idx - 40):idx].lower()
             if _CLAUSE_LEAD_RE.search(look_back):
+                # Remove the entire fabricated clause. The clause starts
+                # where the lead word begins, so everything before the
+                # lead word is kept.
+                clause_start = max(0, idx - 40)
+                lead_m = _CLAUSE_LEAD_RE.search(look_back)
+                if lead_m:
+                    clause_start = max(0, idx - 40) + lead_m.start()
                 # Remove the entire fabricated clause.
                 look_forward = sentence[idx + len(_SENTINEL):idx + len(_SENTINEL) + 20].lower()
                 bound_m = _CLAUSE_BOUNDARY_RE.search(look_forward)

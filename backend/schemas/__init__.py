@@ -793,6 +793,13 @@ class ContentConsultRequest(BaseModel):
         "Không bắt buộc; có thể chứa tên sản phẩm khác mà AI vẫn viết "
         "cho sản phẩm đích. Để trống → viết bài chung cho sản phẩm đích.",
     )
+    previous_content: str | None = Field(
+        default=None,
+        max_length=8000,
+        description="Nội dung bài đã sinh ở lượt trước. Khi người dùng yêu cầu "
+        "chỉnh sửa (rút gọn, đổi giọng, bỏ giá), client gửi kèm bài cũ để AI "
+        "sửa đúng bài đó thay vì viết lại từ đầu.",
+    )
     selected_product_ids: list[str] | None = Field(
         default=None,
         max_length=20,

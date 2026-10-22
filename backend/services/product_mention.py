@@ -19,6 +19,7 @@ confirmation rather than an automatic pick.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -27,6 +28,11 @@ _MIN_ACCEPTABLE_SCORE = 1
 
 #: Above this score a single hit is trusted outright.
 _CONFIDENT_SCORE = 12
+
+#: Two different products scoring this close together are a tie: the
+#: Sales picks, we do not. The margin is absolute because the raw score
+#: grows with name length, so a ratio would be length-biased.
+_DECISIVE_MARGIN = 40
 
 #: How many candidates to surface when the match is ambiguous.
 _MAX_CANDIDATES = 8
@@ -121,24 +127,57 @@ async def resolve_product_mention(
     scored.sort(key=lambda pair: pair[0], reverse=True)
     best_score, best = scored[0]
 
-    # One confident hit → use it. A clear winner also counts as confident
-    # even when weaker runners-up exist, so an obvious product does not
-    # force a pointless confirmation round-trip.
-    if len(scored) == 1 or best_score >= _CONFIDENT_SCORE:
-        return ProductMentionResult(status="resolved", product_id=best.id)
-
     top = [cand for _score, cand in scored]
     names = {cand.name.strip().lower() for cand in top}
+    # Variants of ONE product share a name; the caller picks the variant
+    # later, so a single name is not an ambiguity.
     if len(names) == 1:
-        # Same product name, different variants — the caller can pick the
-        # document; the variant question is asked by the draft layer.
         return ProductMentionResult(status="resolved", product_id=top[0].id)
+
+    # Two DIFFERENT products at the same strength are a tie the Sales
+    # must break — picking one here silently invents an intent.
+    if len(scored) > 1 and best_score - scored[1][0] < _DECISIVE_MARGIN:
+        return ProductMentionResult(
+            status="ambiguous",
+            candidates=top,
+            detail="multiple_catalogue_matches",
+        )
+
+    # A clear winner still gets confirmed when the typed name did not
+    # actually match it: a typo or a shortened name must not decide the
+    # product, and must never add a Pro/Ultra/5G/storage suffix the
+    # Sales never wrote.
+    if not _is_exact_name(query, top):
+        return ProductMentionResult(
+            status="ambiguous",
+            candidates=top,
+            detail="approximate_name_match",
+        )
+
+    # One confident hit, typed exactly → use it.
+    if len(scored) == 1 or best_score >= _CONFIDENT_SCORE:
+        return ProductMentionResult(status="resolved", product_id=best.id)
 
     return ProductMentionResult(
         status="ambiguous",
         candidates=top,
         detail="multiple_catalogue_matches",
     )
+
+
+def _is_exact_name(query: str, candidates: list[ProductCandidate]) -> bool:
+    """True when ``query`` already names one candidate verbatim.
+
+    Case and surrounding punctuation are ignored because Sales typing
+    matters more than exact casing; any real difference in the words
+    themselves (a typo, a dropped word, an added suffix) is NOT exact.
+    """
+    def _key(value: str) -> str:
+        cleaned = re.sub(r"[^\w]+", " ", str(value or "").lower())
+        return " ".join(cleaned.split())
+
+    wanted = _key(query)
+    return any(_key(c.name) == wanted for c in candidates)
 
 
 __all__ = [

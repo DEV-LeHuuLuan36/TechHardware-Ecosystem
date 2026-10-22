@@ -50,6 +50,8 @@ export interface MarketingConsultRequest {
   productId: string;
   topic?: string;
   tone: string;
+  /** Article from the previous turn, so a revision edits it instead of rewriting. */
+  previousContent?: string;
 }
 export interface MarketingConsultResult {
   id: string;
