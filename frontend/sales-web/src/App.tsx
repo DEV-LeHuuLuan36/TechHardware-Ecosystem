@@ -1,4 +1,4 @@
-﻿import React from 'react';
+import React from 'react';
 import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
 import { Header } from './components/Header';
 import { AuthProvider } from './context/AuthContext';
@@ -11,8 +11,8 @@ import { Assistant } from './pages/Assistant';
 import { Login } from './pages/Login';
 // ContentStudio, MarketingStudio, History and TraceView remain in the
 // source tree (the drafts they produce are still served by the
-// backend) but no longer have a route in the Sales Portal — they
-// were folded into the Assistant page in the T43-S0 refactor.
+// backend) but have no route in the Sales Portal — they were folded
+// into the Assistant page.
 
 
 const Shell: React.FC<{ children: React.ReactNode }> = ({ children }) => {

@@ -362,10 +362,7 @@ class AIService:
                 [{"role": m.role, "content": m.content} for m in messages]
             )
 
-        # recommended_products used to be filled by a hard-coded
-        # keyword switch that is silently wrong for the current catalog.
-        # Replaced with an empty list until the Rule Engine exposes a
-        # compatible-accessories surface (out of scope for this commit).
+        # Empty until the Rule Engine exposes a compatible-accessories surface.
         recommended_products: List[ProductResponse] = []
 
         return AIChatResponse(

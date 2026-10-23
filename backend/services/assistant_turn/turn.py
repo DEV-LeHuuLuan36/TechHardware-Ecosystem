@@ -1,11 +1,9 @@
 """prepare_turn / answer_turn orchestrator.
 
-The :mod:`api.v1.assistant` route layer used to inline the entire
-business pipeline (smalltalk short-circuit, overview, follow-up
-resolution, pre-pricing clarification, LLM dispatch, validation,
-state update, message persistence). This file pulls that logic
-out of the route into a single service surface the route layer
-calls without re-implementing the rules.
+The :mod:`api.v1.assistant` route layer calls this service surface
+for the business pipeline (smalltalk short-circuit, overview,
+follow-up resolution, pre-pricing clarification, LLM dispatch,
+validation, state update, message persistence).
 
 Two entry points:
 

@@ -102,7 +102,7 @@ export function getRetryAfterSeconds(err: unknown): number | null {
 }
 
 // ---------------------------------------------------------------------------
-// Input normalisation (T45 §3).
+// Input normalisation.
 //
 // Mirrors backend/core/security.py:normalize_username / normalize_password.
 // The FE normalises BEFORE posting so the user gets immediate visual
@@ -268,7 +268,7 @@ export const contentAPI = {
     // customer_reply / quote_email / cskh_script. The response echoes
     // the concrete `content_type` it used.
     infer_content_type?: boolean;
-    // T43-S0 §3 — Rule Engine figures for quote_email drafts.
+    // Rule Engine figures for quote_email drafts.
     quote_unit_price_before_discount?: number;
     quote_discount_percent?: number;
     quote_unit_price_after_discount?: number;

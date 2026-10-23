@@ -102,6 +102,7 @@
     "connectionErrorPrefix": "Backend unavailable: {detail}",
     "rateLimited": "You are sending queries too quickly. Please retry in {n} seconds.",
     "restoreFailed": "The previous conversation could not be reopened. Starting a new one.",
+    "draftNotLoaded": "⚠️ The verified draft could not be loaded. Please try again.",
     "suggestionAppended": "Suggestion added to your draft.",
     "disclaimer": "Sales Assistant is AI and may make mistakes. Please double-check the information before using it.",
     "fallbackError": "⚠️ The system is temporarily unavailable. Please retry in a few minutes.",

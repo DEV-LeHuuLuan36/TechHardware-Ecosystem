@@ -1,10 +1,10 @@
-"""Structured query request normalizer (master context §II).
+"""Structured query request normalizer.
 
 Turns a raw Vietnamese assistant query plus the active conversation
 state into a ``NormalizedRequest`` dataclass. The normalizer is
 deterministic (regex + lexer + lightweight phrase tables); the LLM
-is NEVER asked to produce JSON that runs Mongo queries — per
-master context §II, code only executes the ops in this module,
+is NEVER asked to produce JSON that runs Mongo queries — code only
+executes the ops in this module,
 and its output is the single source the route layer uses to
 decide what deterministic answer to render.
 
@@ -25,9 +25,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 # The complete Vietnamese diacritics table. ``services.assistant_turn.intents``
 # is a leaf module (re + dataclasses only) and its table covers every
-# vowel tone; the local partial table used to live here missed "ắ"
-# (as in "mắc nhất"), so "mắc nhất" never matched the "mac nhat"
-# ranking phrase.
+# vowel tone, including "ắ" (as in "mắc nhất").
 from services.assistant_turn.intents import strip_diacritics as _strip_diacritics_full
 from services.assistant_turn.intents import _SKU_RE
 
@@ -107,9 +105,8 @@ _INTENT_PHRASES: Dict[str, Tuple[str, ...]] = {
         # rhetorical "nào đắt/mắc nhất"
         "nao dat nhat", "nao mac nhat", "nao nhieu tien nhat",
     ),
-    # "OPPO dòng nào ok nhất" — a superlative that is NOT about price.
-    # It must not fall into the price ranking ("tốt nhất" used to be
-    # listed there and answered "the most expensive phone").
+    # "OPPO dòng nào ok nhất" — a superlative that is NOT about price, so it
+    # must not fall into the price ranking.
     "best_model": (
         "tot nhat", "manh nhat", "ok nhat", "ngon nhat",
         "nao tot nhat", "nao manh nhat", "nao ok nhat",
@@ -371,9 +368,7 @@ _CONFIRM_AMOUNT = (
 
 _CONFIRM_PRICE_RE = re.compile(
     # The number and its unit must be adjacent apart from spaces, and the
-    # tag characters may only appear after the unit. A greedy
-    # ``\d[\d.,\s]*`` used to swallow the space before "triệu" and then
-    # backtrack, so the trailing "à?" never lined up.
+    # tag characters may only appear after the unit.
     r"^(?:gia\s*)?" + _CONFIRM_AMOUNT + r"\s*" + _CONFIRM_TAG + r"$",
     re.IGNORECASE,
 )

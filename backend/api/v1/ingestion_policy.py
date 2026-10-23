@@ -1,6 +1,4 @@
 """HTTP routes for bulk policy imports (price lists and discount policies).
-
-Spec: docs/MASTER_CONTEXT_admin_portal_v2.md §5.
 """
 
 from __future__ import annotations

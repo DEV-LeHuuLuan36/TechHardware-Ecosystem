@@ -74,9 +74,9 @@ ALIASES = {
     "discount tiers": "tiers",
     "discount_tiers": "tiers",
     # Per-tier columns — when these columns appear the file uses the
-    # "one tier per row" layout described in MASTER_CONTEXT_admin_portal_v2
-    # §5 P.6. The parser groups rows by (title, product_id, effective_from)
-    # and stitches the per-row tiers into one DiscountPolicyRow.
+    # "one tier per row" layout. The parser groups rows by (title,
+    # product_id, effective_from) and stitches the per-row tiers into
+    # one DiscountPolicyRow.
     "tier min qty": "tier_min_qty",
     "tier_min_qty": "tier_min_qty",
     "số lượng từ": "tier_min_qty",

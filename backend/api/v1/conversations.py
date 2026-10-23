@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException, status
 from typing import Any
 
@@ -21,6 +22,17 @@ from services.history_service import get_message_history, get_message_trace
 
 
 router = APIRouter(tags=["history"])
+
+# Placeholder shown when a stored draft has no approved text. The raw AI
+# draft is deliberately NOT sent: it never passed validation.
+_DRAFT_MISSING_TEXT = "⚠️ Bản lưu chưa có nội dung đã kiểm chứng."
+
+# Which chat bubble a draft belongs to. Everything that is not a
+# marketing type is a customer reply.
+_DRAFT_KIND_BY_TYPE = {
+    "marketing_post": "marketing",
+    "marketing_description": "marketing",
+}
 
 
 def _sales_or_manager() -> Any:
@@ -160,6 +172,52 @@ async def restore_conversation(
     # answered), so the user side of each exchange is rebuilt from
     # ``query`` right before its answer.
     turns: list[ConversationTurn] = []
+    # Content / marketing drafts live in ``generated_contents``, not in
+    # ``messages``. Merging them here (ordered by created_at) lets a
+    # reload replay one thread with both kinds of turn in the order
+    # they were written. Drafts with no conversation_id are left alone
+    # — we never guess which chat they belong to.
+    draft_query: dict[str, Any] = {"conversation_id": conversation_id}
+    if not is_privileged:
+        draft_query["user_id"] = uid
+    draft_rows = await (
+        db["generated_contents"]
+        .find(draft_query)
+        .sort("created_at", 1)
+        .limit(max(1, min(limit, 500)))
+        .to_list(length=max(1, min(limit, 500)))
+    )
+
+    def _draft_turn(r: dict[str, Any]) -> list[ConversationTurn]:
+        """One user question + one draft answer, oldest first."""
+        approved = r.get("content_final")
+        if approved is None:
+            # No approved text stored: show the notice instead of
+            # substituting the raw, unverified AI draft.
+            approved = _DRAFT_MISSING_TEXT
+        asked = str(r.get("source_query") or "").strip()
+        out: list[ConversationTurn] = []
+        if asked:
+            out.append(ConversationTurn(
+                role="user",
+                text=asked,
+                created_at=r.get("created_at"),
+            ))
+        out.append(ConversationTurn(
+            role="assistant",
+            text=approved,
+            outcome=r.get("outcome"),
+            mode=r.get("content_type"),
+            snapshot_version=r.get("snapshot_version"),
+            draft_id=str(r.get("id") or r.get("_id") or "") or None,
+            draft_kind=_DRAFT_KIND_BY_TYPE.get(str(r.get("content_type") or ""), "content"),
+            draft_tone=r.get("tone"),
+            draft_generated=r.get("content_generated") or "",
+            feedback_rating=(r.get("feedback") or {}).get("rating"),
+            created_at=r.get("created_at"),
+        ))
+        return out
+
     for r in rows:
         role = str(r.get("role") or "assistant")
         if role == "assistant":
@@ -188,6 +246,15 @@ async def restore_conversation(
                 text=str(r.get("query") or r.get("content") or ""),
                 created_at=r.get("created_at"),
             ))
+
+    for r in draft_rows:
+        turns.extend(_draft_turn(r))
+
+    # Interleave by creation time so the replayed thread reads in the
+    # order it was actually produced. QA rows have no user-side row of
+    # their own, so they are stamped slightly earlier than the draft
+    # that was written after them.
+    turns.sort(key=lambda t: (t.created_at is None, t.created_at or datetime.min))
 
     state_payload = ConversationStatePayload()
     if state is not None:

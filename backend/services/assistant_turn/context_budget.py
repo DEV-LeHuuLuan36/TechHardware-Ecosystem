@@ -1,7 +1,6 @@
 """16k context-budget assembler for the assistant turn pipeline.
 
-Master context §7 (Ngân sách 16k) requires the context builder
-to:
+The context builder must:
 
 * Cover system template + data + state/history + question + a
   reserve for the model's output.

@@ -101,6 +101,15 @@ class ConversationTurn(BaseModel):
     citations: List[dict[str, Any]] = Field(default_factory=list)
     feedback_rating: Optional[str] = None
     created_at: Optional[datetime] = None
+    # Set only on a replayed content / marketing draft. ``draft_id``
+    # points at the ``generated_contents`` row so the FE can PATCH it,
+    # ``draft_kind`` picks the bubble, ``draft_tone`` restores the tone,
+    # and ``draft_generated`` is the raw AI text kept only so the FE can
+    # tell the Sales' edit apart from the original.
+    draft_id: Optional[str] = None
+    draft_kind: Optional[str] = None
+    draft_tone: Optional[str] = None
+    draft_generated: str = ""
 
 
 class ConversationStatePayload(BaseModel):

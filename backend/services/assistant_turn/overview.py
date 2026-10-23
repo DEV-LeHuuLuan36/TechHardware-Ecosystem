@@ -1,8 +1,8 @@
 """Code-based counts of the TechStore catalogue.
 
-Master context §3 requires that overview numbers come from the
-database — NOT from the LLM counting R-block text. The :func:`summary`
-function here runs a small set of aggregation pipelines against
+Overview numbers come from the database — NOT from the LLM counting
+R-block text. The :func:`summary` function here runs a small set of
+aggregation pipelines against
 ``products`` and ``categories`` and returns a stable, dictionary-
 shaped summary the orchestrator can render directly.
 

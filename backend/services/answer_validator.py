@@ -119,6 +119,11 @@ _INTERNAL_LABEL_PATTERNS: tuple[str, ...] = (
     r"\bCall[\s\-–—]*to[\s\-–—]*action\s*[:\-–]?\s*",
     r"\bK[ếe]t\s+th[âa]o\s+[đd][âa]?m\s*[:\-–]?\s*",
     r"\bL[ưu]\s+[đd][ậa]m\s*[:\-–]?\s*",
+    # Section headers the model adds when a revision prompt asks for an
+    # edit: the reply itself is the deliverable, so "Lời nhắn trả lời
+    # khách hàng:" is scaffolding, not something the Sales sends.
+    r"^\s*L[ờo]\s+i\s+nh[ắa]n\s+tr[ảa]\s+l[ờo]\s*i\s+kh[áa]ch\s+h[àa]ng\s*[:\-–]?\s*$\n?",
+    r"^\s*(?:N[ộo]\s+d[ưu]ng\s+)?tr[ảa]\s+l[ờo]\s+i\s+(?:cho\s+)?kh[áa]ch\s+h[àa]ng\s*[:\-–]?\s*$\n?",
     # "Chào khách..." script opener
     r"^\s*Ch[àa]o\s+kh[áa]ch\s*[,!.]?\s*",
 )
@@ -1158,6 +1163,15 @@ def _candidate_specs_for_products(
         specs = getattr(seg, "specs", None) or []
         bag: set[str] = set()
         raw: list[dict[str, str]] = []
+        # The product's OWN name states facts the ``specs{...}`` blob
+        # omits — "Redmi Note 15 Pro 5G 256GB" carries the network
+        # generation, which no spec field holds. Reading the title here
+        # (not only from the R-block text) keeps those claims verifiable
+        # for this product alone; another product's name never
+        # legitimises a token here.
+        title = (getattr(seg, "title", "") or "").strip()
+        if title:
+            bag.update(_verified_subnorms(title))
         for sp in specs:
             if isinstance(sp, dict):
                 key = str(sp.get("key") or "")
@@ -1764,6 +1778,7 @@ def _detect_hallucinated_specs(
             r"sạc|dung\s*lượng|màn\s*hình|man\s*hinh|pin|trọng\s*lượng|"
             r"kích\s*thước|cổng|công\s*suất|tần\s*số|wifi|wi-fi|"
             r"bluetooth|usb|5g|4g|nfc|"
+            r"camera|cam|"
             r"kháng\s*nước|chống\s*nước|kháng\s*bụi|chống\s*bụi|"
             r"storage|memory|weight|charging|screen|port|display)\b"
         )
@@ -1918,6 +1933,8 @@ def validate_answer(
     citations: Sequence[AssistantCitation],
     llm_outcome: str,
     pricing_results: Sequence[Any] | None = None,
+    target_product_ids: Sequence[str] | None = None,
+    target_variant_skus: Sequence[str] | None = None,
 ) -> ValidationOutcome:
     """Run all rule groups against the answer and return the outcome."""
 
@@ -2002,13 +2019,14 @@ def validate_answer(
             ],
         )
 
-    # Rule 2.5 — fabricated specs. The assistant path passes None so no
-    # per-product narrowing applies (see _candidate_specs_for_products).
-    # reach Sales with fabricated numbers. The marketing path
-    # passes the target product; the assistant path passes None
-    # (no per-product narrowing, see ``_candidate_specs_for_products``).
+    # Rule 2.5 — fabricated specs. When the caller knows which product(s)
+    # the draft is about, validation is narrowed to those products'
+    # own spec values; otherwise it falls back to the whole R-block
+    # (see ``_candidate_specs_for_products``).
     spec_findings, corrected = _detect_hallucinated_specs(
         corrected, build, scrub=True,
+        target_product_ids=list(target_product_ids or []) or None,
+        target_variant_skus=list(target_variant_skus or []) or None,
     )
     findings.extend(spec_findings)
 

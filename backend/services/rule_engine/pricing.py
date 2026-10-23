@@ -366,11 +366,10 @@ async def compute_pricing(
     # Per-variant effective prices for F-block rendering
     #
     # ``all_variants`` still holds each variant's STORED price, so facts.py
-    # used to print that raw number and ignore the approved promo
-    # (Redmi Note 17: printed 6.990.000đ while 6.490.000đ was chargeable).
-    # Overlay the in-window PriceList price per SKU so the rendered line
-    # matches what is billed. Runs before the discount lookup because the
-    # no-policy branch returns early.
+    # would print that raw number and ignore the approved promo. Overlay the
+    # in-window PriceList price per SKU so the rendered line matches what is
+    # billed. Runs before the discount lookup because the no-policy branch
+    # returns early.
     # ------------------------------------------------------------------
     if result_all_variants and variant_skus:
         try:

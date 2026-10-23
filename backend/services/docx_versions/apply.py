@@ -534,9 +534,8 @@ def _variant_to_dict(v: VariantRow, *, image_url: Optional[str] = None) -> Dict[
     product-edit flow). The DOCX ``apply_products`` path
     intentionally passes ``None`` for every variant so a product
     carries exactly ONE representative picture at the
-    ``thumbnail`` field — the admin-web catalogue grid used to
-    render three duplicate tiles when the same bytes were bound to
-    each storage variant of the same product.
+    ``thumbnail`` field — binding the same bytes to each storage
+    variant would render duplicate tiles in the admin-web grid.
     """
     out: Dict[str, Any] = {
         "variant_sku": _safe(v.sku),

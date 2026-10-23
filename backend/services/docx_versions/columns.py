@@ -5,7 +5,6 @@ case-insensitive, accent-insensitive, lookup in :data:`ALIASES`,
 fall back to the normalised source header as-is. The reader never
 relies on column order: every column is looked up by name.
 
-Aliases come from mục 2 of ``docs/MASTER_CONTEXT_docx_version_kb_v1.md``.
 The full table — including required and optional columns — lives in
 :data:`CATALOGUE_REQUIRED_COLUMNS` / :data:`CATALOGUE_OPTIONAL_COLUMNS`.
 """

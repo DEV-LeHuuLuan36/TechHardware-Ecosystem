@@ -4,7 +4,7 @@ Both ``POST /assistant/ask`` and ``POST /assistant/ask/stream`` funnel
 into ``_run_ask_pipeline``, so resolving the variant here is what keeps
 the two call paths on the same business rules.
 
-Rules (master context §4/§5):
+Rules:
 
 * A variant is only pinned when the attributes the user has given
   identify exactly one row. Storage alone is not enough when the

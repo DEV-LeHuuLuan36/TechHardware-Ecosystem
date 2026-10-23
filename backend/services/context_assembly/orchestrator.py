@@ -143,7 +143,7 @@ def _NO_DATA_build(query: str) -> ContextBuild:
 async def build_context(options: ContextBuildOptions) -> ContextBuild:
     """Top-level orchestrator.
 
-    Steps (PHAN_TICH_THIET_KE_v2.md §7.3):
+    Steps:
 
         1. extract(query) → Entities
         2. if no signal → return NO_DATA build

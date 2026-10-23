@@ -1,6 +1,6 @@
 """Code-based pricing for the assistant turn pipeline.
 
-Master context §5 (Giá và ưu đãi phải tính bằng code) requires:
+The rules:
 
 * Prices are integers (VND) — no floating-point drift on a
   multi-million quote. The helper converts to ``int`` and rounds

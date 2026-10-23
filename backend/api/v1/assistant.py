@@ -62,10 +62,8 @@ router = APIRouter(prefix="/assistant", tags=["assistant"])
 # ---------------------------------------------------------------------------
 # /suggestions — deterministic in-context question prompts (mục 3)
 #
-# The Sales Portal Assistant page used to ship a hard-coded list of
-# sample questions. The FE now calls this endpoint to render prompts
-# that match the operator's current catalogue, drawn from 4 stable
-# templates:
+# The FE calls this endpoint to render prompts that match the
+# operator's current catalogue, drawn from 4 stable templates:
 #
 #   1. wholesale quote for a phone with a discount tier
 #   2. one phone + one accessory of the same brand
@@ -1329,9 +1327,8 @@ async def _lookup_product_by_name(
 
     The R-block can be empty for a bare spec question ("Samsung Galaxy
     S25 Ultra dung lượng bao nhiêu?"), and without a product the spec
-    branch has nothing to answer from — the turn used to fall through to
-    the warranty table. The abbreviation-aware search finds the real row
-    the Sales named; nothing is invented here.
+    branch has nothing to answer from. The abbreviation-aware search finds
+    the real row the Sales named; nothing is invented here.
     """
     from services.product_search import search_products
 
@@ -1577,8 +1574,8 @@ async def _run_ask_pipeline(
         # can recognise the product keyword. Without this, a follow-up
         # like "bao nhiêu GB?" has zero signal and the orchestrator
         # short-circuits to NO_DATA, even though we KNOW which
-        # product the user is asking about. Master context §4: the
-        # bot's previous turn names a candidate, the user's follow-up
+        # product the user is asking about: the bot's previous turn
+        # names a candidate and the user's follow-up
         # only adds the missing attribute — both must land in the
         # extractor together.
         active_name = (
@@ -1911,8 +1908,8 @@ async def _run_ask_pipeline(
         # still record the (resolved) active product so the NEXT
         # follow-up can keep building on it. Without this the state
         # is wiped every time a turn misses extraction, and a chain
-        # of bare follow-ups always returns NO_DATA. Master context §4
-        # requires the state to outlive the per-turn signal check.
+        # of bare follow-ups always returns NO_DATA. The state
+        # must outlive the per-turn signal check.
         try:
             await update_state_from_turn(
                 state=state,
@@ -1953,7 +1950,7 @@ async def _run_ask_pipeline(
     # the document citations. The fix: short-circuit here with a
     # deterministic answer that names the brand / category the
     # user asked about and the empty price range, then return.
-    # Master context §5 requires this to happen in CODE, not in
+    # This must happen in CODE, not in
     # the prompt, so the LLM never sees an out-of-budget context
     # it could turn into a fake quote.
     # EXCEPTION: only when a DETERMINISTIC branch will actually answer
@@ -2247,8 +2244,8 @@ async def _run_ask_pipeline(
     # If the user asked for a price and the R-block has more than one
     # variant with no storage narrowing, short-circuit and return the
     # variant list to the FE. The LLM is NEVER called for an
-    # under-specified price quote — the master context §5 requires
-    # the decision to happen before the answer branch.
+    # under-specified price quote — the decision must happen
+    # before the answer branch.
     # ``entities`` is already extracted above for the budget lock.
     #
     # Two triggers for variant clarification:

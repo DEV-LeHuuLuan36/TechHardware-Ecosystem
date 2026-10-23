@@ -285,8 +285,86 @@ def _is_exact_name(query: str, candidates: list[ProductCandidate]) -> bool:
     return any(_key(c.name) == wanted for c in candidates)
 
 
+def _name_key(value: str) -> str:
+    """Normalise a product name for verbatim comparison."""
+    cleaned = re.sub(r"[^\w]+", " ", _strip_diacritics(str(value or "").lower()))
+    return " ".join(cleaned.split())
+
+
+async def resolve_named_product(
+    repo: Any,
+    text: str,
+    *,
+    max_name_len: int = 90,
+) -> ProductMentionResult | None:
+    """Find a catalogue product whose full name appears inside ``text``.
+
+    A customer message names the product in the middle of a sentence
+    ("Tôi vừa mua Xiaomi Redmi Note 15 Pro 5G 256GB, máy bị lỗi…"),
+    so the token search cannot match it: it AND-matches every word of
+    the whole sentence. This matcher instead looks for a catalogue name
+    written VERBATIM as a substring of the message.
+
+    Only a FULL, unambiguous name counts. A name that appears more than
+    once with different products (two variants of one model) stays
+    unresolved so the caller never pins the wrong variant.
+    """
+    haystack = _name_key(text)
+    if not haystack:
+        return None
+    try:
+        rows, _total = await repo.search_and_filter(
+            search=None, limit=400, in_stock_only=False,
+        )
+    except Exception:  # noqa: BLE001 - a repo fault is not "no match"
+        return None
+
+    hits: dict[str, ProductCandidate] = {}
+    for row in rows or []:
+        name = str(row.get("name") or "").strip()
+        key = _name_key(name)
+        if not key or len(key) > max_name_len:
+            continue
+        if key not in haystack:
+            continue
+        pid = str(row.get("id") or row.get("_id") or "")
+        if not pid:
+            continue
+        hits.setdefault(key, ProductCandidate(
+            id=pid,
+            name=name,
+            brand=str(row.get("brand") or "").strip(),
+            variant_label=(
+                str(row.get("variant_label")).strip()
+                if row.get("variant_label") else None
+            ),
+            list_price=(
+                float(row["list_price"])
+                if isinstance(row.get("list_price"), (int, float)) else None
+            ),
+        ))
+
+    if not hits:
+        return None
+    # Longest name wins: "Xiaomi Redmi Note 15 Pro 5G 256GB" is more
+    # specific than a shorter name that also occurs inside it.
+    best_key = max(hits, key=len)
+    best = hits[best_key]
+    # Two DIFFERENT products matched at the same specificity: the
+    # caller must not pick one.
+    same_len = [c for k, c in hits.items() if len(k) == len(best_key)]
+    if len({c.id for c in same_len}) > 1:
+        return ProductMentionResult(
+            status="ambiguous",
+            candidates=list(hits.values()),
+            detail="multiple_named_products",
+        )
+    return ProductMentionResult(status="resolved", product_id=best.id)
+
+
 __all__ = [
     "ProductCandidate",
     "ProductMentionResult",
+    "resolve_named_product",
     "resolve_product_mention",
 ]

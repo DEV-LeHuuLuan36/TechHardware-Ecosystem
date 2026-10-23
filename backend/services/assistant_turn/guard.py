@@ -1,9 +1,7 @@
 """Fact-grounding guard for the assistant turn pipeline.
 
-Master context §6 (Chốt chặn chống bịa) lists 9 hard rules. This
-module is the technical implementation of those rules — the
-"chốt chặn dữ kiện" that every LLM answer must pass before it is
-streamed to the user.
+The "chốt chặn dữ liệu" that every LLM answer must pass before it is
+streamed to the user, enforcing 9 hard rules.
 
 The guard NEVER asks the LLM to police itself. Instead it runs
 post-generation on the (a) structured ``ContextBuild`` payload,

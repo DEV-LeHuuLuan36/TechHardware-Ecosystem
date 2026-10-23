@@ -2,9 +2,8 @@
 
 Powers the bulk-order quote flow used by the Content Studio
 (``quote_email``) and any other Sales Portal surface that needs a
-Rule-Engine quote plus AI-drafted intro/outro. Lookup was removed in
-T43-S0 — that page is gone, so this router intentionally exposes
-only ``/sales-tools/quote/compute``,
+Rule-Engine quote plus AI-drafted intro/outro. This router
+intentionally exposes only ``/sales-tools/quote/compute``,
 ``/sales-tools/quote/compute-bulk`` and
 ``/sales-tools/quote/answer``.
 
@@ -347,7 +346,7 @@ async def quote_ai_answer(
     user: dict = Depends(get_current_user),
 ) -> QuoteAIResponse:
     """AI composes a short Vietnamese quote description from the
-    Rule-Engine figures. Per spec Q.3 / T43-S0 §3:
+    Rule-Engine figures:
       * numbers come only from the Rule Engine (request payload);
       * output is short, in Vietnamese;
       * a post-validator checks every number matches the payload;

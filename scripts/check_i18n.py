@@ -72,10 +72,9 @@ def collect_used_keys(src_root: Path) -> set[str]:
 def collect_param_sites(src_root: Path) -> list[tuple[str, Path, int, set[str]]]:
     """Return [(key, file, line, params_set)] for every t(key, {...}) call.
 
-    Used to verify the call site passes every placeholder declared by
-    the i18n entry — the bug that left literal ``{{used}}`` markers in
-    the UI was precisely that the call didn't include ``used`` in the
-    params object.
+    Verifies the call site passes every placeholder declared by the
+    i18n entry — omitting one leaves literal ``{{used}}`` markers in
+    the UI.
     """
     out: list[tuple[str, Path, int, set[str]]] = []
     for path in src_root.rglob("*"):
@@ -144,8 +143,7 @@ def main() -> int:
         # Source-scan step — for every `t(key, {...})` call site we
         # verify the params object actually carries every placeholder
         # declared by the dictionary entry. Missing one of those is the
-        # root cause of the literal-brace bug we just fixed in the
-        # I18nContext.
+        # root cause of the literal-brace bug.
         sites = collect_param_sites(app / "src")
         for key, file_path, line, props in [(k, p, l, s) for k, p, l, s in sites if k in en_keys]:
             expected = placeholder_set(en_keys[key])

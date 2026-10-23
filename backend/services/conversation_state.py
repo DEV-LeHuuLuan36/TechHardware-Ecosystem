@@ -635,8 +635,6 @@ def needs_pricing_clarification(
     """Decide whether the current turn is asking for a price WITHOUT
     enough information to pin a single variant.
 
-    The logic is the one called out in master context §5:
-
     * If the user asked about a price AND the product has 0 or 1
       distinct storage values → no clarification (just answer).
     * If the product has multiple distinct storage values AND the

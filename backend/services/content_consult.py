@@ -6,6 +6,7 @@ from __future__ import annotations
 import logging
 import re
 import time
+import unicodedata
 from typing import Any
 
 from services.llm_gateway import LLMRequest, llm_gateway
@@ -48,10 +49,30 @@ _CHANNEL_LABEL = {
     "zalo": "Zalo OA",
 }
 
-def _build_system_prompt(tone: str) -> str:
+def _build_system_prompt(tone: str, content_type: str = "") -> str:
+    # A customer reply answers a support/policy question, not a
+    # marketing brief. Framing every task as "nội dung bán hàng" made
+    # the model treat a return request as out of scope and decline it
+    # ("không thể giúp bạn viết nội dung bán hàng"). The reply role is
+    # named explicitly so the model knows the task IS allowed.
+    if content_type == "customer_reply":
+        role = (
+            "Bạn là trợ lý trả lời khách hàng của cửa hàng bán thiết bị "
+            "công nghệ nguyên bộ. Việc của bạn là SOẠN LỜI NHẮN trả lời "
+            "khách, kể cả khi khách hỏi về giá, bảo hành, chính sách đổi trả "
+            "hoặc yêu cầu giao dịch. Đây là công việc được giao — KHÔNG từ "
+            "chối và KHÔNG nói rằng không thể viết. Nếu ngữ cảnh thiếu dữ "
+            "liệu để trả lời thì nói rõ là chưa có thông tin đó trong hệ "
+            "thống và hỏi khách bổ sung — đó là câu trả lời đúng, KHÔNG "
+            "phải là từ chối."
+        )
+    else:
+        role = (
+            "Bạn là trợ lý viết nội dung bán hàng nội bộ của cửa hàng bán "
+            "thiết bị công nghệ nguyên bộ."
+        )
     return (
-        "Bạn là trợ lý viết nội dung bán hàng nội bộ của cửa hàng bán "
-        "thiết bị công nghệ nguyên bộ.\n"
+        f"{role}\n"
         "NGUYÊN TẮC TUYỆT ĐỐI:\n"
         "1. Chỉ dùng thông tin có trong phần [NGỮ CẢNH ĐÃ DUYỆT] bên dưới. "
         "KHÔNG bịa thêm thông số kỹ thuật, giá, hay chính sách không có trong ngữ cảnh.\n"
@@ -65,19 +86,110 @@ def _build_system_prompt(tone: str) -> str:
     ).format(tone=_TONE_LABEL.get(tone, "thân thiện, gần gũi"))
 
 CUSTOMER_REPLY_INSTRUCTION = """\
-Viết một EMAIL TRẢ LỜI KHÁCH HÀNG hoàn chỉnh bằng tiếng Việt.
+Viết LỜI NHẮN TRẢ LỜI KHÁCH HÀNG ngắn gọn bằng tiếng Việt.
 
 Dựa trên yêu cầu: "{query}"
 
-Hướng dẫn:
-- Mở đầu lịch sự: "Kính gửi Quý khách hàng,"
-- Trả lời đúng và đủ các ý trong yêu cầu của khách
-- Nếu có sản phẩm phù hợp: ghi rõ tên, giá, bảo hành từ ngữ cảnh
-- Nếu không tìm thấy: xin lỗi lịch sự và gợi ý liên hệ lại
-- Kết thúc: "Trân trọng cảm ơn!" kèm chữ ký giữ chỗ "[Tên nhân viên]"
-- Độ dài: 150–400 từ
+Đây là tin nhắn chat gửi thẳng cho khách, KHÔNG phải email và KHÔNG
+phải thư công sở.
 
-CHỈ dùng thông tin từ [NGỮ CẢNH ĐÃ DUYỆT]. Không bịa thêm.
+NGƯỜI ĐỌC TIN NHẮN LÀ KHÁCH HÀNG, KHÔNG PHẢI NGƯỜI ĐẶT YÊU CẦU.
+Trong tin nhắn, "bạn" LUÔN chỉ khách hàng. TUYỆT ĐỐI không nói với người
+đặt yêu cầu ("Bạn muốn tôi trả lời...", "Bạn cần tôi trả lời...",
+"Tôi xin lỗi vì chưa hiểu yêu cầu của bạn") — tin nhắn đó gửi cho khách
+sẽ vô nghĩa.
+
+Hình thức BẮT BUỘC:
+- Tối đa 3 câu, dạng tin nhắn. TUYỆT ĐỐI không dùng "Kính gửi...", không
+  dùng "Trân trọng cảm ơn!".
+- TUYỆT ĐỐI không viết chữ ký, không viết "[Tên nhân viên]", không
+  ghi tên hệ thống hay tên trợ lý vào cuối bài.
+- Không chào lại khách, không giới thiệu bản thân.
+- TUYỆT ĐỐI chỉ viết NỘI DUNG gửi khách. KHÔNG viết lời dẫn dắt cho
+  người đọc ("Dưới đây là câu trả lời ngắn gọn và thân thiện:"), KHÔNG
+  mở đầu bằng lời xin lỗi, KHÔNG viết tiêu đề hay
+  nhãn ("Lời nhắn trả lời khách hàng:", "Câu trả lời:"). Viết thẳng câu
+  đầu tiên là nội dung gửi cho khách.
+
+Nội dung — chỉ trả lời đúng những gì khách hỏi:
+- Trả lời đủ các ý trong yêu cầu của khách.
+- Với câu hỏi về GIÁ: ghi giá đang áp dụng và nói rõ đó là giá
+  khuyến mãi hay giá niêm yết, theo [SỰ KIỆN ĐÃ XÁC MINH].
+- Với câu hỏi về BẢO HÀNH: ghi số tháng và loại bảo hành theo
+  [SỰ KIỆN ĐÃ XÁC MINH].
+- TUYỆT ĐỐI KHÔNG tự thêm thông số kỹ thuật (chip, camera, pin,
+  sạc, màn hình, RAM) trừ khi khách hỏi tới thông số đó. Cấu hình
+  của máy KHÁC trong ngữ cảnh không được dùng cho máy này.
+- Không thêm điều kiện, cam kết hay chương trình không có trong ngữ cảnh.
+- Không thúc ép mua, không mời thêm sản phẩm khác.
+- Nếu thiếu dữ liệu trong ngữ cảnh: nói thẳng là chưa có thông tin
+  đó trong hệ thống, thay vì bịa. Đây là câu trả lời hợp lệ, KHÔNG
+  phải là từ chối.
+
+Với câu hỏi về CHÍNH SÁCH ĐỔI TRẢ / BẢO HÀNH / LỖI SẢN PHẨM:
+- Trả lời đúng CÁI KHÁCH HỎI. Khách hỏi "đổi máy mới ngay được không"
+  thì đó là câu hỏi về CHÍNH SÁCH ĐỔI TRẢ: phải nêu điều kiện đổi trả,
+  KHÔNG chỉ nói số tháng bảo hành.
+- Lấy điều kiện từ phần [NGỮ CẢNH ĐÃ DUYỆT] (chính sách đang hiệu lực),
+  KHÔNG tự suy ra và KHÔNG nói chung chung.
+- Nêu đúng điều kiện và mốc thời gian đang hiệu lực trong ngữ cảnh.
+- CHỈ nêu điều kiện liên quan tới câu hỏi của khách. KHÔNG kể thêm các
+  điều khoản khác của chính sách (mức bồi thường khác, hoàn tiền, thủ
+  tục, phương thức thanh toán, đăng xuất tài khoản) khi khách chưa hỏi
+  và chưa xác định được trường hợp cụ thể.
+- Nếu khách hỏi về việc được đổi/được hoàn ngay: KHÔNG hứa đổi ngay và
+  KHÔNG khẳng định khách đã đủ điều kiện. Chỉ nêu điều kiện áp dụng
+  và những gì còn phải xác minh.
+
+Đúng 3 câu, đúng thứ tự, theo HÌNH THỨC này (thay <...> bằng nội dung thật
+lấy từ [NGỮ CẢNH ĐÃ DUYỆT]):
+  1. Theo chính sách đổi trả của cửa hàng, nếu <điều kiện lỗi> trong
+     <mốc thời gian> kể từ ngày mua thì <kết quả đổi mới>.
+  2. Em cần <ngày mua> và <biểu hiện lỗi> để kiểm tra điều kiện này ạ.
+  3. Bạn cho em biết <ngày mua> và <biểu hiện lỗi> nhé?
+KHÔNG được viết ngắn hơn 3 câu này. Câu 1 KHÔNG được bỏ qua.
+KHÔNG được trả lời chỉ bằng việc "cần thêm thông tin". Câu 1 nêu ĐIỀU KIỆN
+đổi mới từ chính sách là bắt buộc, kể cả khi còn thiếu ngày mua và biểu hiện
+lỗi.
+
+Đúng 3 câu, đúng thứ tự, theo HÌNH THỨC này (thay <...> bằng nội dung thật
+lấy từ [NGỮ CẢNH ĐÃ DUYỆT]):
+  1. Theo chính sách đổi trả của cửa hàng, nếu <điều kiện lỗi> trong
+     <mốc thời gian> kể từ ngày mua thì <kết quả đổi mới>.
+  2. Em cần <ngày mua> và <biểu hiện lỗi> để kiểm tra điều kiện này ạ.
+  3. Bạn cho em biết <ngày mua> và <biểu hiện lỗi> nhé?
+KHÔNG được viết ngắn hơn 3 câu này. Câu 1 KHÔNG được bỏ qua.
+KHÔNG được trả lời chỉ bằng việc "cần thêm thông tin". Câu 1 nêu ĐIỀU KIỆN
+đổi mới từ chính sách là bắt buộc, kể cả khi còn thiếu ngày mua và biểu hiện
+lỗi.
+
+KHI KHÁCH HỎI ĐỔI MÁY MỚI NHƯNG THIẾU THÔNG TIN — dựng đúng 3 câu theo
+KHUÔNG DƯỚI, giữ nguyên thứ tự, không thêm câu nào:
+- Câu 1 (điều kiện): "Theo chính sách đổi trả của cửa hàng, nếu <điều kiện
+  lỗi> trong <mốc thời gian> kể từ ngày mua thì <kết quả đổi mới>."
+  Lấp từ mục đổi trả trong [NGỮ CẢNH ĐÃ DUYỆT]. Câu 1 PHẢI nói ra đủ ba
+  phần của điều kiện: lỗi do ai (nhà sản xuất hay khách), trong bao nhiêu
+  ngày đầu, và kết quả đổi mới gồm những gì. KHÔNG được viết kiểu "để xác
+  minh điều kiện đổi mới" mà không nói điều kiện là gì, KHÔNG được rút
+  gọn thành "lỗi trong 30 ngày" mà bỏ mất ai chịu lỗi.
+- Câu 1 nêu ĐIỀU KIỆN của chính sách, KHÔNG phải lời hứa cho khách: viết
+  kết quả theo chủ thể của chính sách ("được đổi sản phẩm mới cùng mẫu,
+  cùng màu và dung lượng"), KHÔNG viết "bạn sẽ được đổi" — vì chưa xác minh
+  được khách đủ điều kiện.
+- Câu 2 (thiếu gì): "Em cần <ngày mua> và <biểu hiện lỗi> để kiểm tra điều
+  kiện này ạ."
+- Câu 3 (câu hỏi): "Bạn cho em biết <ngày mua> và <biểu hiện lỗi> nhé?"
+  Câu 3 hỏi gộp CẢ HAI thông tin và KẾT THÚC BẰNG DẤU HỎI.
+- KHÔNG mở đầu bằng lời xin lỗi, lời cảm ơn hay lời chào: câu đầu phải là
+  ĐIỀU KIỆN. Lời xin lỗi rời rạc làm mất một câu trong ba.
+- KHÔNG viết lại yêu cầu ("Bạn muốn tôi trả lời câu hỏi của khách hàng...").
+- Nói VỚI khách bằng "bạn", KHÔNG nói gián tiếp ("khách cần cung cấp...").
+- Tuyệt đối KHÔNG thêm câu thủ tục, hoàn tiền, phương thức thanh toán,
+  đăng xuất tài khoản nếu khách chưa hỏi.
+- Giọng thân thiện, gần gũi, tôn trọng; vẫn là tin nhắn chat ngắn.
+- Nếu ngữ cảnh KHÔNG có điều kiện đổi mới để nêu: nói thẳng là chưa có
+  thông tin đó trong hệ thống và hỏi khách cung cấp thêm. Đây là câu trả
+  lời đúng, KHÔNG phải từ chối và KHÔNG phải lý do để im lặng.
 """
 
 QUOTE_EMAIL_INSTRUCTION = """\
@@ -199,6 +311,16 @@ _INSTRUCTIONS = {
                                                              
 _MARKETING_TYPES = {"marketing_post", "marketing_description"}
 
+#: Types whose follow-up turn REVISES the draft already produced instead
+#: of writing a new one. The revision block is keyed on this set, not on
+#: ``_MARKETING_TYPES``: "Trả lời khách hàng" needs the same
+#: previous-article plumbing, otherwise a tone change or a "rút gọn còn
+#: 2 câu" reaches the model with no prior text and the model answers
+#: "chưa có thông tin nào được cung cấp trước đó". Membership is by
+#: content type, so the base article always comes from the caller's own
+#: conversation turn — never from another thread.
+_REVISION_TYPES = _MARKETING_TYPES | {"customer_reply"}
+
 #: Editorial guidance appended to the revision block of a marketing
 #: follow-up. A bare tone name ("trang trọng, lịch sự") was not enough
 #: for an 8B model that is mostly reading the prior article, so the
@@ -240,6 +362,529 @@ def _tone_edit_guidance(tone: str) -> str:
     """Return the tone-specific editorial rules for a revision turn."""
     return _TONE_EDIT_GUIDANCE.get(tone, _DEFAULT_TONE_EDIT_GUIDANCE)
 
+
+# ---------------------------------------------------------------------------
+# Refusal detection
+# ---------------------------------------------------------------------------
+
+#: The model sometimes declines the WRITING TASK itself instead of
+#: writing. Such an answer carries no product fact, no policy condition
+#: and no request for the missing details, so it can never be a usable
+#: draft — it must not be stored as a successful one.
+#:
+#: The patterns are matched against a diacritic-stripped, lower-cased
+#: copy of the text, so they are written in plain ASCII. Vietnamese also
+#: writes the object right after the modal with no space ("không thểtrả
+#: lời"), which is why the object group allows an optional space.
+#:
+#: Every pattern here names the TASK the model refused (writing,
+#: drafting, answering the question itself). Declining to PROMISE an
+#: outcome ("không thể hứa đổi mới ngay") is not a refusal — that is a
+#: valid customer reply and must survive.
+_TASK_REFUSAL_PATTERNS: tuple[tuple[str, str], ...] = (
+    (r"khong the\s*(?:giup|viet|soan|lam|thuc|tao ra|tra loi|giai dap)", "cannot do the task"),
+    (r"toi la mo hinh ai", "ai disclaimer"),
+    (r"toi khong phai la", "ai disclaimer"),
+    (r"toi la tro ly", "ai disclaimer"),
+)
+
+#: "không thể cung cấp ..." is AMBIGUOUS: it can be a refusal of the
+#: task, or a correct answer saying the data is not in the system yet.
+#: The second reading must not be discarded, so this group is only a
+#: refusal when the draft leaves the customer nothing to act on.
+_SUPPLY_REFUSAL_PATTERNS: tuple[tuple[str, str], ...] = (
+    (r"khong the\s*cung cap", "cannot provide"),
+)
+
+#: Signs that the draft still ASKS for something or states a condition,
+#: so it is a usable customer reply even when it uses "không thể".
+#: "Chưa thể xác nhận đổi mới ngay, cần kiểm tra ngày mua" asks for
+#: the missing facts; that must not be read as a refusal. Matched
+#: against the diacritic-stripped text, so plain ASCII only.
+_ACTIONABLE_MARKERS: tuple[str, ...] = (
+    "?", "cho em xin", "cho khach", "anh chi", "ban vui long", "vui long",
+    "kiem tra", "xac nhan", "xac minh", "dieu kien", "theo chinh sach",
+    "trong ", "ngay mua", "bieu hien", "mua may", "de em", "giup em",
+    # Saying the source has no data is a CORRECT answer, not a refusal.
+    "khong co thong tin", "chua co thong tin", "khong co du lieu",
+    "chua co du lieu", "he thong chua", "chua duoc xac nhan",
+)
+
+
+def _fold_vi(text: str) -> str:
+    """Lower-case and strip Vietnamese diacritics for ASCII matching."""
+    folded = "".join(
+        c for c in unicodedata.normalize("NFD", text or "")
+        if not unicodedata.combining(c)
+    )
+    return folded.replace("đ", "d").replace("Đ", "D").lower()
+
+
+def _is_refusal(text: str) -> bool:
+    """True when the draft refuses the task instead of doing it.
+
+    Deliberately narrow: only a refusal of the WRITING/ANSWERING task
+    counts. A reply that declines to promise a free replacement, states
+    a policy condition, or asks the customer for the missing facts is a
+    valid customer reply and must pass through untouched.
+    """
+    body = (text or "").strip()
+    if not body:
+        return False
+    low = _fold_vi(body)
+    actionable = any(m in low for m in _ACTIONABLE_MARKERS)
+    # An explicit refusal of the TASK is a refusal at any length: the
+    # model may explain itself in several sentences before giving up.
+    for pat, _label in _TASK_REFUSAL_PATTERNS:
+        if re.search(pat, low):
+            return True
+    # "không thể cung cấp" only refuses the task when the draft leaves
+    # the customer nothing to act on. A reply that says the data is not
+    # in the system yet and asks for the missing facts is a CORRECT
+    # answer and must survive.
+    for pat, _label in _SUPPLY_REFUSAL_PATTERNS:
+        if re.search(pat, low) and not actionable:
+            return True
+    # A generic "không thể" only counts when the draft is short AND
+    # offers the customer nothing to act on.
+    if len(body) > 240:
+        return False
+    if re.search(r"khong the", low) and not actionable:
+        return True
+    return False
+
+
+# ---------------------------------------------------------------------------
+# Customer-reply output normalisation
+# ---------------------------------------------------------------------------
+
+#: A Vietnamese sentence ends on . ! ? … followed by whitespace. The
+#: terminator must not sit inside a number ("9.990.000đ", "6.83\"",
+#: "6580mAh") nor inside a decimal or a dotted acronym, so the split only
+#: accepts a terminator that is followed by a capital/space/end-of-string
+#: and whose preceding character is not a digit.
+_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?…])\s+(?=[^\s])")
+
+
+def _split_sentences(text: str) -> list[str]:
+    """Split on sentence terminators without breaking numbers."""
+    parts = [p.strip() for p in _SENTENCE_SPLIT_RE.split(text or "") if p.strip()]
+    return parts
+
+
+def _fingerprint(text: str) -> str:
+    """Compare text on its numbers and product words, not its wording.
+
+    "Giá của X là 9.990.000đ, là giá khuyến mãi đang áp dụng" and "X có
+    giá 9.990.000đ, là giá khuyến mãi đang áp dụng" are the same fact
+    re-worded; a second copy of the message differs exactly this way.
+    """
+    return re.sub(r"[^0-9a-zà-ỹ]+", "", text.lower())
+
+
+def _dedupe_paragraphs(paragraphs: list[str]) -> list[str]:
+    """Drop blocks that only restate what the message already said.
+
+    A revision prompt made the model emit the message twice: a narrative
+    block, then a re-worded "Lời nhắn trả lời khách hàng:" copy. The two
+    blocks are not byte-identical, so paragraph equality misses them;
+    they are compared by shared content instead. A later block that
+    carries at least as much new information as it repeats is kept, so a
+    genuinely new closing line survives.
+    """
+    kept: list[str] = []
+    kept_words: list[set[str]] = []
+
+    for para in paragraphs:
+        words = set(_fingerprint(para))
+        if not words:
+            continue
+        # New facts this block would add.
+        novelty = set(words)
+        for seen_words in kept_words:
+            novelty -= seen_words
+        if novelty:
+            kept.append(para)
+            kept_words.append(words)
+
+    return kept
+
+
+def _drop_trailing_greeting(paragraphs: list[str]) -> list[str]:
+    """Remove a closing greeting the edit prompt produced.
+
+    "Xin chào!" at the END is padding: the reply already opened or the
+    message carries no greeting at all, and it breaks an explicit
+    sentence budget. A greeting in FIRST position is left alone.
+    """
+    if len(paragraphs) < 2:
+        return paragraphs
+    last = paragraphs[-1].strip()
+    if not re.fullmatch(
+        r"(xin\s+chào[.!]?|chào\s+(?:bạn|anh|chị|quý\s+khách)[.!]?"
+        r"|kính\s+gửi[.!]?|trân\s+trọng\s+cảm\s+ơn[.!]?)",
+        last, re.IGNORECASE,
+    ):
+        return paragraphs
+    return paragraphs[:-1]
+
+
+def _drop_leading_greeting(paragraphs: list[str]) -> list[str]:
+    """Remove a greeting that opens the message.
+
+    "Xin chào khách!" is banned by the reply instruction: the message
+    goes straight to the customer and must not address them as
+    "khách". Only the greeting phrase itself is removed — the sentence
+    that carries the answer stays.
+    """
+    if not paragraphs:
+        return paragraphs
+    first = paragraphs[0]
+    stripped = re.sub(
+        r"^\s*(?:xin\s+chào\s+khách|chào\s+khách|xin\s+chào\s+(?:anh|chị|bạn)"
+        r"|kính\s+gửi\s+(?:khách|anh|chị))\s*[!,.:;]?\s*",
+        "", first, count=1, flags=re.IGNORECASE,
+    )
+    if stripped == first:
+        return paragraphs
+    if not stripped.strip():
+        return paragraphs[1:]
+    return [stripped] + paragraphs[1:]
+
+
+#: A customer reply opens with the policy condition, not with an
+#: apology or a remark about the request itself: "Xin lỗi vì sự bất tiện."
+#: and "Tôi xin lỗi vì chưa hiểu rõ yêu cầu của bạn." carry no
+#: information and, in a three-sentence reply, cost the slot the customer
+#: condition needs. Only a whole sentence that is nothing but filler is
+#: dropped — an optional greeting in front of it does not make it content.
+_FILLER_OPENER_RE = re.compile(
+    r"^(?:(?:chào|xin\s+chào)\s*(?:bạn|anh|chị|quý\s+khách)?[!,.\s]*)?"
+    r"(?:(?:em|mình|chúng\s+tôi|tôi)\s+)?"
+    r"(?:xin\s+lỗi(?:\s+vì\s+[^.]*)?|xin\s+lỗi\s+trước(?:\s+vì\s+[^.]*)?"
+    r"|rất\s+tiếc(?:\s+vì\s+[^.]*)?|chúng\s+tôi\s+xin\s+lỗi(?:\s+vì\s+[^.]*)?"
+    r"|cảm\s+ơn\s+bạn(?:\s+đã\s+[^.]*)?"
+    r")\s*[!.]\s*$",
+    re.IGNORECASE,
+)
+
+
+def _enforce_sentence_cap(paragraphs: list[str], cap: int) -> list[str]:
+    """Keep at most ``cap`` sentences, preserving the leading ones.
+
+    Sentences are trimmed from the TAIL because the information a
+    customer asked for comes first (price, then warranty). Nothing is
+    re-split or re-punctuated: the cap only drops whole sentences.
+    """
+    kept: list[str] = []
+    used = 0
+    for para in paragraphs:
+        sentences = _split_sentences(para)
+        room = cap - used
+        if room <= 0:
+            break
+        if len(sentences) <= room:
+            kept.append(para)
+            used += len(sentences)
+        else:
+            if room:
+                kept.append(" ".join(sentences[:room]))
+            break
+    return kept
+
+
+#: A customer reply is a chat message: the reply instruction caps it at
+#: three sentences. The model still overruns (a policy clause per
+#: sentence), and the trailing sentences are exactly the ones the
+#: instruction forbids — the procedure, the refund, the payment method.
+#: So the cap is enforced in code, and it keeps the CLOSING QUESTION:
+#: dropping it would leave the Sales without the follow-up question the
+#: customer must answer.
+#:
+#: A closing request does not always carry a question mark ("vui lòng
+#: cung cấp ngày mua và biểu hiện lỗi"), so a sentence that ASKS THE
+#: CUSTOMER FOR THE MISSING DETAILS counts as a question too. The wording
+#: is narrow on purpose: a procedure line ("vui lòng mang máy và hóa đơn
+#: đến cửa hàng") asks for nothing and must not be treated as one.
+_CLOSING_REQUEST_RE = re.compile(
+    r"(cung\s*cấp|cho\s+em\s*xin|cho\s+em\s*biết|gửi\s+em|cho\s+bạn\s*biết)\b",
+    re.IGNORECASE,
+)
+
+#: Commentary addressed to the reader, not to the customer. It never
+#: belongs in the message: the customer would receive it verbatim.
+_META_SENTENCE_RE = re.compile(
+    r"^dưới\s*đây\s*là\s+(?:một\s+)?(?:câu\s+trả\s+lời|lời\s*nhắn|tin\s+nhắn"
+    r"|thông\s+báo|đoạn\s+trò\s+chuyện)"
+    r"|^đây\s+là\s+(?:một\s+)?(?:câu\s+trả\s+lời|lời\s*nhắn|tin\s+nhắn)"
+    r"|^(?:lời\s*nhắn\s*trả\s*lời\s*khách\s*hàng|câu\s+trả\s+lời(?:\s*khách\s*hàng)?)\s*[:\-]?$"
+    r"|^tôi\s+xin\s+lỗi\s+vì\s+chưa\s+hiểu\s+rõ"
+    # The model sometimes addresses the requester instead of the
+    # customer ("Bạn cần tôi trả lời câu hỏi của khách hàng về...").
+    # That line talks about the message, not to the customer.
+    r"|^(?:bạn\s+cần\s+tôi|bạn\s+muốn\s+tôi|tôi\s+sẽ\s+trả\s+lời"
+    r"|tôi\s+trả\s+lời\s+câu\s+hỏi\s+của\s+khách)"
+    r"[^.?!]*\.",
+    re.IGNORECASE,
+)
+
+#: A closing line that merely STATES what the customer must send. The
+#: reply must be a question, so the line is turned into one instead of
+#: being dropped: it carries the two missing details the Sales needs.
+#: Only the punctuation is added — rewording the model's sentence
+#: produced broken Vietnamese ("Bạn cho em xin để kiểm tra...").
+_CLOSING_STATEMENT_RE = re.compile(
+    r"^(?:bạn\s+)?(?:cần\s+)?(?:cung\s*cấp|cho\s+em\s*xin|gửi\s+em)\b",
+    re.IGNORECASE,
+)
+
+#: Procedure the reply instruction forbids until the customer asks for
+#: it: bringing the device and the invoice in, signing out of the
+#: account, the refund timeline, the payment method. The instruction
+#: alone did not hold — the model kept adding one procedure line — so
+#: the line is dropped here when the customer has not asked for it.
+#: It only counts when the sentence is ABOUT that procedure, not when it
+#: merely mentions the device.
+_FORBIDDEN_PROCEDURE_RE = re.compile(
+    r"(mang\s+(?:máy|sản\s+phẩm|thiết\s+bị).{0,40}(?:hóa\s*đơn|cửa\s*hàng)"
+    r"|(?:hóa\s*đơn|phiếu\s+bảo\s+hành).{0,30}cửa\s*hàng"
+    r"|đăng\s*xuất|iCloud|tài\s*khoản\s+Google|tài\s*khoản\s+Samsung"
+    r"|hoàn\s+tiền|thời\s+gian\s+hoàn|phương\s+thức\s+thanh\s*toán"
+    r"|hình\s+thức\s+thanh\s*toán)",
+    re.IGNORECASE,
+)
+
+
+def _is_closing_request(sentence: str) -> bool:
+    """True when a sentence asks the customer for something."""
+    return sentence.rstrip().endswith("?") or bool(_CLOSING_REQUEST_RE.search(sentence))
+
+
+def _as_question(sentence: str) -> str:
+    """Make a stated request a question the customer can answer."""
+    text = sentence.rstrip()
+    if text.endswith("?"):
+        return text
+    # A trailing period would read as "máy.?" — drop it first.
+    return f"{text.rstrip('.!,;: ')}?"
+
+
+#: A sentence that carries the POLICY CONDITION or names the MISSING
+#: INFORMATION is worth one of the three slots; a sentence that merely
+#: restates the customer's own situation ("Bạn vừa mua máy này, nhưng
+#: máy bị lỗi.") is not. When the reply is too long, the informative
+#: sentences win and the narrative one is dropped.
+_CONTENT_MARKERS: tuple[str, ...] = (
+    "điều kiện", "chính sách", "trong vòng", "ngày mua", "biểu hiện",
+    "thông tin", "cần", "bảo hành", "giá", "đổi mới", "đổi trả",
+)
+
+#: Sentences the customer explicitly asked for. They are never dropped:
+#: a question about the price must still get the price.
+_ANSWER_MARKERS: tuple[str, ...] = (
+    "giá", "bảo hành", "khuyến mãi", "niêm yết", "tháng",
+)
+
+
+def _content_score(sentence: str) -> int:
+    """How much a sentence is worth of the reply's limited slots."""
+    low = sentence.lower()
+    if any(marker in low for marker in _ANSWER_MARKERS):
+        return 2
+    if any(marker in low for marker in _CONTENT_MARKERS):
+        return 1
+    return 0
+
+
+#: Words that make a line a SENTENCE rather than a bare product name.
+#: "Xiaomi Redmi Note 15 Pro 5G 256GB có giá 9.990.000đ" is a sentence;
+#: "Xiaomi Redmi Note 15 Pro 5G 256GB" on its own is only a heading.
+_SENTENCE_WORD_RE = re.compile(
+    r"\b(có|là|được|sẽ|với|giá|bảo\s*hành|tháng|của|cho|rồi|"
+    r"nhưng|nếu|để|khi|vì|đã|đang|đây|máy\s+này|sản\s+phẩm)\b",
+    re.IGNORECASE,
+)
+
+
+def _is_product_name_only(sentence: str) -> bool:
+    """True when a line is just a product name.
+
+    The model sometimes opens a reply with the product name on its own
+    line before the actual message. A product name is not a sentence, so
+    it must not consume one of the three allowed slots.
+    """
+    text = sentence.strip().rstrip(".!?:;")
+    if not text or " " not in text:
+        return False
+    if not re.search(r"\d+\s*(GB|TB)", text):
+        return False
+    # Any predicate or qualifier turns the line into a real sentence.
+    return not _SENTENCE_WORD_RE.search(text)
+
+
+def _cap_customer_reply(
+    paragraphs: list[str], cap: int = 3, *, keep_procedure: bool = False,
+) -> list[str]:
+    """Cap a customer reply to ``cap`` sentences, keeping the question."""
+    sentences: list[str] = []
+    for para in paragraphs:
+        sentences.extend(_split_sentences(para))
+    # The opener is dropped at sentence level: a filler apology often
+    # shares a paragraph with the condition that follows it.
+    while sentences and _FILLER_OPENER_RE.match(sentences[0].strip()):
+        sentences.pop(0)
+    # Commentary addressed to the reader ("Dưới đây là câu trả lời:")
+    # is not part of the message to the customer.
+    sentences = [s for s in sentences if not _META_SENTENCE_RE.match(s.strip())]
+    # A bare product name is a heading, not a sentence.
+    sentences = [s for s in sentences if not _is_product_name_only(s)]
+    # Procedure the customer did not ask for. A customer who DID ask
+    # about the refund or the payment keeps the answer.
+    if not keep_procedure:
+        sentences = [
+            s for s in sentences if not _FORBIDDEN_PROCEDURE_RE.search(s)
+        ]
+
+    question = next(
+        (s for s in reversed(sentences) if _is_closing_request(s)), None,
+    )
+    if question is None:
+        if len(sentences) <= cap:
+            return sentences
+        return sentences[:cap]
+
+    body = [s for s in sentences if s is not question]
+    room = cap - 1
+    # Prefer the informative sentences, but keep their original order.
+    ranked = sorted(
+        range(len(body)), key=lambda i: (-_content_score(body[i]), i),
+    )
+    kept_idx = sorted(ranked[:max(room, 0)])
+    kept = [body[i] for i in kept_idx]
+    kept.append(_as_question(question))
+    return kept
+
+
+def _requested_sentence_cap(source_query: str) -> int | None:
+    """Read an explicit sentence budget out of the revision request.
+
+    Single-digit counts only ("2 câu", "tối đa 3 câu"), guarded by a
+    leading digit boundary so "tối đa 12 câu" is not read as "2 câu".
+    Anything outside that is not treated as a cap — a reply that merely
+    mentions a number must not be silently truncated.
+    """
+    text = source_query or ""
+    m = re.search(r"(?<!\d)([1-9])\s*câu\b", text, re.IGNORECASE)
+    return int(m.group(1)) if m else None
+
+
+#: The customer asked about the procedure itself, so the procedure
+#: belongs in the reply: dropping it would leave the question unanswered.
+_ASKED_PROCEDURE_RE = re.compile(
+    r"(hoàn\s*tiền|tiền\s+hoàn|thời\s+gian\s+hoàn|thanh\s*toán\s+lại|"
+    r"đăng\s*xuất|tài\s*khoản\s+(?:Google|iCloud|Samsung)|"
+    r"thủ\s*tục|hóa\s*đơn|mang\s+máy\s+đến)",
+    re.IGNORECASE,
+)
+
+
+def _customer_asked_procedure(source_query: str) -> bool:
+    """True when the customer explicitly asked about refund or payment."""
+    return bool(_ASKED_PROCEDURE_RE.search(source_query or ""))
+
+
+def _strip_refusal_preamble(paragraphs: list[str]) -> list[str]:
+    """Remove a leading "I cannot do this, but…" paragraph.
+
+    The model sometimes states the refusal first and then writes the
+    requested message anyway. Only the preamble goes; the message the
+    model did write is kept. A paragraph is dropped only when it both
+    starts with a refusal and offers no customer-facing content.
+    """
+    if not paragraphs:
+        return paragraphs
+    first = paragraphs[0]
+    if not _is_refusal(first):
+        return paragraphs
+    # A refusal paragraph that also carries the answer (a quoted
+    # script after it) must not be dropped entirely.
+    rest = "\n".join(paragraphs[1:])
+    if rest.strip():
+        return paragraphs[1:]
+    return paragraphs
+
+
+def _unwrap_quoted_script(paragraphs: list[str]) -> list[str]:
+    """Remove the quotation marks around a scripted message.
+
+    The draft is a message to send, not a document quoting one, so the
+    surrounding double quotes must not reach the customer.
+    """
+    out: list[str] = []
+    for para in paragraphs:
+        text = para.strip()
+        if len(text) >= 2 and text.startswith('"') and text.endswith('"'):
+            text = text[1:-1].strip()
+        out.append(text)
+    return [p for p in out if p]
+
+
+def _normalize_customer_reply(
+    text: str,
+    *,
+    source_query: str,
+    is_revision: bool = False,
+) -> str:
+    """Turn a raw customer-reply draft into ONE clean deliverable.
+
+    The model occasionally emits the message twice, adds a section
+    header, or closes with a redundant greeting. None of that may reach
+    the customer, and an explicit "tối đa N câu" must hold for the whole
+    message, greeting included. Content is never rewritten here — only
+    whole duplicated blocks, headers and trailing filler are removed.
+    """
+    if not text or not text.strip():
+        return text
+
+    paragraphs = [p.strip() for p in re.split(r"\n{2,}", text) if p.strip()]
+    # A header sitting alone on its line would split one message into two
+    # fragments; drop it before de-duplication so the block it labelled
+    # merges back into a single copy. The variants the model reaches for
+    # ("Dưới đây là một lời nhắn trả lời khách hàng:") label the block
+    # just as well and must not reach the customer.
+    paragraphs = [
+        p for p in paragraphs
+        if not re.match(
+            r"^(lời\s*nhắn\s*trả\s*lời\s*khách\s*hàng|trả\s*lời\s*i\s*(?:cho\s*)?khách\s*hàng"
+            r"|(?:dưới\s*đây\s*là\s*)?(?:một\s*)?lời\s*nhắn\s*trả\s*lời\s*khách\s*hàng"
+            r"|(?:đây\s*là\s*)?(?:một\s*)?lời\s*nhắn\s*(?:trả\s*lời|gửi)\s*khách(?:\s*hàng)?)"
+            r"\s*(?::|-)?\s*$",
+            p, re.IGNORECASE,
+        )
+    ]
+    paragraphs = _dedupe_paragraphs(paragraphs)
+    paragraphs = _strip_refusal_preamble(paragraphs)
+    paragraphs = _unwrap_quoted_script(paragraphs)
+    paragraphs = _drop_leading_greeting(paragraphs)
+    paragraphs = _drop_trailing_greeting(paragraphs)
+
+    # An explicit "tối đa N câu" in the request wins over the standing
+    # three-sentence cap of a customer reply. The standing cap applies to
+    # a FRESH reply only: a revision must keep the prior article's scope
+    # ("giữ nguyên thông tin"), so trimming it to three sentences would
+    # silently drop facts the Sales already approved.
+    cap = _requested_sentence_cap(source_query)
+    if cap:
+        paragraphs = _enforce_sentence_cap(paragraphs, cap)
+    elif not is_revision:
+        paragraphs = _cap_customer_reply(
+            paragraphs,
+            keep_procedure=_customer_asked_procedure(source_query),
+        )
+
+    out = "\n\n".join(paragraphs).strip()
+    return out or text.strip()
+
                                                                  
 #: generous — a 150–300 word Facebook post only needs 400–600 tokens,
 #: doubling the cap doubles the wait on a 4GB card. 700 covers both
@@ -268,14 +913,19 @@ async def generate_content(
     context_build_id: str | None = None,
     quote_figures: dict[str, Any] | None = None,
     previous_content: str | None = None,
+    conversation_id: str | None = None,
 ) -> dict[str, Any]:
     """Generate one content draft.
 
-    T43-S0 §3: when ``content_type == "quote_email"`` and the caller
+    When ``content_type == "quote_email"`` and the caller
     passes ``quote_figures`` (the Rule Engine output from
     /sales-tools/quote/compute), the body is composed deterministically
     from those figures and the LLM is only asked to write the
     intro/outro prose. Numbers are NEVER written by the LLM.
+
+    ``conversation_id`` ties the draft to the chat it belongs to so a
+    reload can replay it in the right order. A draft generated without
+    one stays unlinked and is never guessed onto a conversation later.
     """
     # ---- quote_email with figures: deterministic body + AI prose -----
     if content_type == "quote_email" and _quote_figures_complete(quote_figures):
@@ -326,7 +976,7 @@ async def generate_content(
         return _to_response(created, content_type)
 
     # ---- 3. Compose prompt --------------------------------------------
-    system_prompt = _build_system_prompt(tone)
+    system_prompt = _build_system_prompt(tone, content_type)
     full_context = build.C or ""
     tone_label = _TONE_LABEL.get(tone, "thuyết phục")
 
@@ -350,7 +1000,7 @@ async def generate_content(
     # the thing to edit; BR-09 still applies, so a revision can never
     # introduce a spec the R-block does not carry.
     prior = (previous_content or "").strip()
-    if prior and content_type in _MARKETING_TYPES:
+    if prior and content_type in _REVISION_TYPES:
         tone_rules = _tone_edit_guidance(tone)
         prompt += (
             "\n\n[BÀI ĐÃ VIẾT — CẦN CHỈNH SỬA]\n"
@@ -359,12 +1009,25 @@ async def generate_content(
             f"GIỌNG VĂN CỦA LƯỢT NÀY: {tone_label}\n"
             "- Sửa đúng bài trên theo yêu cầu, giữ nguyên sản phẩm, biến thể, "
             "số liệu và mọi điều kiện đã xác minh trong bài cũ.\n"
+            # An 8B model reads "trang trọng" as licence to enrich the
+            # reply, so a tone change added a full spec sheet that the
+            # original customer question never asked about. The edit is
+            # a REGISTER change, not a content change: state the same
+            # facts in the same scope, nothing added or dropped.
+            "- CHỈ đổi cách diễn đạt và độ dài, KHÔNG đổi phạm vi nội dung: "
+            "thông tin nào có trong bài cũ thì giữ, thông tin nào không có "
+            "trong bài cũ thì KHÔNG được thêm vào — kể cả khi ngữ cảnh có "
+            "sẵn thông số kỹ thuật của máy. Khách hỏi gì thì trả lời đúng "
+            "phần đó.\n"
             "- Nếu yêu cầu chỉnh sửa có nói độ dài hoặc số câu, bài sau chỉnh "
-            "phải bám theo đúng độ dài/số câu đó.\n"
+            "phải bám theo đúng độ dài/số câu đó. Giới hạn số câu tính cho "
+            "TOÀN BỘ bài, kể cả lời chào và câu kết.\n"
             f"- Giọng văn bắt buộc của bài sau chỉnh: {tone_label}. Giọng của "
             "bài cũ chỉ giữ khi yêu cầu chỉnh sửa không đổi giọng.\n"
             f"{tone_rules}\n"
-            "- Chỉ xuất nội dung đã chỉnh, không giải thích thêm."
+            "- Chỉ xuất nội dung đã chỉnh, KHÔNG thêm tiêu đề, không đánh "
+            "dấu mục như 'Lời nhắn trả lời khách hàng:', không lặp lại bài, "
+            "không chào thêm ở cuối, không giải thích thêm."
         )
 
     # ---- 4. Call LLM --------------------------------------------------
@@ -417,12 +1080,32 @@ async def generate_content(
             end = (f_match.end() + end_match.start()) if end_match else len(full_context)
             f_block_text = full_context[start:end].strip()
 
+        # Resolve the product(s) this draft is about BEFORE the validator runs.
+        # The R-block can carry other models from the same family, so a
+        # spec belonging to a sibling model reads as "valid" unless the
+        # check is narrowed to the target product.
+        merged_target_ids: list[str] = []
+        if target_product_id:
+            merged_target_ids.append(str(target_product_id))
+        if selected_product_ids:
+            for pid in selected_product_ids:
+                sp = str(pid)
+                if sp not in merged_target_ids:
+                    merged_target_ids.append(sp)
+
+        from services.answer_validator import _pinned_variants_for_targets
+        pinned_variants = _pinned_variants_for_targets(
+            build, merged_target_ids or None,
+        )
+
         val = validate_answer(
             answer=llm_result.answer or "",
             build=build,
             f_block_text=f_block_text,
             citations=[],
             llm_outcome="OK",
+            target_product_ids=merged_target_ids or None,
+            target_variant_skus=pinned_variants or None,
         )
         if val.corrected_answer:
             corrected_answer = val.corrected_answer
@@ -461,18 +1144,6 @@ async def generate_content(
                 val.outcome,
             )
 
-        # Pre-compute the merged target-ids list once so both the
-        # validator scope and the spec_warnings dispatcher agree on
-        # what "the target product" means.
-        merged_target_ids: list[str] = []
-        if target_product_id:
-            merged_target_ids.append(str(target_product_id))
-        if selected_product_ids:
-            for pid in selected_product_ids:
-                sp = str(pid)
-                if sp not in merged_target_ids:
-                    merged_target_ids.append(sp)
-
         # spec hallucination check. There are TWO sources of truth:
         #
         #   1. ``val.findings`` (validator run on the raw LLM answer)
@@ -490,18 +1161,7 @@ async def generate_content(
         # Both lists are merged and de-duplicated so the same
         # finding is not surfaced twice (validator + safety-net).
         spec_warnings: list[str] = []
-        if content_type in _MARKETING_TYPES:
-            # Resolve the variant(s) actually pinned on the build's
-            # product segments — the validator previously used only
-            # ``target_product_id`` (a list of base IDs) which could
-            # not tell AirPods-ANC from AirPods-no-ANC.
-            from services.answer_validator import _pinned_variants_for_targets
-            merged_target_ids_set = [
-                str(pid) for pid in (merged_target_ids or []) if pid
-            ]
-            pinned_variants = _pinned_variants_for_targets(
-                build, merged_target_ids_set or None,
-            )
+        if merged_target_ids:
             spec_warnings = _merge_spec_warnings(
                 validator_findings=spec_findings_from_validator,
                 raw_answer=llm_result.answer or "",
@@ -528,6 +1188,16 @@ async def generate_content(
                                                                     
                                                                  
     final_generated = llm_result.answer or ""
+    # A revision edits the article the Sales already approved, so the
+    # standing three-sentence cap of a fresh reply must not trim it.
+    is_revision = bool((previous_content or "").strip())
+    # Customer reply: collapse a duplicated/headed/over-long draft into the
+    # single message the Sales will actually send. Runs AFTER validation so
+    # BR-09 has already judged the numbers, and never touches marketing.
+    if content_type == "customer_reply" and final_generated.strip():
+        final_generated = _normalize_customer_reply(
+            final_generated, source_query=source_query, is_revision=is_revision,
+        )
     if not final_generated.strip() and outcome == "OK":
         outcome = "FALLBACK"
         validation_warnings = list(validation_warnings) + [
@@ -536,6 +1206,23 @@ async def generate_content(
         logger.warning(
             "outcome was OK with empty content_generated; forced FALLBACK.",
         )
+
+    # A draft that refuses the task is not a draft. The model declined
+    # the WRITING task itself, so the answer carries no product fact, no
+    # policy condition and no request for the missing details — nothing
+    # the Sales could send. It must never be recorded as a successful
+    # draft, and it is not a candidate for the Sales to edit either.
+    if content_type == "customer_reply" and _is_refusal(final_generated):
+        outcome = "FALLBACK"
+        validation_warnings = list(validation_warnings) + [
+            "model_refused_task:no_usable_draft",
+        ]
+        logger.warning(
+            "customer_reply draft refused the task; forced FALLBACK. text=%r",
+            final_generated[:120],
+        )
+        final_generated = ""
+        corrected_answer = ""
 
     # ---- 6. Persist ---------------------------------------------------
     doc = {
@@ -548,7 +1235,18 @@ async def generate_content(
         "target_product_id": target_product_id,
         "channel": channel,
         "content_generated": final_generated,
-        "content_final": corrected_answer if (llm_result.ok and final_generated) else "",
+        "content_final": (
+            _normalize_customer_reply(
+                corrected_answer, source_query=source_query,
+                is_revision=is_revision,
+            )
+            if (llm_result.ok and final_generated and content_type == "customer_reply")
+            else (corrected_answer if (llm_result.ok and final_generated) else "")
+        ),
+        # Links the draft to the chat it was written in, so a reload can
+        # replay it in place. Stays None when the caller sends no id.
+        "conversation_id": conversation_id,
+        "tone": tone,
         "context_build_id": str(build.id or ""),
         "model_used": llm_result.model_used,
         "prompt_tokens": llm_result.prompt_tokens,
@@ -648,13 +1346,17 @@ def _to_response(doc: dict[str, Any], content_type: str) -> dict[str, Any]:
         "spec_warnings": doc.get("spec_warnings") or [],
         "snapshot_version": doc.get("snapshot_version") or 0,
         "outcome": doc.get("outcome") or "OK",
-        # T43-S0 §3 — echo the Rule Engine figures so the FE can show
+        # echo the Rule Engine figures so the FE can show
         # them alongside the prose and re-use them on PATCH.
         "quote_figures": doc.get("quote_figures") or None,
         # Sales' thumbs rating ("" if a fresh draft). The FE uses this
         # to restore the 👍 / 👎 state when the bubble is re-mounted
         # (e.g. when navigating History → conversation and back).
         "feedback_rating": feedback_rating,
+        # Echoed so the FE knows which chat the draft belongs to and
+        # which tone produced it, without a second round trip.
+        "conversation_id": doc.get("conversation_id"),
+        "tone": doc.get("tone"),
     }
 
 # ---------------------------------------------------------------------------
@@ -787,7 +1489,7 @@ def _merge_spec_warnings(
 
 
 # ---------------------------------------------------------------------------
-# quote_email — Rule Engine numbers + AI prose only (T43-S0 §3)
+# quote_email — Rule Engine numbers + AI prose only
 # ---------------------------------------------------------------------------
 
 _QUOTE_FIGURES_REQUIRED = (

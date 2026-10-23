@@ -81,6 +81,11 @@ type ChatTurn =
       draftId: string;
       contentGenerated: string;
       contentFinal: string;
+      /** Snapshot of the approved text when editing started, so cancelling
+       *  restores it instead of the unverified content_generated. */
+      contentApproved?: string;
+      /** Tone the draft was written in, restored after a reload. */
+      draftTone?: string | null;
       contentType?: ContentType;
       specWarnings?: string[];
       isEditing?: boolean;
@@ -133,14 +138,24 @@ function isContentMarketingTurn(turn: ChatTurn): turn is Extract<ChatTurn, { kin
   return turn.kind === 'content' || turn.kind === 'marketing';
 }
 
-/** Last article the backend actually produced, used as the base for a revision.
- *  Returns '' when the newest marketing turn is still a confirmation prompt. */
-function findLastMarketingArticle(turns: ChatTurn[]): string {
+/** Last article the backend actually produced for THIS function, used as
+ *  the base for a revision. Restricted to the turn's own ``kind`` so a
+ *  "Trả lời khách hàng" revision never picks up an unrelated marketing
+ *  post, and vice versa. The approved/final text wins so the server
+ *  edits exactly what the Sales sees and what "Sao chép" yields.
+ *
+ *  A refusal ("chưa hiểu rõ yêu cầu", "không có thông tin") carries no
+ *  article worth editing, so it is skipped: otherwise one failed turn
+ *  poisons the next request and the model keeps apologising instead of
+ *  editing. */
+function findLastArticle(turns: ChatTurn[], kind: 'content' | 'marketing'): string {
+  const refusal = /(chưa hiểu (rõ )?yêu cầu|không có thông tin nào được cung cấp|chưa có thông tin)/i;
   for (let i = turns.length - 1; i >= 0; i -= 1) {
     const turn = turns[i];
-    if (turn.kind !== 'marketing' || turn.role !== 'assistant') continue;
-    const draft = turn.contentGenerated || '';
-    return draft;
+    if (turn.kind !== kind || turn.role !== 'assistant') continue;
+    const text = turn.contentApproved || turn.contentFinal || turn.contentGenerated || '';
+    if (!text.trim() || refusal.test(text)) continue;
+    return text;
   }
   return '';
 }
@@ -384,7 +399,7 @@ export const Assistant: React.FC = () => {
   // Auto-scroll to the newest turn — but ONLY when the operator is
   // already reading near the bottom, or just asked something. A new token
   // must never yank someone who scrolled up to re-read an older answer.
-  // Deliberately not fired on mount: that used to clip the empty-state
+  // Deliberately not fired on mount: that would clip the empty-state
   // guidance on short conversations.
   const firstRenderRef = useRef(true);
   useEffect(() => {
@@ -506,6 +521,8 @@ export const Assistant: React.FC = () => {
           turns?: Array<{
             role: string; text: string; message_id?: string | null;
             outcome?: string | null; mode?: string | null;
+            draft_id?: string | null; draft_kind?: string | null;
+            draft_tone?: string | null; draft_generated?: string;
           }>;
           state?: {
             pending_clarification?: string | null;
@@ -516,8 +533,28 @@ export const Assistant: React.FC = () => {
             }>;
           };
         };
-        const restoredTurns = (data.turns || []).map(
-          (t): ChatTurn =>
+        // A replayed draft rebuilds its own content/marketing bubble so it
+        // keeps the approved text, the draft id (for PATCH) and the tone.
+        // ``text`` is content_final; draft_generated is only used to tell
+        // a Sales' edit apart from the AI draft.
+        const restoredTurns = (data.turns || []).map((t): ChatTurn => {
+          if (t.draft_id) {
+            const kind: 'content' | 'marketing' = t.draft_kind === 'marketing'
+              ? 'marketing'
+              : 'content';
+            return {
+              kind,
+              role: t.role === 'user' ? 'user' : 'assistant',
+              content: t.text,
+              draftId: t.draft_id,
+              contentGenerated: t.draft_generated || '',
+              contentFinal: t.text,
+              contentType: (t.mode as ContentType) || undefined,
+              contentApproved: t.text,
+              draftTone: t.draft_tone ?? null,
+            } as ChatTurn;
+          }
+          return (
             t.role === 'user'
               ? { kind: 'qa', role: 'user', content: t.text }
               : {
@@ -525,10 +562,24 @@ export const Assistant: React.FC = () => {
                   role: 'assistant',
                   content: t.text,
                   message_id: t.message_id,
-                } as ChatTurn,
-        );
+                }
+          ) as ChatTurn;
+        });
         setTurns(restoredTurns);
         setConversationId(saved);
+
+        // Open in the mode the thread was last written in, and restore the
+        // tone, so the composer matches what is on screen.
+        const lastDraft = [...restoredTurns]
+          .reverse()
+          .find((x): x is Extract<ChatTurn, { kind: 'content' | 'marketing' }> =>
+            x.kind === 'content' || x.kind === 'marketing');
+        if (lastDraft) {
+          changeMode(lastDraft.kind === 'marketing' ? 'marketing' : 'content');
+          if (lastDraft.draftTone) {
+            setContentTone(lastDraft.draftTone as ContentTone);
+          }
+        }
         // The pending question (storage or colour) survives the reload, so
         // the Sales still sees which attribute the thread is waiting for.
         const pending = data.state?.pending_clarification;
@@ -695,11 +746,13 @@ export const Assistant: React.FC = () => {
     const isMarketing = mode === 'marketing';
     const slotKey = isMarketing ? RUN_SLOT_KEYS.marketing : RUN_SLOT_KEYS.assistant;
     // A revision ("rút gọn", "đổi giọng") edits the article already on
-    // screen, so the client hands that text to the server instead of
-    // asking for a brand-new draft.
-    const previousArticle = isMarketing
-      ? findLastMarketingArticle(turnsRef.current)
-      : '';
+    // screen, so the client hands that exact final text to the server
+    // instead of asking for a brand-new draft. Scoped to this function's
+    // own turns: a customer reply never edits a marketing post.
+    const previousArticle = findLastArticle(
+      turnsRef.current,
+      isMarketing ? 'marketing' : 'content',
+    );
     const reqPayload: ContentConsultRequest | MarketingConsultRequest = isMarketing
       ? ({
           contentType: MARKETING_POST_TYPE,
@@ -712,6 +765,7 @@ export const Assistant: React.FC = () => {
           contentType: CUSTOMER_REPLY_TYPE,
           sourceQuery: query,
           tone: contentTone,
+          ...(previousArticle ? { previousContent: previousArticle } : {}),
         } as ContentConsultRequest);
 
     const started = actions.begin(slotKey, reqPayload as unknown as AssistantChatRequest);
@@ -731,6 +785,10 @@ export const Assistant: React.FC = () => {
     ]);
 
     try {
+      // Reuse the current thread so the draft is replayed here after a
+      // reload. With no conversation yet, the server mints one and we
+      // store it below.
+      const linkedConversationId = conversationId ?? undefined;
       const res = await contentAPI.consult(
         isMarketing
           ? {
@@ -740,6 +798,7 @@ export const Assistant: React.FC = () => {
               ...(confirmedProductId ? { product_id: confirmedProductId } : {}),
               topic: query,
               tone: contentTone,
+              ...(linkedConversationId ? { conversation_id: linkedConversationId } : {}),
               ...(previousArticle ? { previous_content: previousArticle } : {}),
             }
           : {
@@ -751,6 +810,8 @@ export const Assistant: React.FC = () => {
               infer_content_type: true,
               source_query: query,
               tone: contentTone,
+              ...(linkedConversationId ? { conversation_id: linkedConversationId } : {}),
+              ...(previousArticle ? { previous_content: previousArticle } : {}),
             },
         { signal: started.abortController.signal },
       );
@@ -760,6 +821,8 @@ export const Assistant: React.FC = () => {
         content_generated: string;
         content_type?: ContentType;
         source_query: string;
+        conversation_id?: string | null;
+        tone?: string | null;
         spec_warnings?: string[];
         warnings?: string[];
       };
@@ -767,14 +830,49 @@ export const Assistant: React.FC = () => {
       const resolvedType: ContentType =
         data.content_type || (isMarketing ? MARKETING_POST_TYPE : CUSTOMER_REPLY_TYPE);
 
+      // Remember the thread so a reload reopens this draft. Without it
+      // the draft would be orphaned and vanish on refresh.
+      const draftConversationId = data.conversation_id || null;
+      if (draftConversationId && draftConversationId !== conversationId) {
+        setConversationId(draftConversationId);
+        try {
+          sessionStorage.setItem(ACTIVE_CONVERSATION_KEY, draftConversationId);
+        } catch {
+          // Storage unavailable: the chat still works in this tab.
+        }
+      }
+
+      // ``content`` is the approved text. An empty/absent value means the
+      // draft could not be approved; render nothing rather than falling
+      // back to content_generated, which is still unverified.
+      const approvedText = (data.content || '').trim();
+      if (!approvedText) {
+        actions.fail(slotKey, 'empty_approved_content');
+        setTurns((prev) => [
+          ...prev,
+          {
+            kind: isMarketing ? 'marketing' : 'content',
+            role: 'assistant',
+            content: t('assistant.draftNotLoaded'),
+            draftId: '',
+            contentGenerated: '',
+            contentFinal: '',
+            contentType: resolvedType,
+          },
+        ]);
+        return;
+      }
+
       const result = isMarketing
         ? ({
             id: data.id,
+            content: data.content,
             content_generated: data.content_generated,
             spec_warnings: data.spec_warnings || data.warnings || [],
           } as MarketingConsultResult)
         : ({
             id: data.id,
+            content: data.content,
             content_generated: data.content_generated,
           } as ContentConsultResult);
       actions.finish(slotKey, result as unknown as AssistantChatResult);
@@ -1216,7 +1314,12 @@ export const Assistant: React.FC = () => {
                   />
                 ) : (
                   <div className="whitespace-pre-line">
-                    {turn.content ||
+                    {/* A draft renders contentFinal, so a saved Sales edit
+                        shows immediately. QA turns have no contentFinal and
+                        fall back to content as before. */}
+                    {(isContentMarketingTurn(turn)
+                      ? turn.contentFinal || turn.content
+                      : turn.content) ||
                       (turn.role === 'assistant' && turn.kind === 'qa' && turn.data?.outcome === 'NO_DATA'
                         ? t('noData.title')
                         : '')}
@@ -1241,6 +1344,8 @@ export const Assistant: React.FC = () => {
                           copyText = t('noData.title');
                         }
                       } else if (!turn.isSaving) {
+                        // Approved text only. content_generated is the raw
+                        // LLM draft and must never be copied in its place.
                         copyText = turn.contentFinal || turn.content || null;
                       }
                       const labelKey =
@@ -1391,7 +1496,12 @@ export const Assistant: React.FC = () => {
                                   next[idx] = {
                                     ...cur,
                                     isEditing: false,
-                                    contentFinal: cur.contentGenerated,
+                                    // Restore the approved text. Falling back to
+                                    // content_generated would put the unverified
+                                    // LLM draft back on screen and into copy.
+                                    contentFinal:
+                                      cur.contentApproved ?? cur.contentFinal,
+                                    contentApproved: undefined,
                                   };
                                   return next;
                                 })}
@@ -1403,11 +1513,17 @@ export const Assistant: React.FC = () => {
                           ) : (
                             <button
                               type="button"
-                              onClick={() => setTurns((prev) => {
-                                const next = [...prev];
-                                next[idx] = { ...next[idx], isEditing: true } as ChatTurn;
-                                return next;
-                              })}
+onClick={() => setTurns((prev) => {
+                                  const next = [...prev];
+                                  const cur = next[idx];
+                                  if (!isContentMarketingTurn(cur)) return prev;
+                                  next[idx] = {
+                                    ...cur,
+                                    isEditing: true,
+                                    contentApproved: cur.contentFinal,
+                                  };
+                                  return next;
+                                })}
                               className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-th-surface-2 hover:bg-th-surface-2 border border-th-border-strong text-th-text text-[11px] font-medium transition-colors cursor-pointer"
                             >
                               <PencilLine className="w-3 h-3" />{t('assistant.editDraft')}

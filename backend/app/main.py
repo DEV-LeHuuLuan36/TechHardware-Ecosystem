@@ -392,11 +392,9 @@ async def public_product_image(sku: str, filename: str):
 # ---------------------------------------------------------------------------
 # Legacy image mount: serves files under <UPLOAD_DIR>/images/<name>.<ext>
 # ---------------------------------------------------------------------------
-# The pre-fix DOCX apply path wrote images to
-# ``<UPLOAD_DIR>/images/<md5>.<ext>`` and stamped the URL
-# ``/uploads/images/<md5>.<ext>`` on the product. Any product row
-# that was applied before the fix and that has not yet been
-# re-applied still carries that URL. We serve the legacy directory
+# The DOCX apply path writes images to
+# ``<UPLOAD_DIR>/images/<md5>.<ext>`` and stamps the URL
+# ``/uploads/images/<md5>.<ext>`` on the product. We serve that directory
 # at ``/api/v1/uploads/images/<filename>`` so the admin-web
 # catalogue keeps rendering the picture while the operator decides
 # to upload a new session. Files are matched against the same

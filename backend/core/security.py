@@ -10,7 +10,7 @@ pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 
 
 # ---------------------------------------------------------------------------
-# Input normalisation (T45 §3).
+# Input normalisation.
 #
 # People type usernames with stray whitespace all the time — leading
 # or trailing spaces, NBSP from copy-paste, the zero-width space that

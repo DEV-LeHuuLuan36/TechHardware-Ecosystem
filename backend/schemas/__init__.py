@@ -502,11 +502,6 @@ class KnowledgeSnapshotVersionsResponse(BaseModel):
     latest: int | None = None
 
 
-# The legacy ``DocumentResponse`` class used to live here with
-# ``latest_version_no`` + ``latest_status``. Routers have been
-# migrated to the Document + DocumentVersion response models;
-# do not re-add a stale version of this class.
-
 # ================= AI ASSISTANT =================
 class AIChatMessage(BaseModel):
     role: str  # "user", "assistant", "system"
@@ -830,7 +825,20 @@ class ContentConsultRequest(BaseModel):
         description="ID của ContextBuild từ lần gọi /assistant/ask trước. "
         "Nếu bỏ trống, hệ thống tự xây ngữ cảnh mới.",
     )
-    # T43-S0 §3 — Rule Engine figures for quote_email. When the caller
+    conversation_id: str | None = Field(
+        default=None,
+        max_length=128,
+        description="Hội thoại cha, để bài sinh ra gắn vào đúng luồng "
+        "chat và được khôi phục khi tải lại trang. Bài cũ không có "
+        "trường này thì không được gán vào hội thoại nào.",
+    )
+    tone_at_turn: str | None = Field(
+        default=None,
+        max_length=32,
+        description="Giọng văn đang dùng tại lượt sinh bài, để khôi "
+        "phục đúng chế độ sau khi tải lại.",
+    )
+    # Rule Engine figures for quote_email. When the caller
     # supplies all four numbers (plus qty and optional tier/policy/warranty),
     # the service layer composes the deterministic body and only asks
     # the LLM to write the intro/outro prose. Numbers come from the
@@ -924,6 +932,10 @@ class ContentConsultResponse(BaseModel):
         description="Rule Engine figures echoed back for quote_email "
         "drafts so the FE can show and re-use them.",
     )
+    # Echoed so the FE knows which chat this draft belongs to and can
+    # store the pointer on the next reload instead of starting fresh.
+    conversation_id: str | None = None
+    tone: str | None = None
     model_config = ConfigDict(populate_by_name=True)
 
 

@@ -145,11 +145,7 @@ class Settings(BaseSettings):
     # UPLOAD_DIR is resolved to an absolute path so it is stable regardless
     # of the process CWD. pydantic's env override still wins when set
     # explicitly (tests + production overrides); the default only fires
-    # when nothing in the environment or ``.env`` pins a value. Previously
-    # the default was a relative ``"uploads"`` string, which silently
-    # changed meaning with every script that launched uvicorn from a
-    # different working directory — the most common cause of the
-    # "DB has a thumbnail path, but the file is missing on disk" symptom.
+    # when nothing in the environment or ``.env`` pins a value.
     UPLOAD_DIR: str = str((Path(__file__).resolve().parent.parent / "uploads"))
     MAX_UPLOAD_SIZE_MB: int = 25
 

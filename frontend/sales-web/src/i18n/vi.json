@@ -102,6 +102,7 @@
     "connectionErrorPrefix": "Không thể kết nối backend: {detail}",
     "rateLimited": "Bạn hỏi hơi nhanh. Vui lòng thử lại sau {n} giây.",
     "restoreFailed": "Không mở lại được cuộc trò chuyện cũ. Đã bắt đầu cuộc trò chuyện mới.",
+    "draftNotLoaded": "⚠️ Không tải được nội dung đã kiểm chứng. Vui lòng thử lại.",
     "suggestionAppended": "Đã thêm gợi ý vào nội dung đang soạn.",
     "disclaimer": "Trợ lý Sales là AI và có thể mắc sai sót. Vui lòng kiểm tra lại thông tin trước khi sử dụng.",
     "fallbackError": "⚠️ Hệ thống tạm thời không phản hồi. Vui lòng thử lại sau ít phút.",

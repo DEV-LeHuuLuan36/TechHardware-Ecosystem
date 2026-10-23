@@ -819,12 +819,9 @@ async def main():
     #   - `$setOnInsert` for `created_at` so we never overwrite the first-
     #     seen creation timestamp.
     #   - `$set` for every content field, so a stale row (e.g. one
-    #     previously written by a seed run under the wrong console
+    #     written by a seed run under the wrong console
     #     encoding that mangled Vietnamese diacritics) is corrected on
-    #     the next invocation. This was the root cause of the
-    # "Chiet khau si theo bac" report: $set toàn bộ đã làm đúng,
-    # nhưng tách riêng $setOnInsert cho created_at làm rõ ý đồ và
-    # chặn lệch timestamp giữa các lần seed.
+    #     the next invocation.
     policy_now = _now()
     policy_set = {k: v for k, v in DISCOUNT_POLICY.items() if k not in ("_id", "created_at")}
     policy_set["updated_at"] = policy_now

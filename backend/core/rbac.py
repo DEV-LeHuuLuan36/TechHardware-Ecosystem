@@ -15,8 +15,7 @@ class Role(str, Enum):
 
 
 # Coarse permission groups, used by the frontend RoleGuard/AdminLayout to
-# decide which nav items to show. Keep in sync with PHAN_TICH_THIET_KE_v2.md
-# §6.1 (BUC-02 access matrix).
+# decide which nav items to show.
 ROLE_PERMISSIONS: Dict[Role, Set[str]] = {
     Role.SALES: {
         "view_products",

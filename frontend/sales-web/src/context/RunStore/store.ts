@@ -37,10 +37,15 @@ export interface ContentConsultRequest {
   tone: string;
   productId?: string;
   topic?: string;
+  /** Final text of the draft being revised ("rút gọn", "đổi giọng"), so
+   *  the server edits that article instead of writing a fresh one. */
+  previousContent?: string;
   extra?: Record<string, unknown>;
 }
 export interface ContentConsultResult {
   id: string;
+  /** Validator-approved text. Preferred over `content_generated`. */
+  content?: string;
   content_generated: string;
   outcome?: string;
 }
@@ -55,6 +60,8 @@ export interface MarketingConsultRequest {
 }
 export interface MarketingConsultResult {
   id: string;
+  /** Validator-approved text. Preferred over `content_generated`. */
+  content?: string;
   content_generated: string;
   outcome?: string;
   spec_warnings?: string[];

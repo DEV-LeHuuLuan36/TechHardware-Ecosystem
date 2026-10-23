@@ -226,7 +226,7 @@ export function getErrorCategoryLabel(
 }
 
 // ---------------------------------------------------------------------------
-// Input normalisation (T45 §3).
+// Input normalisation.
 //
 // Mirrors backend/core/security.py:normalize_username / normalize_password.
 // ---------------------------------------------------------------------------

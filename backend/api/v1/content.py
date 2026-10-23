@@ -16,7 +16,13 @@ from schemas import (
     ContentPatchRequest,
     ContentPatchResponse,
 )
-from services.content_consult import generate_content
+from services.content_consult import _REVISION_TYPES, generate_content
+from services.conversation_state import (
+    ConversationState,
+    ensure_owned,
+    new_conversation_id,
+    upsert_state,
+)
 from core.security import get_current_user
 
 #: mirror of ``services.content_consult._MARKETING_TYPES`` so the
@@ -291,6 +297,53 @@ async def create_consult(
         if inferred in _INFERABLE_TYPES:
             content_type = inferred
 
+    # A revision turn names no product: it edits the draft already on
+    # screen. Resolve the target from THAT article so the new draft keeps
+    # the SAME product and variant instead of asking the Sales to pick a
+    # new one. Scoped to the caller's own turn — the base text travels in
+    # ``previous_content``, so another conversation can never supply it.
+    if content_type in _REVISION_TYPES and not resolved_target and payload.previous_content:
+        from services.product_mention import resolve_product_mention
+
+        prior = await resolve_product_mention(
+            product_repo,
+            _revision_source(payload.previous_content),
+            context_build_id=payload.context_build_id,
+        )
+        if prior.status == "resolved" and prior.product_id:
+            resolved_target = str(prior.product_id)
+            legacy_selected = [resolved_target]
+
+    # A FIRST customer-reply turn ("khách vừa mua X, máy bị lỗi…")
+    # names the product inside the message but sends no product id, so
+    # the draft had no target at all: BR-09 could not narrow the check
+    # to the product being discussed and the stored row carried
+    # target_product_id=None. Resolve the name the Sales typed. A
+    # genuinely ambiguous or unknown name is left unresolved on purpose
+    # — the draft must not silently pick a product for the reader.
+    if content_type == "customer_reply" and not resolved_target:
+        from services.product_mention import (
+            resolve_named_product,
+            resolve_product_mention,
+        )
+
+        # The message names the product inside a sentence, so the
+        # token search (which AND-matches every word) cannot match
+        # it. Look for a catalogue name written verbatim first.
+        named = await resolve_named_product(product_repo, source_query)
+        if named and named.status == "resolved" and named.product_id:
+            resolved_target = str(named.product_id)
+            legacy_selected = [resolved_target]
+        else:
+            mention = await resolve_product_mention(
+                product_repo,
+                source_query,
+                context_build_id=payload.context_build_id,
+            )
+            if mention.status == "resolved" and mention.product_id:
+                resolved_target = str(mention.product_id)
+                legacy_selected = [resolved_target]
+
     # Marketing resolves its target through the CONVERSATION: when the
     # client sends no product id we infer one from the request text.
     # Ambiguity is never auto-resolved — the server asks the Sales to
@@ -465,6 +518,21 @@ async def create_consult(
         elif quote_figures is None:
             quote_figures = raw
 
+    # Every draft needs a thread id so a reload can replay it. Reuse the
+    # caller's chat when it sent one, otherwise mint a fresh id owned by
+    # this user.
+    conversation_id = (payload.conversation_id or "").strip()
+    if not conversation_id:
+        conversation_id = new_conversation_id()
+    # Never attach a draft to another user's conversation.
+    state = await ensure_owned(conversation_id, user)
+    if state is None:
+        state = ConversationState()
+        state.conversation_id = conversation_id
+        state.user_id = str(user.get("id") or user.get("_id") or "")
+        state.username = user.get("username", "")
+        await upsert_state(state)
+
     result = await generate_content(
         user=user,
         content_type=content_type,
@@ -476,6 +544,7 @@ async def create_consult(
         context_build_id=payload.context_build_id,
         quote_figures=quote_figures,
         previous_content=payload.previous_content,
+        conversation_id=conversation_id,
     )
     return ContentConsultResponse(**result)
 

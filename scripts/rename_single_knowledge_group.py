@@ -1,9 +1,7 @@
 """Ensure the single knowledge group is named "Tech devices".
 
-The master context K requires exactly one knowledge domain. Earlier
-work named it "SME Sales & Computer Hardware Knowledge Base" which
-leaked the Sales context onto every page that reads the group name
-(including the Admin Knowledge Matrix page and the Quality Dashboard).
+The group name is read on every page, so a leaked Sales-specific name
+would surface the Sales context in unrelated places.
 
 This script is idempotent: it scans ``knowledge_groups`` and renames
 any group whose ``slug == 'hardware-sales-knowledge'`` to the new

@@ -285,7 +285,7 @@ async def decide_version(
     payload: ApprovalDecision,
     # Legacy document approval queue: PRODUCT_ADMIN + SYSTEM_ADMIN.
     # SALES_MANAGER is NOT permitted to approve these (they only
-    # see status, per the RBAC matrix in master context).
+    # see status, per the RBAC matrix.
     actor: dict = Depends(require_role(Role.PRODUCT_ADMIN, Role.SYSTEM_ADMIN)),
 ):
     """Approve or reject a pending version."""

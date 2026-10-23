@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Set
@@ -523,7 +524,7 @@ async def collect(
     # forced a hard 8000-token D-block on every request and pushed
     # the wire prompt well past OLLAMA_NUM_CTX=16384 (Ollama
     # silently truncated the system rules and the F-block, which is
-    # exactly the failure mode master context §3 forbids).
+    # exactly the forbidden failure mode).
     #
     # The rule:
     #   * Always include "Chung" (the global handbook) — it carries
@@ -599,6 +600,61 @@ async def collect(
     def _is_chung(title: str) -> bool:
         return _strip_diacritics_d((title or "").lower()).strip() == "chung"
 
+    # A policy question ("máy bị lỗi, đổi trả thế nào?") names a
+    # product but the answer lives in a POLICY document whose title
+    # shares no token with that product ("Đổi trả sản phẩm" vs
+    # "Xiaomi Redmi Note 15 Pro"). Title-token matching therefore
+    # dropped the very clause the Sales had to cite, and the model
+    # answered from a sales script instead. For a warranty/return
+    # intent the policy docs are selected by scanning their OWN
+    # text for the policy topic — no title is hardcoded.
+    policy_intent = any(
+        str(getattr(i, "value", i)) == "warranty" for i in entities.intents
+    )
+
+    def _fold(text: str) -> str:
+        """Lower-case and strip Vietnamese diacritics."""
+        folded = "".join(
+            c for c in unicodedata.normalize("NFD", text or "")
+            if not unicodedata.combining(c)
+        )
+        return folded.replace("đ", "d").replace("Đ", "D").lower()
+
+    def _policy_topics(raw_query: str) -> list[str]:
+        """Policy topics the query actually raises, as plain words."""
+        low = _fold(raw_query)
+        topics: list[str] = []
+        for words in (
+            ("doi tra", "tra doi"),          # đổi trả / trả đổi
+            ("bao hanh",),                   # bảo hành
+            ("may moi", "thu cu"),           # đổi mới / thu cũ
+            ("loi",),                       # lỗi
+        ):
+            for w in words:
+                if w in low and w not in topics:
+                    topics.append(w)
+        return topics
+
+    def _doc_covers_topic(row: dict[str, Any], topics: list[str]) -> bool:
+        """True when a SYSTEM-WIDE doc's own text speaks to the topic.
+
+        Only scope-wide policies qualify. A brand-scoped warranty
+        ("Bảo hành chính hãng Apple") must not be pulled in for a
+        Xiaomi question — brand documents are already selected by
+        title match against the named product.
+        """
+        if not topics:
+            return False
+        if _fold(str(row.get("scope") or "")) != "toan he thong":
+            return False
+        blob = _fold(
+            f"{row.get('title') or ''}\n{row.get('content_text') or ''}"
+        )
+        return any(t in blob for t in topics)
+
+    # Compute the topics once: the query does not change per document.
+    query_topics = _policy_topics(entities.raw_query or "") if policy_intent else []
+
     # Build a map version_id -> DocCandidate using the snapshot order.
     filtered_docs: list = []
     for idx, d in enumerate(included_docs, start=1):
@@ -615,6 +671,8 @@ async def collect(
         # include everything (legacy fallback).
         if kw_tokens:
             keep = _is_chung(title) and include_chung or _title_matches(title)
+            if not keep and policy_intent:
+                keep = _doc_covers_topic(row, query_topics)
         else:
             keep = True
         if not keep:
@@ -828,7 +886,7 @@ async def collect(
             # R-block. Without the drop the LLM would still see the
             # out-of-budget product in the prompt and hallucinate a
             # price for it; the prompt-only "no match" note has proven
-            # insufficient (master context §5 — code-based lockdown).
+            # insufficient (code-based lockdown).
             if budgeted:
                 unique = budgeted
             elif not entities.is_followup_budget:

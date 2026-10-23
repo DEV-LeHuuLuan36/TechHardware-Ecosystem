@@ -1,7 +1,6 @@
 """Pre-pricing variant clarification for the assistant turn pipeline.
 
-Master context §4 (Hội thoại và hỏi làm rõ) and §5 (Giá phải tính
-bằng code) require the assistant to:
+The assistant must:
 
 * Ask for confirmation BEFORE quoting a price when the user did
   not name a storage. The spec example is iPhone 16 Pro Max:

@@ -2,9 +2,9 @@
 
 This module is intentionally conservative: a query that mixes a
 greeting token with a product keyword, intent keyword, or storage
-unit is NOT pure smalltalk. Master context §2 requires
-"chào, iPhone 16 giá bao nhiêu?" to flow through the regular
-pipeline (the bot greets AND answers the price).
+unit is NOT pure smalltalk — "chào, iPhone 16 giá bao nhiêu?" must
+flow through the regular pipeline (the bot greets AND answers the
+price).
 
 The single decision function :func:`is_pure_smalltalk` returns
 ``True`` only when the entire message is a bare greeting,

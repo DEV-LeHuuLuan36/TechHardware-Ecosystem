@@ -9,12 +9,12 @@ required for max/min/top-N and for budget/variant-aware filters.
 
 Reused by:
   * ``api.v1.assistant._run_ask_pipeline`` for grouping/ranking
-    short-circuits (master context §III.4 + §IV).
+    short-circuits.
   * ``services.context_assembly.deterministic.brand_question`` for
-    category-scoped brand listings (master context §III.2).
+    category-scoped brand listings.
   * Tests under ``backend/tests/test_catalog_query.py``.
 
-Design rules from master context §IV:
+Design rules:
   * The current DOCX session id (NOT knowledge snapshot id) is the
     authoritative scope. Products lacking ``current_session_id`` or
     matching a different session are excluded.
@@ -114,7 +114,7 @@ async def _current_docx_session_id() -> Optional[str]:
     """Return the ObjectId of the DOCX session whose status is Current.
 
     Returns ``None`` when no current session exists, in which case the
-    service refuses to answer categorical questions (master context §I.4).
+    service refuses to answer categorical questions.
     """
     try:
         from core.database import get_database
@@ -463,7 +463,7 @@ async def rank_by_price(
 ) -> QuerySummary:
     """Return the top-N (or bottom-N) priced variants in the session.
 
-    Used for master context §IV: ranking must consider the WHOLE set
+    Ranking must consider the WHOLE set
     of eligible variants, not a keyword-search shortlist. ``limit=1``
     means "mắc nhất / rẻ nhất"; ``limit=3`` means "3 máy giá cao nhất".
 
