@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
 import time
 import uuid
@@ -35,6 +36,8 @@ from services.answer_validator import (
 )
 from services.assistant_queue import AssistantQueue
 from services.llm_gateway import LLMRequest, llm_gateway
+
+logger = logging.getLogger("ipksa.assistant")
 
 # single global queue instance. Imported lazily by the
 # streaming endpoint so unit tests that exercise ``AssistantQueue``
@@ -976,6 +979,85 @@ def _is_topic_switch(
     return bool(new_brand_key and saved_brand_key and new_brand_key != saved_brand_key)
 
 
+#: Returned by ``_load_pinned_product`` when the conversation pins a
+#: product that no longer belongs to the current session. The turn must
+#: then ask which product is meant instead of answering about another
+#: one that happens to be in the catalogue.
+_PINNED_UNAVAILABLE = object()
+
+
+async def _load_pinned_product(
+    *,
+    product_repo: Any,
+    state: Any,
+    resolution: Any,
+) -> Any:
+    """Return the catalogue product the conversation is pinned to.
+
+    A turn that names no product of its own ("Con này bao nhiêu GB?",
+    "Bảo hành bao lâu?") refers to the product the assistant already
+    quoted, so that row is the one the answer must come from. The
+    product is re-read from the catalogue and checked against the
+    current session; a row that left the session makes the turn
+    unanswerable (``_PINNED_UNAVAILABLE``) rather than letting an
+    unrelated product answer for it.
+
+    Returns ``None`` when the turn names a product of its own or asks
+    for a list, so a topic switch still wins.
+    """
+    active_pid = getattr(state, "active_product_id", None)
+    if not active_pid:
+        return None
+    # A turn that names a product of its own is a topic switch; the
+    # state was cleared earlier in that case, so a state that still
+    # holds a product means the query did not name one.
+    if getattr(resolution, "product", None):
+        return None
+    if getattr(resolution, "is_listing", False):
+        return None
+    if getattr(resolution, "is_brand_question", False):
+        return None
+
+    try:
+        doc = await product_repo.get_by_id(active_pid)
+    except Exception:
+        doc = None
+    if not doc:
+        return _PINNED_UNAVAILABLE
+
+    session_id = await _current_docx_session_id()
+    doc_session = doc.get("current_session_id")
+    if session_id and doc_session != session_id:
+        # The pinned product is not part of the version now in force.
+        # A row with no session (or an older one) was superseded by a
+        # later DOCX, so it must not answer a follow-up.
+        return _PINNED_UNAVAILABLE
+
+    return {
+        "id": str(active_pid),
+        "_id": str(active_pid),
+        "name": doc.get("name") or "",
+        "brand": doc.get("brand"),
+        "model_family": doc.get("model_family"),
+        "variants": doc.get("variants") or [],
+    }
+
+
+async def _current_docx_session_id() -> Optional[str]:
+    """Return the id of the DOCX session whose status is Current."""
+    try:
+        from core.database import get_database
+        db = get_database()
+        if db is None:
+            return None
+        row = await db["docx_sessions"].find_one({"status": "Current"})
+        if row and row.get("_id"):
+            return str(row["_id"])
+    except Exception:
+        return None
+    return None
+
+
 def _decide_is_followup_budget(
     *,
     raw_query: str,
@@ -1815,6 +1897,10 @@ async def _run_ask_pipeline(
                         str(picked.get("storage") or "") or None
                     )
                     rank_color = str(picked.get("color") or "") or None
+                rank_sku = (
+                    str((det.picked_variant or {}).get("variant_sku") or "")
+                    or None
+                ) if det.product_id else None
                 await update_state_from_turn(
                     state=state,
                     raw_query=payload.query,
@@ -1835,6 +1921,7 @@ async def _run_ask_pipeline(
                         det.brand if turn_kind == "deterministic_clarify_need"
                         else state.pending_brand
                     ),
+                    confirmed_variant_sku=rank_sku,
                 )
             except Exception:
                 pass
@@ -1967,11 +2054,12 @@ async def _run_ask_pipeline(
     )
     if not _skip_budget_lockdown:
         if bool(getattr(build, "budget_no_match", False)):
-            print(
-                f"[assistant] budget_no_match short-circuit fired "
-                f"(query={effective_query!r}, budget_min={getattr(entities, 'budget_min', None)}, "
-                f"budget_max={getattr(entities, 'budget_max', None)}).",
-                flush=True,
+            logger.info(
+                "[assistant] budget_no_match short-circuit fired "
+                "(query=%r, budget_min=%s, budget_max=%s).",
+                effective_query,
+                getattr(entities, "budget_min", None),
+                getattr(entities, "budget_max", None),
             )
             latency_ms = int((time.perf_counter() - t_start) * 1000)
             budget_parts: List[str] = []
@@ -2285,6 +2373,50 @@ async def _run_ask_pipeline(
         }
         break
 
+    # A follow-up turn that names no product is about the product the
+    # conversation already pinned. The R-block is ordered by search
+    # score, so its first segment is NOT the product in play — it may
+    # be an unrelated sibling line. Reading it here made "Con này bao
+    # nhiêu GB?" answer about a different model than the one quoted.
+    # The pinned product is loaded from the catalogue and validated
+    # against the current session; an out-of-session product is
+    # refused instead of being silently swapped for another one.
+    pinned_product = await _load_pinned_product(
+        product_repo=product_repo,
+        state=state,
+        resolution=resolution,
+    )
+    if pinned_product is _PINNED_UNAVAILABLE:
+        # The pinned product left the current session, so this turn
+        # cannot be answered from it. Ask which product is meant
+        # rather than answering about an unrelated one.
+        latency_ms = int((time.perf_counter() - t_start) * 1000)
+        stale_resp = AssistantAskResponse(
+            answer=(
+                "Sản phẩm em đang tra không còn trong dữ liệu hiện tại. "
+                "Anh/chị cho em biết sản phẩm cần hỏi để em tra đúng nhé."
+            ),
+            citations=[],
+            context_build_id=str(build.id or "deterministic"),
+            outcome="NEEDS_CLARIFICATION",
+            mode="FALLBACK",
+            snapshot_version=int(build.snapshot_version or 0) or 1,
+            latency_ms=latency_ms,
+            model_used=None,
+            warnings=["pinned_product_unavailable"],
+            conversation_id=conversation_id,
+        )
+        message_id = await _persist_message(
+            user=user, payload=payload, response=stale_resp,
+            conversation_id=conversation_id,
+        )
+        if message_id:
+            stale_resp.message_id = message_id
+        yield {"type": "final", "response": stale_resp}
+        return
+    if pinned_product is not None:
+        primary_product = pinned_product
+
     # A follow-up price confirmation ("Giá 8 triệu à?") is about the
     # product the user is already looking at, NOT about whatever the
     # R-block happened to rank first. The budget filter is skipped for
@@ -2409,7 +2541,16 @@ async def _run_ask_pipeline(
             want_color = state.confirmed_color or (
                 entities.colors[0] if entities.colors else None
             )
-            if want_storage:
+            # The SKU the assistant already quoted wins over any
+            # attribute match, so a follow-up answers about exactly the
+            # row that was quoted.
+            confirmed_sku = getattr(state, "confirmed_variant_sku", None)
+            if confirmed_sku:
+                for v in (cap_product.get("variants") or []):
+                    if str(v.get("variant_sku") or "") == confirmed_sku:
+                        cap_variant = v
+                        break
+            if cap_variant is None and want_storage:
                 exact: Optional[Dict[str, Any]] = None
                 loose: Optional[Dict[str, Any]] = None
                 for v in (cap_product.get("variants") or []):
@@ -2423,17 +2564,20 @@ async def _run_ask_pipeline(
                     if loose is None:
                         loose = v
                 cap_variant = exact or loose
+            asks_color = IntentKind.COLOR in entities.intents
             if IntentKind.PRICING in entities.intents:
                 det = await det_variant_capacity_and_price(
                     cap_product,
                     variant=cap_variant,
                     asks_memory=entities.asks_memory,
+                    asks_color=asks_color,
                 )
             else:
                 det = await det_variant_capacity(
                     cap_product,
                     variant=cap_variant,
                     asks_memory=entities.asks_memory,
+                    asks_color=asks_color,
                 )
         elif cap_product is None and not state.active_product_id:
             # A capacity question with no product to read the spec from.
@@ -2495,9 +2639,86 @@ async def _run_ask_pipeline(
                 ),
                 last_turn_kind="capacity",
                 snapshot_version=int(build.snapshot_version or 0),
+                confirmed_variant_sku=(
+                    str(cap_variant.get("variant_sku") or "")
+                    if cap_variant is not None else None
+                ),
             )
             yield {"type": "final", "response": cap_resp}
             return
+
+    # ----- 4.5c3 colour answer ---------------------------------------
+    # "Con này bao nhiêu GB, màu gì?" carries both intents and is
+    # answered above, so this branch handles a colour-only question.
+    # The colour comes from the same pinned row as the rest of the
+    # facts; a row without a recorded colour says so instead of
+    # guessing one.
+    if (
+        IntentKind.COLOR in entities.intents
+        and IntentKind.CAPACITY not in entities.intents
+        and IntentKind.WARRANTY not in entities.intents
+        and IntentKind.PRICING not in entities.intents
+        and IntentKind.STOCK not in entities.intents
+    ):
+        from services.context_assembly.deterministic import (
+            variant_color as det_variant_color,
+        )
+
+        col_product = primary_product
+        col_variant = None
+        confirmed_sku = getattr(state, "confirmed_variant_sku", None)
+        if col_product is not None and confirmed_sku:
+            for v in (col_product.get("variants") or []):
+                if str(v.get("variant_sku") or "") == confirmed_sku:
+                    col_variant = v
+                    break
+        if col_product is not None:
+            det = await det_variant_color(col_product, variant=col_variant)
+            if det is not None:
+                latency_ms = int((time.perf_counter() - t_start) * 1000)
+                col_resp = AssistantAskResponse(
+                    answer=det.answer,
+                    citations=[],
+                    context_build_id=str(build.id or "deterministic"),
+                    outcome="OK",
+                    mode="FALLBACK",
+                    snapshot_version=int(build.snapshot_version or 0) or 1,
+                    latency_ms=latency_ms,
+                    model_used=None,
+                    warnings=["deterministic_answer"],
+                    conversation_id=conversation_id,
+                )
+                message_id = await _persist_message(
+                    user=user, payload=payload, response=col_resp,
+                    conversation_id=conversation_id,
+                )
+                if message_id:
+                    col_resp.message_id = message_id
+                await update_state_from_turn(
+                    state=state,
+                    raw_query=payload.query,
+                    active_product=(
+                        {
+                            "id": str(col_product.get("id") or ""),
+                            "_id": str(col_product.get("_id") or ""),
+                            "name": col_product.get("name"),
+                            "brand": col_product.get("brand"),
+                            "model_family": col_product.get("model_family"),
+                        }
+                        if col_product is not None else None
+                    ),
+                    confirmed_storage=state.confirmed_storage,
+                    confirmed_color=state.confirmed_color,
+                    pending_clarification=None,
+                    last_turn_kind="color",
+                    snapshot_version=int(build.snapshot_version or 0),
+                    confirmed_variant_sku=(
+                        str(col_variant.get("variant_sku") or "")
+                        if col_variant is not None else None
+                    ),
+                )
+                yield {"type": "final", "response": col_resp}
+                return
 
     # A follow-up price question on the SAME already-confirmed variant
     # must not re-ask. Confirmation requires both attributes to be
@@ -2820,11 +3041,10 @@ async def _run_ask_pipeline(
         # FALLBACK path renders the F-block instead of polluting
         # the chat bubble with template noise.
         if _is_template_leak(llm_result.answer or ""):
-            print(
+            logger.warning(
                 "[assistant] LLM answer contains chat-template "
                 "artifacts (leaked <|...|> or repeated 'assistant' "
-                "label). Downgrading to FALLBACK.",
-                flush=True,
+                "label). Downgrading to FALLBACK."
             )
             llm_result = type(llm_result)(
                 ok=False,

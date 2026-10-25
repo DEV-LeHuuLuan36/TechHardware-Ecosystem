@@ -57,6 +57,7 @@ from core.database import get_database
 from services.assistant_turn.variant_resolution import split_storage_label
 from services.context_assembly.product_resolver import Resolution
 from services.product_display import base_product_name, variant_display_name
+from services.rule_engine.effective_price import effective_price_for_variant
 
 logger = logging.getLogger(__name__)
 
@@ -110,14 +111,12 @@ async def _current_session_id() -> Optional[str]:
 
 
 async def _price_index_for_current_session() -> Dict[str, Dict[str, Any]]:
-    """Return ``{ variant_sku: { list_price, promo_price,
-    effective_from, effective_to, status } }`` for the current
-    session's Approved price_lists.
+    """Return ``{ variant_sku: row }`` for the current session's live prices.
 
-    This is the single source of truth for the price a customer
-    will pay today. When a record's window covers ``now`` and
-    has a positive ``promo_price``, the promo price is the
-    effective price. Otherwise the list_price is.
+    Only rows that are approved AND whose window covers now are
+    returned, so an expired promo never lowers a price. This is the
+    single source of truth for the price a customer will pay today —
+    the same rows the budget filter and the F-block read.
     """
     global _PRICE_INDEX_SESSION, _PRICE_INDEX
     sid = await _current_session_id()
@@ -127,39 +126,11 @@ async def _price_index_for_current_session() -> Dict[str, Dict[str, Any]]:
         return _PRICE_INDEX[sid]
     out: Dict[str, Dict[str, Any]] = {}
     try:
-        db = get_database()
-        now = datetime.now(timezone.utc)
-        async for pl in db["price_lists"].find({
-            "session_id": sid,
-            "status": "Approved",
-        }):
-            sku = pl.get("variant_sku")
-            if not sku:
-                continue
-            eff_from = pl.get("effective_from")
-            eff_to = pl.get("effective_to")
-            # Normalize datetimes to UTC-aware for the comparison.
-            def _aware(dt: Any) -> Optional[datetime]:
-                if dt is None:
-                    return None
-                if isinstance(dt, datetime) and dt.tzinfo is None:
-                    return dt.replace(tzinfo=timezone.utc)
-                return dt
-            f = _aware(eff_from)
-            t = _aware(eff_to)
-            in_window = True
-            if f is not None and now < f:
-                in_window = False
-            if t is not None and now > t:
-                in_window = False
-            out[sku] = {
-                "list_price": pl.get("list_price"),
-                "promo_price": pl.get("promo_price"),
-                "effective_from": eff_from,
-                "effective_to": eff_to,
-                "status": pl.get("status"),
-                "in_window": in_window,
-            }
+        from repositories.policies import price_list_repo
+
+        out = await price_list_repo.get_active_for_session(
+            session_id=sid, as_of=datetime.now(timezone.utc),
+        )
     except Exception as exc:
         logger.warning("deterministic._price_index_for_current_session: %s", exc)
     _PRICE_INDEX_SESSION = sid
@@ -187,31 +158,8 @@ def _effective_price_for_variant(
     price and tag the answer as ``"fallback"`` so callers can
     decide whether to surface the list_price transparently.
     """
-    sku = variant.get("variant_sku")
-    rec = price_idx.get(sku) if sku else None
-    raw = variant.get("price")
-    try:
-        raw_f = float(raw) if raw is not None else None
-    except (TypeError, ValueError):
-        raw_f = None
-    if rec and rec.get("in_window"):
-        promo = rec.get("promo_price")
-        list_p = rec.get("list_price")
-        try:
-            promo_f = float(promo) if promo is not None else None
-        except (TypeError, ValueError):
-            promo_f = None
-        try:
-            list_f = float(list_p) if list_p is not None else None
-        except (TypeError, ValueError):
-            list_f = None
-        if promo_f is not None and promo_f > 0:
-            return promo_f, "promo"
-        if list_f is not None and list_f > 0:
-            return list_f, "list"
-    if raw_f is not None and raw_f > 0:
-        return raw_f, "fallback"
-    return None, "fallback"
+    priced = effective_price_for_variant(variant, price_idx)
+    return priced.amount, priced.source
 
 
 def _invalidate_price_index() -> None:
@@ -762,6 +710,7 @@ async def variant_capacity(
     *,
     variant: Optional[Dict[str, Any]] = None,
     asks_memory: bool = False,
+    asks_color: bool = False,
 ) -> Optional[DeterministicAnswer]:
     """Answer a capacity question from the catalogue row itself.
 
@@ -773,6 +722,8 @@ async def variant_capacity(
 
     ``asks_memory`` selects which half of the label to report: a RAM
     question must not be answered with the storage size, and vice versa.
+    ``asks_color`` adds the colour of the same variant; when the
+    catalogue records no colour the answer says so instead of guessing.
     """
     if not product:
         return None
@@ -829,6 +780,12 @@ async def variant_capacity(
     if not label:
         return None
     ram, storage = split_storage_label(label)
+    # The catalogue name bakes in the storage of one representative
+    # variant ("iPhone 18 Pro 256GB"), so quoting it for another row
+    # contradicts the SKU. Dropping the storage token keeps the name
+    # free of any storage claim; the capacity below comes from the
+    # variant being answered about.
+    display = base_product_name(name) or name
     if asks_memory:
         # The catalogue stores RAM in the variant's specs; a label that
         # carries no RAM part means the value is not on record.
@@ -836,16 +793,101 @@ async def variant_capacity(
         ram_value = ram or spec_ram
         if not ram_value or not re.search(r"\d", ram_value):
             lines = [
-                f"{name} không ghi nhận dung lượng RAM trong hệ thống.",
+                f"{display} không ghi nhận dung lượng RAM trong hệ thống.",
                 f"Dung lượng lưu trữ của bản này là {storage}.",
             ]
         else:
-            lines = [f"{name} có RAM {ram_value}."]
+            lines = [f"{display} có RAM {ram_value}."]
             lines.append(f"Dung lượng lưu trữ: {storage}.")
     else:
-        lines = [f"{name} có dung lượng lưu trữ {storage}."]
+        lines = [f"{display} có dung lượng lưu trữ {storage}."]
         if ram:
             lines.append(f"RAM: {ram}.")
+    if asks_color:
+        color = str(chosen.get("color") or "").strip()
+        if color:
+            lines.append(f"Màu: {color}.")
+        else:
+            lines.append(
+                "Hệ thống chưa ghi nhận màu cho bản này, "
+                "anh/chị cho em biết màu mong muốn để em tra thêm nhé."
+            )
+    sku = str(chosen.get("variant_sku") or "").strip()
+    if sku:
+        lines.append(f"Mã sản phẩm: {sku}.")
+    return DeterministicAnswer(
+        answer="\n".join(lines),
+        product_id=str(product.get("_id") or product.get("id") or ""),
+        product_name=name,
+    )
+
+
+async def variant_color(
+    product: Dict[str, Any],
+    *,
+    variant: Optional[Dict[str, Any]] = None,
+) -> Optional[DeterministicAnswer]:
+    """Answer a question about the colour of one catalogue row.
+
+    A pinned variant reports its own colour. When the catalogue records
+    no colour for the row, the answer says so — a missing colour is
+    never filled in with a guess. A product that carries several
+    colours lists them so the user can pick.
+    """
+    if not product:
+        return None
+    name = str(product.get("name") or "Sản phẩm")
+    variants = list(product.get("variants") or [])
+    if not variants:
+        return None
+
+    chosen = variant
+    if chosen is None:
+        storages = {
+            str(v.get("storage") or "").strip() for v in variants
+            if str(v.get("storage") or "").strip()
+        }
+        if len(storages) == 1:
+            chosen = next(
+                v for v in variants
+                if str(v.get("storage") or "").strip()
+            )
+    if chosen is None:
+        colors = sorted({
+            str(v.get("color") or "").strip() for v in variants
+            if str(v.get("color") or "").strip()
+        })
+        if not colors:
+            return DeterministicAnswer(
+                answer=(
+                    f"Hệ thống chưa ghi nhận màu cho {name}. "
+                    "Anh/chị cho em biết màu mong muốn để em tra thêm nhé."
+                ),
+                product_id=str(product.get("_id") or product.get("id") or ""),
+                product_name=name,
+            )
+        return DeterministicAnswer(
+            answer=(
+                f"{name} có các màu: {', '.join(colors)}. "
+                "Anh/chị muốn hỏi bản nào?"
+            ),
+            product_id=str(product.get("_id") or product.get("id") or ""),
+            product_name=name,
+        )
+
+    display = base_product_name(name) or name
+    color = str(chosen.get("color") or "").strip()
+    lines: List[str] = []
+    if color:
+        lines.append(f"{display} có màu {color}.")
+    else:
+        lines.append(
+            f"Hệ thống chưa ghi nhận màu cho {display}. "
+            "Anh/chị cho em biết màu mong muốn để em tra thêm nhé."
+        )
+    storage = str(chosen.get("storage") or "").strip()
+    if storage:
+        lines.append(f"Dung lượng: {storage}.")
     sku = str(chosen.get("variant_sku") or "").strip()
     if sku:
         lines.append(f"Mã sản phẩm: {sku}.")
@@ -868,6 +910,7 @@ async def variant_capacity_and_price(
     *,
     variant: Optional[Dict[str, Any]] = None,
     asks_memory: bool = False,
+    asks_color: bool = False,
 ) -> Optional[DeterministicAnswer]:
     """Answer a question that asks for BOTH capacity and price.
 
@@ -876,7 +919,8 @@ async def variant_capacity_and_price(
     catalogue row, so the two halves can never disagree.
     """
     cap = await variant_capacity(
-        product, variant=variant, asks_memory=asks_memory
+        product, variant=variant, asks_memory=asks_memory,
+        asks_color=asks_color,
     )
     if cap is None:
         return None

@@ -34,6 +34,8 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from bson import ObjectId
 
+from services.rule_engine.effective_price import effective_price_for_variant
+
 logger = logging.getLogger(__name__)
 
 
@@ -216,41 +218,21 @@ def _aware(dt: Any) -> Optional[datetime]:
 
 
 async def _price_index_for_session(sid: str) -> Dict[str, Dict[str, Any]]:
-    """Return ``{variant_sku: price_dict}`` for the given DOCX session.
+    """Return ``{variant_sku: row}`` for the given DOCX session.
 
-    Mirrors ``services.context_assembly.deterministic._price_index_for_current_session``
-    but takes the session id explicitly (the route layer already
-    knows it).
+    Same rows the budget filter and the F-block read — see
+    ``services.rule_engine.effective_price``.
     """
     global _PRICE_INDEX_SESSION, _PRICE_INDEX
     if _PRICE_INDEX_SESSION == sid and sid in _PRICE_INDEX:
         return _PRICE_INDEX[sid]
     out: Dict[str, Dict[str, Any]] = {}
     try:
-        from core.database import get_database
-        db = get_database()
-        if db is None:
-            return out
-        now = datetime.now(timezone.utc)
-        async for pl in db["price_lists"].find({
-            "session_id": sid,
-            "status": "Approved",
-        }):
-            sku = pl.get("variant_sku")
-            if not sku:
-                continue
-            f = _aware(pl.get("effective_from"))
-            t = _aware(pl.get("effective_to"))
-            in_window = True
-            if f is not None and now < f:
-                in_window = False
-            if t is not None and now > t:
-                in_window = False
-            out[sku] = {
-                "list_price": pl.get("list_price"),
-                "promo_price": pl.get("promo_price"),
-                "in_window": in_window,
-            }
+        from repositories.policies import price_list_repo
+
+        out = await price_list_repo.get_active_for_session(
+            session_id=sid, as_of=datetime.now(timezone.utc),
+        )
     except Exception as exc:
         logger.warning("catalog_query._price_index_for_session(%s): %s", sid, exc)
     _PRICE_INDEX_SESSION = sid
@@ -266,31 +248,13 @@ def _effective_price_for_variant(
 
     Returns ``(effective_price, source, list_price, promo_price)``.
     """
-    sku = variant.get("variant_sku")
-    rec = price_idx.get(sku) if sku else None
-    raw = variant.get("price")
-    try:
-        raw_f = float(raw) if raw is not None else None
-    except (TypeError, ValueError):
-        raw_f = None
-    list_p: Optional[float] = None
-    promo_p: Optional[float] = None
-    if rec and rec.get("in_window"):
-        try:
-            list_p = float(rec.get("list_price")) if rec.get("list_price") is not None else None
-        except (TypeError, ValueError):
-            list_p = None
-        try:
-            promo_p = float(rec.get("promo_price")) if rec.get("promo_price") is not None else None
-        except (TypeError, ValueError):
-            promo_p = None
-        if promo_p is not None and promo_p > 0:
-            return promo_p, "promo", list_p, promo_p
-        if list_p is not None and list_p > 0:
-            return list_p, "list", list_p, promo_p
-    if raw_f is not None and raw_f > 0:
-        return raw_f, "fallback", raw_f, None
-    return None, "fallback", raw_f, None
+    priced = effective_price_for_variant(variant, price_idx)
+    return (
+        priced.amount,
+        priced.source,
+        priced.list_price,
+        priced.promo_price,
+    )
 
 
 def invalidate_price_index() -> None:

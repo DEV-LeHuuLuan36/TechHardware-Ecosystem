@@ -7,6 +7,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
+from services.rule_engine.effective_price import price_from_row
+
 
 # ---------------------------------------------------------------------------
                                                                    
@@ -311,12 +313,21 @@ async def compute_pricing(
     # variant actually being priced. Falling back to the product-level
     # row keeps legacy products (whose rows carry no ``variant_sku``)
     # working as before.
+    #
+    # The rows are scoped to the session the product belongs to
+    # (``current_session_id``) and priced through
+    # ``services.rule_engine.effective_price`` — the same module the
+    # budget filter reads — so the quoted price and the price the
+    # filter judged can never disagree.
     # ------------------------------------------------------------------
+    session_id = product.get("current_session_id")
+
     async def price_list_for_variant(sku: Optional[str]) -> Optional[Dict[str, Any]]:
         if not sku or not variant_skus:
             return None
         by_sku = await price_list_repo.get_active_by_variant_sku(
             product_id=product_id, variant_skus=variant_skus, as_of=now,
+            session_id=session_id,
         )
         return by_sku.get(sku)
 
@@ -325,22 +336,12 @@ async def compute_pricing(
         nonlocal list_price
         if not pl:
             return
-        promo_price = pl.get("promo_price")
-        if promo_price is not None:
-            try:
-                list_price = float(promo_price)
-                result.list_price = list_price
-                result.price_list_promo = True
-                return
-            except (TypeError, ValueError):
-                pass
-        pl_price = pl.get("list_price")
-        if pl_price is not None:
-            try:
-                list_price = float(pl_price)
-                result.list_price = list_price
-            except (TypeError, ValueError):
-                pass
+        priced = price_from_row(pl)
+        if priced.amount is None:
+            return
+        list_price = priced.amount
+        result.list_price = list_price
+        result.price_list_promo = priced.source == "promo"
 
     def tag_price_list(pl: Optional[Dict[str, Any]]) -> None:
         if not pl:
@@ -356,9 +357,17 @@ async def compute_pricing(
     pl = await price_list_for_variant(priced_sku)
     if pl is None and priced_sku is None:
         # No variant narrowed down: fall back to the product-level row
-        # (legacy products carry rows with no ``variant_sku``). The
-        # per-variant pass below still corrects each enumerated variant.
-        pl = await price_list_repo.get_active(product_id=product_id, as_of=now)
+        # (legacy products carry rows with no ``variant_sku``). A row
+        # that names a SKU prices THAT SKU only — it must never be
+        # borrowed for the whole product. The per-variant pass below
+        # still corrects each enumerated variant.
+        try:
+            product_rows = await price_list_repo.get_active_for_products(
+                product_ids=[product_id], as_of=now, session_id=session_id,
+            )
+        except Exception:
+            product_rows = {}
+        pl = product_rows.get("@" + product_id)
     apply_price_list(pl)
     tag_price_list(pl)
 
@@ -375,6 +384,7 @@ async def compute_pricing(
         try:
             rows = await price_list_repo.get_active_by_variant_sku(
                 product_id=product_id, variant_skus=variant_skus, as_of=now,
+                session_id=session_id,
             )
         except Exception:
             rows = {}
@@ -384,19 +394,17 @@ async def compute_pricing(
             row = rows.get(v.get("variant_sku"))
             if not row:
                 continue
-            is_promo = row.get("promo_price") is not None
-            candidate = row.get("promo_price") if is_promo else row.get("list_price")
-            try:
-                eff = float(candidate) if candidate is not None else None
-            except (TypeError, ValueError):
-                eff = None
-            if eff is not None and eff > 0:
-                v["effective_price"] = eff
-                v["effective_price_is_promo"] = is_promo
-                v["effective_price_source"] = (
-                    "price_lists.promo_price" if is_promo else "price_lists.list_price"
-                )
-                v["price_list_id"] = str(row.get("id") or row.get("_id") or "") or None
+            priced = price_from_row(row)
+            if priced.amount is None:
+                continue
+            v["effective_price"] = priced.amount
+            v["effective_price_is_promo"] = priced.source == "promo"
+            v["effective_price_source"] = (
+                "price_lists.promo_price"
+                if priced.source == "promo"
+                else "price_lists.list_price"
+            )
+            v["price_list_id"] = priced.price_list_id
 
     # ------------------------------------------------------------------
     # DiscountPolicy lookup

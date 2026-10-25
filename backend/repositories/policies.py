@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from bson import ObjectId
 
@@ -50,10 +50,21 @@ class PriceListRepository(BaseRepository):
                                   descending=True)
 
     async def get_active(
-        self, product_id: str, *, as_of: datetime
+        self,
+        product_id: str,
+        *,
+        as_of: datetime,
+        session_id: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
-        """Return the most recent Approved PriceList within its effective window."""
-        cursor = self.collection.find({
+        """Return the most recent Approved PriceList within its effective window.
+
+        ``session_id`` restricts the lookup to the current DOCX session
+        (plus manually created rows, which carry no session). It is
+        optional because the product scope alone already identifies the
+        row; the session filter only guards against reading a promo
+        that belongs to a different (still Approved) catalogue.
+        """
+        query: Dict[str, Any] = {
             "product_id": product_id,
             "status": "Approved",
             "effective_from": {"$lte": as_of},
@@ -61,7 +72,11 @@ class PriceListRepository(BaseRepository):
                 {"effective_to": None},
                 {"effective_to": {"$gt": as_of}},
             ],
-        }).sort("created_at", -1).limit(1)
+        }
+        session_clause = self._session_clause(session_id)
+        if session_clause:
+            query["$and"] = [session_clause]
+        cursor = self.collection.find(query).sort("created_at", -1).limit(1)
         async for doc in cursor:
             return self._convert_id(doc)
         return None
@@ -72,6 +87,7 @@ class PriceListRepository(BaseRepository):
         product_id: str,
         variant_skus: Sequence[str],
         as_of: datetime,
+        session_id: Optional[str] = None,
     ) -> Dict[str, Dict[str, Any]]:
         """Return ``{variant_sku: row}`` for in-window Approved PriceLists.
 
@@ -86,21 +102,160 @@ class PriceListRepository(BaseRepository):
         skus = [s for s in (variant_skus or []) if s]
         if not skus:
             return {}
-        cursor = self.collection.find({
-            "product_id": product_id,
-            "variant_sku": {"$in": skus},
+        return await self.get_active_by_variant_pairs(
+            pairs=[(product_id, sku) for sku in skus],
+            as_of=as_of,
+            session_id=session_id,
+        )
+
+    async def get_active_by_variant_pairs(
+        self,
+        *,
+        pairs: Sequence[Tuple[str, str]],
+        as_of: datetime,
+        session_id: Optional[str] = None,
+    ) -> Dict[str, Dict[str, Any]]:
+        """Return ``{variant_sku: row}`` for the given (product, SKU) pairs.
+
+        Same approval / window rules as :meth:`get_active_by_variant_sku`
+        but the product scope travels with the SKU, so one call can price
+        the variants of many products without letting a row price a
+        sibling SKU. ``session_id`` restricts the lookup to one DOCX
+        session, which is the catalogue the customer is shopping in.
+        """
+        clean = [(str(p), str(s)) for p, s in (pairs or []) if p and s]
+        if not clean:
+            return {}
+        and_clauses: List[Dict[str, Any]] = [
+            {
+                "$or": [
+                    {"effective_to": None},
+                    {"effective_to": {"$gt": as_of}},
+                ]
+            },
+            {
+                "$or": [
+                    {"product_id": pid, "variant_sku": sku}
+                    for pid, sku in clean
+                ]
+            },
+        ]
+        session_clause = self._session_clause(session_id)
+        if session_clause:
+            and_clauses.append(session_clause)
+        query: Dict[str, Any] = {
+            "status": "Approved",
+            "effective_from": {"$lte": as_of},
+            "$and": and_clauses,
+        }
+        cursor = self.collection.find(query).sort("created_at", -1)
+        out: Dict[str, Dict[str, Any]] = {}
+        async for doc in cursor:
+            sku = doc.get("variant_sku")
+            if sku and str(sku) not in out:
+                out[str(sku)] = self._convert_id(doc)
+        return out
+
+    async def get_active_for_products(
+        self,
+        *,
+        product_ids: Sequence[str],
+        as_of: datetime,
+        session_id: Optional[str] = None,
+    ) -> Dict[str, Dict[str, Any]]:
+        """Return ``{variant_sku: row}`` for the given products.
+
+        Covers both row kinds a session can write:
+
+          * a row naming a ``variant_sku`` prices that SKU only — the
+            key is the SKU, so a sibling variant never borrows it;
+          * a row WITHOUT a ``variant_sku`` prices the whole product.
+            Its key is the product id prefixed with ``"@"`` so it cannot
+            collide with a real SKU.
+
+        Only approved rows inside their effective window are returned.
+        ``session_id`` scopes the rows to the current DOCX session; a
+        manually created price list carries no session and still
+        applies, because it is an admin override for one product.
+        """
+        pids = [str(p) for p in (product_ids or []) if p]
+        if not pids:
+            return {}
+        query: Dict[str, Any] = {
+            "product_id": {"$in": pids},
             "status": "Approved",
             "effective_from": {"$lte": as_of},
             "$or": [
                 {"effective_to": None},
                 {"effective_to": {"$gt": as_of}},
             ],
-        }).sort("created_at", -1)
+        }
+        session_clause = self._session_clause(session_id)
+        if session_clause:
+            query["$and"] = [session_clause]
+        cursor = self.collection.find(query).sort("created_at", -1)
         out: Dict[str, Dict[str, Any]] = {}
         async for doc in cursor:
             sku = doc.get("variant_sku")
-            if sku and sku not in out:
-                out[str(sku)] = self._convert_id(doc)
+            if sku:
+                key = str(sku)
+            else:
+                key = "@" + str(doc.get("product_id") or "")
+            if key not in out:
+                out[key] = self._convert_id(doc)
+        return out
+
+    @staticmethod
+    def _session_clause(session_id: Optional[str]) -> Optional[Dict[str, Any]]:
+        """Match rows of ``session_id`` plus manually created rows.
+
+        A row written by a DOCX session carries ``session_id``; a row
+        created through the price-list API carries none and is an admin
+        override for a single product. Both are valid prices, but a row
+        from another session must never apply.
+        """
+        if not session_id:
+            return None
+        return {
+            "$or": [
+                {"session_id": session_id},
+                {"session_id": {"$exists": False}},
+                {"session_id": None},
+            ]
+        }
+
+    async def get_active_for_session(
+        self,
+        *,
+        session_id: Optional[str],
+        as_of: datetime,
+    ) -> Dict[str, Dict[str, Any]]:
+        """Return ``{variant_sku: row}`` for every live price of the session.
+
+        Same keying as :meth:`get_active_for_products` but without a
+        product scope — the whole session's price table in one query.
+        """
+        query: Dict[str, Any] = {
+            "status": "Approved",
+            "effective_from": {"$lte": as_of},
+            "$or": [
+                {"effective_to": None},
+                {"effective_to": {"$gt": as_of}},
+            ],
+        }
+        session_clause = self._session_clause(session_id)
+        if session_clause:
+            query["$and"] = [session_clause]
+        cursor = self.collection.find(query).sort("created_at", -1)
+        out: Dict[str, Dict[str, Any]] = {}
+        async for doc in cursor:
+            sku = doc.get("variant_sku")
+            if sku:
+                key = str(sku)
+            else:
+                key = "@" + str(doc.get("product_id") or "")
+            if key not in out:
+                out[key] = self._convert_id(doc)
         return out
 
     async def set_status(

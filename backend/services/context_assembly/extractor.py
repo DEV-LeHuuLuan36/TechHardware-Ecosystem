@@ -13,6 +13,10 @@ class IntentKind(str, Enum):
     STOCK = "stock"
     ACCESSORY = "accessory"
     CAPACITY = "capacity"
+    #: The user asks ABOUT the colour of a product ("màu gì?",
+    #: "có màu nào không?"). Distinct from naming a colour, which the
+    #: extractor reports through ``Entities.colors``.
+    COLOR = "color"
     UNKNOWN = "unknown"
 
 
@@ -527,6 +531,12 @@ def _detect_intents(text: str) -> List[IntentKind]:
     # branch still handles the money question.
     if wants_capacity:
         found.append(IntentKind.CAPACITY)
+    # A question about the colour gets its own intent so the answer can
+    # name the colour of the confirmed variant (or state that the
+    # catalogue does not record one). It is additive, so a question that
+    # asks for both ("bao nhiêu GB, màu gì?") keeps CAPACITY too.
+    if _asks_color(lowered):
+        found.append(IntentKind.COLOR)
     return found or [IntentKind.UNKNOWN]
 
 
@@ -537,6 +547,27 @@ def _asks_memory(text: str) -> bool:
     (``"12GB/256GB"``), so the answer must know which half to report.
     """
     return bool(re.search(r"\b(ram|rom)\b|memory", text.lower()))
+
+
+#: A question ABOUT the colour of a product. Naming a colour ("màu đen")
+#: is a choice, not a question, so the two must not share a pattern.
+_COLOR_QUESTION_RE = re.compile(
+    r"(m[àa]u\s*(g[ìi]|n[àa]o|n[àa]o\s+h[âa]t|rao|th[ếe]\s+n[àa]o)|"
+    r"c[óo]\s*m[àa]u\s*n[àa]o|"
+    r"m[àa]u\s*n[àa]o\s+c[óo]\s+kh[ôo]ng|"
+    r"nh[ưu]ng\s+m[àa]u\s*n[àa]o)",
+    re.IGNORECASE,
+)
+
+
+def _asks_color(text: str) -> bool:
+    """True when the question asks which colour a product comes in.
+
+    A user naming a colour ("màu đen") is choosing a variant, so this
+    returns False for that: the colour token is already captured by
+    ``_detect_colors`` and the two must not be confused.
+    """
+    return bool(_COLOR_QUESTION_RE.search(text or ""))
 
 
 def _asks_price(lowered: str) -> bool:

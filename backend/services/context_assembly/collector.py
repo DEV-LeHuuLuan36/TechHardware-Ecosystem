@@ -16,6 +16,10 @@ from repositories.products import product_repo
 
 from services.context_assembly.extractor import Entities
 from services.rule_engine import facts as rule_engine_facts
+from services.rule_engine.effective_price import (
+    effective_price_for_variant,
+    load_effective_price_rows,
+)
 
 @dataclass
 class DocCandidate:
@@ -125,6 +129,29 @@ def _first_variant_price(product: Dict[str, Any]) -> Optional[float]:
                     continue
     return None
 
+
+def _first_effective_price(
+    product: Dict[str, Any],
+    price_rows: Optional[Dict[str, Dict[str, Any]]] = None,
+) -> Optional[float]:
+    """Return the price the product's FIRST variant is sold at today.
+
+    Uses the approved, in-window price rows of the current session, so
+    the number matches the one the budget filter judged and the F-block
+    quotes. Falls back to the variant's stored price when no row covers
+    the SKU.
+    """
+    product_id = str(product.get("id") or product.get("_id") or "") or None
+    for v in product.get("variants") or []:
+        if not isinstance(v, dict):
+            continue
+        priced = effective_price_for_variant(
+            v, price_rows or {}, product_id=product_id
+        )
+        if priced.amount is not None and priced.amount > 0:
+            return priced.amount
+    return _first_variant_price(product)
+
 def _product_in_budget(
     product: Dict[str, Any],
     budget_min: Optional[int],
@@ -132,6 +159,7 @@ def _product_in_budget(
     *,
     target_category_id: Optional[str] = None,
     accepted_category_ids: Optional[Set[str]] = None,
+    price_rows: Optional[Dict[str, Dict[str, Any]]] = None,
 ) -> bool:
     """Return True when at least one variant of ``product`` falls within
     the given VND price range.
@@ -152,6 +180,12 @@ def _product_in_budget(
     (e.g. ``6abf9f8d3d7ad2eadca96727``), so comparing against the bare
     slug rejected every real phone and let the request fall through to a
     hallucinating answer.
+
+    ``price_rows`` holds the approved, in-window price rows of the
+    current session. The comparison uses the EFFECTIVE price (promo
+    when in window, else list) — the same number the F-block quotes —
+    so a product on an active promo is not rejected by the pre-promo
+    list price stored on the variant.
     """
     if target_category_id:
         product_cat = str(
@@ -161,18 +195,15 @@ def _product_in_budget(
             return False
     if budget_min is None and budget_max is None:
         return True
-    variants = product.get("variants") or []
-    for v in variants:
+    product_id = str(product.get("id") or product.get("_id") or "") or None
+    for v in product.get("variants") or []:
         if not isinstance(v, dict):
             continue
-        raw_price = v.get("price")
-        if raw_price is None:
-            continue
-        try:
-            price = float(raw_price)
-        except (TypeError, ValueError):
-            continue
-        if price <= 0:
+        priced = effective_price_for_variant(
+            v, price_rows or {}, product_id=product_id
+        )
+        price = priced.amount
+        if price is None or price <= 0:
             continue
         if budget_min is not None and price < budget_min:
             continue
@@ -323,7 +354,10 @@ def _strip_diacritics(s: str) -> str:
     out = "".join(ch for ch in nfkd if not unicodedata.combining(ch))
     return out.replace("đ", "d").replace("Đ", "D")
 
-def _render_product_record(product: Dict[str, Any]) -> ProductRecord:
+def _render_product_record(
+    product: Dict[str, Any],
+    price_rows: Optional[Dict[str, Dict[str, Any]]] = None,
+) -> ProductRecord:
 
 
     warranty = product.get("warranty") or {}
@@ -382,12 +416,18 @@ def _render_product_record(product: Dict[str, Any]) -> ProductRecord:
             blob_parts.append(f"{skey}='{sval}'")
     specs_blob = "specs{" + ", ".join(blob_parts) + "}" if blob_parts else ""
 
+    # The R-block quotes the EFFECTIVE price — the same number the
+    # budget filter judged and the F-block prices. The variant's stored
+    # ``price`` is the pre-promo list price, so quoting it here would
+    # show 16.990.000đ for a phone the customer buys at 14.990.000đ.
+    effective_price = _first_effective_price(product, price_rows)
+
     body = (
         f"- {product.get('name','?')} (sku={product.get('sku','?')}, "
         f"brand={product.get('brand','?')}, "
         f"category={product.get('category','?')}, "
         f"family={product.get('model_family','?')}, "
-        f"price={_first_variant_price(product)}, "
+        f"price={effective_price}, "
         f"warranty_chinh_hang={_warranty_months(warranty,'chinh_hang_months')}m, "
         f"warranty_nhap_khau={_warranty_months(warranty,'nhap_khau_months')}m"
         f"{', ' + specs_blob if specs_blob else ''})"
@@ -398,7 +438,7 @@ def _render_product_record(product: Dict[str, Any]) -> ProductRecord:
         sku=str(product.get("sku") or ""),
         brand=str(product.get("brand") or ""),
         category=str(product.get("category") or product.get("category_id") or ""),
-        first_variant_price=_first_variant_price(product),
+        first_variant_price=effective_price,
         warranty_official_months=_warranty_months(warranty, "chinh_hang_months"),
         warranty_import_months=_warranty_months(warranty, "nhap_khau_months"),
         model_family=product.get("model_family"),
@@ -766,6 +806,10 @@ async def collect(
     # ------------------------------------------------------------------
     keywords = product_keywords_hint or entities.product_keywords or []
     products: List[Dict[str, Any]] = []
+    # Approved, in-window price rows of the current session, loaded once
+    # and shared by the budget filter and the R-block renderer so both
+    # quote the same number.
+    price_rows: Dict[str, Dict[str, Any]] = {}
     if keywords:
         for kw in keywords[:10]:  # hard cap to keep R small
             # Bump per-keyword limit so the active product the user
@@ -850,6 +894,17 @@ async def collect(
             return (score, _match_score(p))
 
         unique.sort(key=_rank_key, reverse=True)
+        # The budget filter and the R-block must judge a product by the
+        # price the customer actually pays today — the approved,
+        # in-window promo of the current session — otherwise a product on
+        # an active promo is rejected by its pre-promo list price and the
+        # assistant reports "nothing in budget" for products that ARE in
+        # budget. The same rows price the F-block, so the filter and the
+        # quoted price cannot disagree.
+        price_rows = await load_effective_price_rows(
+            session_id=current_session_id,
+            products=unique,
+        )
         # Budget filter: when the query carries a price range, exclude any
         # product whose ALL variant prices fall outside that range.
         # This prevents the LLM from picking a product that contradicts the
@@ -879,6 +934,7 @@ async def collect(
                     p, entities.budget_min, entities.budget_max,
                     target_category_id=target_cat,
                     accepted_category_ids=accepted_cats,
+                    price_rows=price_rows,
                 )
             ]
             # If budget filter removes everything, set the
@@ -909,7 +965,7 @@ async def collect(
         )
 
     for prod in products:
-        rec = _render_product_record(prod)
+        rec = _render_product_record(prod, price_rows)
         rec.token_count = count_tokens(rec.body)
         plan.R.append(rec)
         plan.R_token_count += rec.token_count

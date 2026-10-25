@@ -186,16 +186,24 @@ _CATEGORY_PHRASES: Dict[str, Tuple[str, ...]] = {
     "case": ("ốp", "op", "bao da"),
 }
 
+#: Generic count nouns that can carry a top-N count whatever the
+#: category is: "3 máy", "3 chiếc", "3 sản phẩm", "3 mẫu". Kept apart
+#: from the category vocabulary so a new category phrase added above is
+#: countable on its own.
+_GENERIC_COUNT_NOUNS: Tuple[str, ...] = (
+    "may", "chiec", "san pham", "con", "cai", "mau",
+)
+
 #: Nouns that can carry a top-N count: "3 máy", "3 điện thoại",
-#: "3 sản phẩm". Built from the category vocabulary (plus the generic
-#: count nouns) so a category phrase added above is automatically
+#: "3 sản phẩm", "3 mẫu". Built from the category vocabulary (plus the
+#: generic count nouns) so a category phrase added above is automatically
 #: countable — "3 tai nghe đắt nhất" needs no extra regex.
 _TOP_N_NOUNS: Tuple[str, ...] = tuple(sorted(
     {
         _strip_diacritics_full(p)
         for phrases in _CATEGORY_PHRASES.values()
         for p in phrases
-    } | {"may", "chiec", "san pham", "con", "cai", "dien thoai"},
+    } | set(_GENERIC_COUNT_NOUNS),
     key=len,
     reverse=True,
 ))

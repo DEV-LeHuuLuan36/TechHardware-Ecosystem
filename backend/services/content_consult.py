@@ -141,27 +141,9 @@ Với câu hỏi về CHÍNH SÁCH ĐỔI TRẢ / BẢO HÀNH / LỖI SẢN PH�
   KHÔNG khẳng định khách đã đủ điều kiện. Chỉ nêu điều kiện áp dụng
   và những gì còn phải xác minh.
 
-Đúng 3 câu, đúng thứ tự, theo HÌNH THỨC này (thay <...> bằng nội dung thật
-lấy từ [NGỮ CẢNH ĐÃ DUYỆT]):
-  1. Theo chính sách đổi trả của cửa hàng, nếu <điều kiện lỗi> trong
-     <mốc thời gian> kể từ ngày mua thì <kết quả đổi mới>.
-  2. Em cần <ngày mua> và <biểu hiện lỗi> để kiểm tra điều kiện này ạ.
-  3. Bạn cho em biết <ngày mua> và <biểu hiện lỗi> nhé?
-KHÔNG được viết ngắn hơn 3 câu này. Câu 1 KHÔNG được bỏ qua.
-KHÔNG được trả lời chỉ bằng việc "cần thêm thông tin". Câu 1 nêu ĐIỀU KIỆN
-đổi mới từ chính sách là bắt buộc, kể cả khi còn thiếu ngày mua và biểu hiện
-lỗi.
-
-Đúng 3 câu, đúng thứ tự, theo HÌNH THỨC này (thay <...> bằng nội dung thật
-lấy từ [NGỮ CẢNH ĐÃ DUYỆT]):
-  1. Theo chính sách đổi trả của cửa hàng, nếu <điều kiện lỗi> trong
-     <mốc thời gian> kể từ ngày mua thì <kết quả đổi mới>.
-  2. Em cần <ngày mua> và <biểu hiện lỗi> để kiểm tra điều kiện này ạ.
-  3. Bạn cho em biết <ngày mua> và <biểu hiện lỗi> nhé?
-KHÔNG được viết ngắn hơn 3 câu này. Câu 1 KHÔNG được bỏ qua.
-KHÔNG được trả lời chỉ bằng việc "cần thêm thông tin". Câu 1 nêu ĐIỀU KIỆN
-đổi mới từ chính sách là bắt buộc, kể cả khi còn thiếu ngày mua và biểu hiện
-lỗi.
+Bắt đầu câu đầu tiên bằng đúng cụm "Theo chính sách đổi trả của cửa hàng, "
+rồi nói điều kiện. Câu đầu tiên KHÔNG được bắt đầu bằng lời xin lỗi, lời
+cảm ơn, lời chào hay câu giới thiệu.
 
 KHI KHÁCH HỎI ĐỔI MÁY MỚI NHƯNG THIẾU THÔNG TIN — dựng đúng 3 câu theo
 KHUÔNG DƯỚI, giữ nguyên thứ tự, không thêm câu nào:
@@ -190,6 +172,17 @@ KHUÔNG DƯỚI, giữ nguyên thứ tự, không thêm câu nào:
 - Nếu ngữ cảnh KHÔNG có điều kiện đổi mới để nêu: nói thẳng là chưa có
   thông tin đó trong hệ thống và hỏi khách cung cấp thêm. Đây là câu trả
   lời đúng, KHÔNG phải từ chối và KHÔNG phải lý do để im lặng.
+
+Đúng 3 câu, đúng thứ tự, theo HÌNH THỨC này (thay <...> bằng nội dung thật
+lấy từ [NGỮ CẢNH ĐÃ DUYỆT]):
+  1. Theo chính sách đổi trả của cửa hàng, nếu <điều kiện lỗi> trong
+     <mốc thời gian> kể từ ngày mua thì <kết quả đổi mới>.
+  2. Em cần <ngày mua> và <biểu hiện lỗi> để kiểm tra điều kiện này ạ.
+  3. Bạn cho em biết <ngày mua> và <biểu hiện lỗi> nhé?
+KHÔNG được viết ngắn hơn 3 câu này. Câu 1 KHÔNG được bỏ qua.
+KHÔNG được trả lời chỉ bằng việc "cần thêm thông tin". Câu 1 nêu ĐIỀU KIỆN
+đổi mới từ chính sách là bắt buộc, kể cả khi còn thiếu ngày mua và biểu hiện
+lỗi.
 """
 
 QUOTE_EMAIL_INSTRUCTION = """\
@@ -621,10 +614,17 @@ _META_SENTENCE_RE = re.compile(
     r"|^tôi\s+xin\s+lỗi\s+vì\s+chưa\s+hiểu\s+rõ"
     # The model sometimes addresses the requester instead of the
     # customer ("Bạn cần tôi trả lời câu hỏi của khách hàng về...").
-    # That line talks about the message, not to the customer.
+    # That line talks about the message, not to the customer. It ends
+    # with a question mark as often as with a period, so both count.
     r"|^(?:bạn\s+cần\s+tôi|bạn\s+muốn\s+tôi|tôi\s+sẽ\s+trả\s+lời"
     r"|tôi\s+trả\s+lời\s+câu\s+hỏi\s+của\s+khách)"
-    r"[^.?!]*\.",
+    r"[^.?!]*[.?!]"
+    # An instruction echoed back as content: the model repeats a rule
+    # from the prompt ("Nêu rõ giá đang áp dụng theo [SỰ KIỆN ĐÃ XÁC
+    # MINH]."). It names a prompt section, so it is never a message to
+    # the customer.
+    r"|^[^.?!]*\[(?:sự\s+kiện\s+đã\s+xác\s+minh|ngữ\s+cảnh\s+đã\s+duyệt)"
+    r"[^]]*\][^.?!]*[.?!]?$",
     re.IGNORECASE,
 )
 
@@ -667,6 +667,140 @@ def _as_question(sentence: str) -> str:
         return text
     # A trailing period would read as "máy.?" — drop it first.
     return f"{text.rstrip('.!,;: ')}?"
+
+
+#: The exchange condition the customer reply must quote. The policy
+#: document states it as "Lỗi do nhà sản xuất trong 30 ngày đầu kể từ
+#: ngày mua: đổi sản phẩm mới cùng mẫu, cùng màu và dung lượng, miễn
+#: phí." — the condition, the window and the outcome in one sentence.
+#:
+#: The sentence is found by its SHAPE, not by its wording: it names a
+#: defect, a number of days and the exchange outcome. The pattern is
+#: matched against the diacritic-stripped text, so it stays plain
+#: ASCII. Nothing here hardcodes a product, a brand or a number of
+#: days, so a policy revision changes the reply without touching code.
+_RETURN_CONDITION_RE = re.compile(
+    r"^loi\b.*?\bdo\b\s+\S+.*?\b\d+\s+ngay\b[^:]*:",
+    re.IGNORECASE,
+)
+
+#: The exchange condition only belongs in a reply about the EXCHANGE
+#: policy. A price or warranty question reaches the same policy
+#: document in the D-block — the collector pulls it in for any
+#: warranty intent — so the clause must be gated on the customer's
+#: own question, not on the context. The gate is the customer's
+#: wording, matched as topics against the diacritic-stripped text;
+#: no product, brand or day count is hardcoded.
+_EXCHANGE_TOPIC_RE = re.compile(
+    r"(doi\s*tra|tra\s*doi|doi\s*mau\s*moi|doi\s*may\s*moi|doi\s*mau\s*hang|"
+    r"thu\s*cu|may\s*bi\s*loi|bi\s*loi|loi\s*may|loi\s*san\s*pham|"
+    r"loi\s+cua\s*may)",
+    re.IGNORECASE,
+)
+
+#: The customer already named the purchase date. Only a DATE that sits
+#: next to the purchase counts ("mua ngày 5/10"); "vừa mua" is not a
+#: date, so the purchase date is still asked for.
+_DATE_GIVEN_RE = re.compile(
+    r"mua[^\d]{0,20}\d{1,2}\s*[/.\-]\s*\d{1,2}"
+    r"|\d{1,2}\s*[/.\-]\s*\d{1,2}[^\d]{0,20}mua",
+    re.IGNORECASE,
+)
+
+#: The reply instruction's three-sentence shape for an exchange
+#: question. Only the condition is taken from the policy document;
+#: the other two ask for the details the Sales needs, because the
+#: model reliably asks for one of them and drops the other.
+_NEED_BOTH_SENTENCE = (
+    "Em cần ngày mua và biểu hiện lỗi để kiểm tra điều kiện này ạ."
+)
+_NEED_SYMPTOM_SENTENCE = (
+    "Em cần biểu hiện lỗi để kiểm tra điều kiện này ạ."
+)
+_QUESTION_BOTH = (
+    "Bạn cho em biết ngày mua và biểu hiện lỗi của máy nhé?"
+)
+_QUESTION_SYMPTOM = (
+    "Bạn cho em biết biểu hiện lỗi của máy nhé?"
+)
+
+
+def _asks_about_exchange(source_query: str) -> bool:
+    """True when the customer's own question is about the EXCHANGE policy.
+
+    The policy document reaches the D-block of a price or warranty
+    question too, so the clause must be gated on the question. A
+    revision turn ("rút gọn còn 2 câu") names no topic and is left
+    alone — it edits the draft already on screen.
+    """
+    text = (source_query or "").strip()
+    if not text:
+        return False
+    return bool(_EXCHANGE_TOPIC_RE.search(_fold_vi(text)))
+
+
+def _date_already_given(source_query: str) -> bool:
+    """True when the customer already named the purchase date."""
+    return bool(_DATE_GIVEN_RE.search(source_query or ""))
+
+
+def _policy_condition_clause(context: str) -> str | None:
+    """Pull the exchange condition out of the approved policy document.
+
+    ``context`` is the D-block of the context build. The condition is
+    the sentence that names a defect, a day window and the exchange
+    outcome, separated by a colon. It is returned verbatim so the reply
+    quotes the live policy instead of a paraphrase.
+    """
+    if not context:
+        return None
+    for line in context.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith(("[#", "_title:", "body:", "===")):
+            continue
+        for sentence in _split_sentences(stripped):
+            candidate = sentence.strip().rstrip(". ")
+            if not candidate:
+                continue
+            if not _RETURN_CONDITION_RE.match(_fold_vi(candidate)):
+                continue
+            if ":" not in candidate:
+                continue
+            return candidate
+    return None
+
+
+def _exchange_condition_sentence(clause: str) -> str:
+    """State the policy condition without promising the customer a result.
+
+    The policy reads "Lỗi do nhà sản xuất trong 30 ngày đầu kể từ ngày
+    mua: đổi sản phẩm mới…". The reply quotes the condition and its
+    outcome, but the outcome stays a property of the POLICY — the
+    customer has not been verified against it yet.
+    """
+    body = clause.strip()
+    if not body:
+        return ""
+    # Split the policy sentence at its colon: the part before it is the
+    # condition, the part after it is the outcome the policy grants.
+    head, sep, tail = body.partition(":")
+    if not sep:
+        head, tail = "", body
+    head = head.strip().rstrip(",;")
+    tail = tail.strip()
+    if not head:
+        return ""
+    if not tail:
+        return f"Theo chính sách đổi trả của cửa hàng, {head}."
+    # The policy outcome is written as an action ("đổi sản phẩm mới
+    # cùng mẫu, cùng màu và dung lượng, miễn phí"). Turning it into
+    # "được đổi…" keeps it a property of the policy instead of a promise
+    # to this customer.
+    outcome = tail if tail.startswith("được") else f"được {tail}"
+    return (
+        "Theo chính sách đổi trả của cửa hàng, nếu "
+        f"{head[0].lower() + head[1:]} thì {outcome}."
+    )
 
 
 #: A sentence that carries the POLICY CONDITION or names the MISSING
@@ -834,6 +968,7 @@ def _normalize_customer_reply(
     *,
     source_query: str,
     is_revision: bool = False,
+    context: str = "",
 ) -> str:
     """Turn a raw customer-reply draft into ONE clean deliverable.
 
@@ -842,6 +977,9 @@ def _normalize_customer_reply(
     the customer, and an explicit "tối đa N câu" must hold for the whole
     message, greeting included. Content is never rewritten here — only
     whole duplicated blocks, headers and trailing filler are removed.
+
+    ``context`` is the context build the draft was written from. It is
+    the only source of the policy condition the reply must quote.
     """
     if not text or not text.strip():
         return text
@@ -882,8 +1020,54 @@ def _normalize_customer_reply(
             keep_procedure=_customer_asked_procedure(source_query),
         )
 
+    if context:
+        paragraphs = _ensure_policy_condition(
+            paragraphs, context, source_query,
+        )
+
     out = "\n\n".join(paragraphs).strip()
     return out or text.strip()
+
+
+#: A reply to an exchange question must state the POLICY CONDITION. The
+#: instruction asks for it, but the 8B model often answers with only the
+#: missing-information question ("Bạn cho em biết ngày mua nhé?") and
+#: leaves the Sales without the clause they must cite. The clause is
+#: taken from the approved policy document in the context, so the reply
+#: quotes the LIVE policy rather than a hardcoded one.
+def _ensure_policy_condition(
+    paragraphs: list[str], context: str, source_query: str = "",
+) -> list[str]:
+    """Rebuild an exchange reply as condition + need + question.
+
+    The three sentences are the reply instruction's shape for this
+    case. Only the condition is taken from the policy document; the
+    other two ask for the details the Sales needs, because the model
+    reliably asks for one of them and drops the other.
+    """
+    if not _asks_about_exchange(source_query):
+        return paragraphs
+    clause = _policy_condition_clause(context)
+    if not clause:
+        return paragraphs
+    condition = _exchange_condition_sentence(clause)
+    if not condition:
+        return paragraphs
+    # An explicit shorter budget belongs to the revision turn, not to
+    # the three-sentence shape this function builds.
+    cap = _requested_sentence_cap(source_query)
+    if cap and cap < 3:
+        return paragraphs
+    # The purchase date is asked for only when the customer did not
+    # give it; the fault symptoms are always asked for.
+    if _date_already_given(source_query):
+        need, closing = _NEED_SYMPTOM_SENTENCE, _QUESTION_SYMPTOM
+    else:
+        need, closing = _NEED_BOTH_SENTENCE, _QUESTION_BOTH
+    # The draft is replaced rather than patched: it states the
+    # condition in its own words, asks for only one of the two
+    # details, and adds the procedure the customer never asked for.
+    return [condition, need, closing]
 
                                                                  
 #: generous — a 150–300 word Facebook post only needs 400–600 tokens,
@@ -1093,16 +1277,27 @@ async def generate_content(
                 if sp not in merged_target_ids:
                     merged_target_ids.append(sp)
 
-        from services.answer_validator import _pinned_variants_for_targets
+        from services.answer_validator import (
+            _pinned_variants_for_targets,
+            build_citations_from_segments,
+        )
         pinned_variants = _pinned_variants_for_targets(
             build, merged_target_ids or None,
+        )
+
+        # The citations come from the segments the draft was actually
+        # written from. Passing an empty list reported "no source" for
+        # a draft that quotes the exchange policy — the warning was
+        # about the missing link, not about a missing source.
+        citations = build_citations_from_segments(
+            getattr(build, "segments", None),
         )
 
         val = validate_answer(
             answer=llm_result.answer or "",
             build=build,
             f_block_text=f_block_text,
-            citations=[],
+            citations=citations,
             llm_outcome="OK",
             target_product_ids=merged_target_ids or None,
             target_variant_skus=pinned_variants or None,
@@ -1197,6 +1392,7 @@ async def generate_content(
     if content_type == "customer_reply" and final_generated.strip():
         final_generated = _normalize_customer_reply(
             final_generated, source_query=source_query, is_revision=is_revision,
+            context=full_context,
         )
     if not final_generated.strip() and outcome == "OK":
         outcome = "FALLBACK"
@@ -1238,7 +1434,7 @@ async def generate_content(
         "content_final": (
             _normalize_customer_reply(
                 corrected_answer, source_query=source_query,
-                is_revision=is_revision,
+                is_revision=is_revision, context=full_context,
             )
             if (llm_result.ok and final_generated and content_type == "customer_reply")
             else (corrected_answer if (llm_result.ok and final_generated) else "")

@@ -878,30 +878,26 @@ _IP_RATING_RE = re.compile(
                                                                       
 #: match "iPhone 18" (iPhone is a brand, not a spec).
 _SPEC_NAMED_TECH_RE = re.compile(
-    r"\b(?:Wi-?Fi|Bluetooth|USB(?:-C)?|Thunderbolt|HDR(?:10\+)?|5G|4G|3G|NFC|"
+    r"\b(?:Wi-?Fi|Bluetooth|USB(?:-C)?|Thunderbolt|HDR(?:10\+)?|NFC|"
     r"MagSafe|PCIe(?:-Gen)?|HDMI)"
     # A version suffix may be glued, hyphenated, or space-separated
-    # ("Wi-Fi 7", "USB-C 3.2", "Bluetooth 5.3"). When the suffix is a
-    # CAPACITY it belongs to a different spec, so it must not be absorbed:
-    # "5G 256GB" is a network token plus a storage token. Gluing them
-    # produced one bogus spec ("5g256gb") that no product field contains,
-    # so a valid product name was flagged as fabricated. When nothing
-    # follows, the bare network token still matches.
+    # ("Wi-Fi 7", "USB-C 3.2", "Bluetooth 5.3"). The generational network
+    # tokens 5G/4G/3G stand alone: the loose suffix class above would
+    # otherwise swallow the next Vietnamese word ("5G có" -> "5G co"),
+    # forging a spec no product field contains. They match bare only;
+    # "5G 256GB" still yields a network token plus a storage token.
     r"(?:[-.\s]?(?!\d{1,4}\s*(?:GB|TB|MB)\b)"
-    r"[A-Z0-9]+(?:[.\-][A-Z0-9]+)*(?![A-Za-z0-9]))?",
+    r"[A-Z0-9]+(?:[.\-][A-Z0-9]+)*(?![A-Za-z0-9]))?"
+    r"|\b(?:5G|4G|3G)\b",
     re.IGNORECASE,
 )
 
-#: Chip-name pattern: a capitalised word followed by a number (and
-#: optionally a suffix like "Pro", "Max", "Ultra"). Matches:
-#:   "A19 Pro", "A99 Ultra", "Snapdragon 8 Gen 4", "M4 Pro"
-#: but NOT "iPhone 18" because iPhone is a brand and the surrounding
-#: product-name validator (RULE_HALLUCINATED_PRODUCT) already handles
-#: that. We require at least one capital letter to reduce noise from
-#: common phrases.
+#: Chip-name pattern: capitalised head plus number/suffix words.
+#: Hyphenated tails belong to the name ("7300-Energy 5G"), so the
+#: continuation accepts spaces or hyphens and never spans clauses.
 _SPEC_CHIP_NAME_RE = re.compile(
     r"\b(?:chip|vi xử lý|VXL|CPU|GPU|SOC|SoC)\s+"
-    r"(?P<chip>[A-Z][A-Za-z0-9]*(?:\s+[A-Z0-9][A-Za-z0-9]*){0,4})",
+    r"(?P<chip>[A-Z][A-Za-z0-9]*(?:[\s-]+[A-Z0-9][A-Za-z0-9]*){0,5})",
 )
 
 #: Vietnamese punctuation noise around units — "mAh" can appear with
@@ -1420,15 +1416,29 @@ def _pick_replacement_for_finding(
             return v
 
     # Strip the lead "chip " prefix to compare cleanly.
+    # Never substitute another product's chip: match the token against
+    # the UNIQUE candidate containing it ("Dimensity 7300" completes
+    # to "Dimensity 7300-Energy 5G"). Zero or several matches means
+    # the clause owner is unknown, so drop it instead of guessing.
     if unit == "chip_name" or raw.lower().startswith("chip "):
         chip_specs = [
             c for c in candidates
             if _norm_loose(c.get("key", "")) in ("chip", "vixuly", "vxl", "cpu", "soc")
         ]
         if chip_specs:
-            value = chip_specs[0].get("value", "").strip()
-            unit_txt = chip_specs[0].get("unit", "").strip()
-            return f"{value} {unit_txt}".strip() if unit_txt else value
+            bare = _norm_loose(re.sub(r"(?i)^chip\s+", "", raw).strip())
+            owned = [
+                c for c in chip_specs
+                if bare and (
+                    bare in _norm_loose(c.get("value", "") or "")
+                    or _norm_loose(c.get("value", "") or "") in bare
+                )
+            ]
+            if len(owned) == 1:
+                value = owned[0].get("value", "").strip()
+                unit_txt = owned[0].get("unit", "").strip()
+                return f"{value} {unit_txt}".strip() if unit_txt else value
+            return "[chưa có trong hệ thống]"
         return "[chưa có trong hệ thống]"
 
     if unit == "named_tech":
@@ -1807,9 +1817,24 @@ def _detect_hallucinated_specs(
                 is_chip_name = raw.lower().startswith("chip ")
                 is_ip = finding.field == "ip"
                 if is_chip_name or is_ip or _SPEC_LEAD_RE.search(window):
+                    end = m.end()
+                    if is_chip_name:
+                        # Raw may be a prefix of the full name, so consume
+                        # the trailing tail before rewriting ("7300" +
+                        # "-Energy 5G" would otherwise duplicate).
+                        tail = re.match(
+                            r"(?:[\s-]+[A-Za-z0-9]+){1,4}", scrubbed[end:]
+                        )
+                        if tail:
+                            cand = re.sub(
+                                r"(?i)^chip\s+", "",
+                                scrubbed[m.start():end + tail.end()].strip(),
+                            )
+                            if _norm_loose(cand) == _norm_loose(repl):
+                                end += tail.end()
                     new_parts.append(scrubbed[last:m.start()])
                     new_parts.append(repl)
-                    last = m.end()
+                    last = end
                     replaced_any = True
             if replaced_any:
                 new_parts.append(scrubbed[last:])
@@ -1898,6 +1923,73 @@ def _format_fblock_as_answer(f_block_text: str) -> str:
     lines = ["Thông tin đã xác minh từ hệ thống:", ""]
     lines.extend(f"- {ln}" for ln in kept)
     return "\n".join(lines)
+
+# ---------------------------------------------------------------------------
+# Citations from a context build
+#
+# The validator answers "does this draft rest on a source?". That
+# question can only be answered from the build the draft was written
+# from, so the citations are derived from ``build.segments`` — the
+# rows that were actually rendered into the prompt. Passing an empty
+# list instead would report "no source" for a draft that quotes a
+# policy document, which is a false negative.
+# ---------------------------------------------------------------------------
+
+def _segment_field(seg: Any, name: str) -> Any:
+    """Read one field of a segment.
+
+    A segment is a ``SegmentMeta`` object in a freshly built context and
+    a plain dict when it comes back from the database, so both shapes
+    are read here.
+    """
+    if isinstance(seg, dict):
+        return seg.get(name)
+    return getattr(seg, name, None)
+
+
+def build_citations_from_segments(segments: Any) -> list[AssistantCitation]:
+    """Build one citation per source segment of a context build.
+
+    Only segments that can be cited are included: documents, products
+    and policies. A document or policy without a ``version_no`` is
+    SKIPPED rather than given a made-up number — the citation would
+    point at a version that does not exist.
+    """
+    if not segments:
+        return []
+    out: list[AssistantCitation] = []
+    seen: set[tuple[str, str, int]] = set()
+    for seg in segments:
+        source_type = _segment_field(seg, "source_type")
+        if source_type not in ("doc", "product", "policy"):
+            continue
+        version_no = _segment_field(seg, "version_no")
+        if version_no is None:
+            if source_type == "product":
+                # The catalogue row is a single document of record.
+                version_no = 1
+            else:
+                continue
+        source_id = str(_segment_field(seg, "source_id") or "")
+        key = (source_type, source_id, int(version_no))
+        if key in seen:
+            continue
+        seen.add(key)
+        text = _segment_field(seg, "text")
+        excerpt: str | None = None
+        if text:
+            excerpt = text.strip().replace("\n", " ")
+            if len(excerpt) > 200:
+                excerpt = excerpt[:200] + "..."
+        out.append(AssistantCitation(
+            source_type={"doc": "document"}.get(source_type, source_type),
+            source_id=source_id,
+            version_no=int(version_no),
+            snippet_ref=None,
+            excerpt=excerpt,
+        ))
+    return out
+
 
 # ---------------------------------------------------------------------------
 # Rule 3 - 'chua co can cu day du'
@@ -2387,6 +2479,7 @@ __all__ = [
     "RULE_NUMERIC_MISMATCH",
     "ValidationFinding",
     "ValidationOutcome",
+    "build_citations_from_segments",
     "validate_answer",
     "_detect_hallucinated_specs",
 ]

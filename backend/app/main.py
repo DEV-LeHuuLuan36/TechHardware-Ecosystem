@@ -6,6 +6,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from contextlib import asynccontextmanager
 import logging
 import os
+import sys
 
 from core.config import settings
 from core.database import connect_to_mongo, close_mongo_connection
@@ -35,6 +36,44 @@ from api.v1.content import router as content_router
 from api.v1.conversations import router as conversations_router
 from api.v1.dashboard import router as dashboard_router
 from api.v1.quote import router as quote_router
+
+
+def _force_utf8_stdio() -> None:
+    """Make stdout/stderr UTF-8 so non-ASCII output cannot raise.
+
+    A Windows console on a legacy code page falls back to cp1252, where
+    Vietnamese text raises ``UnicodeEncodeError`` inside the request
+    handler and turns a valid turn into a 500.
+    """
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is None:
+            continue
+        try:
+            reconfigure(encoding="utf-8", errors="replace")
+        except (ValueError, OSError):
+            continue
+
+
+def _configure_app_logging() -> None:
+    """Route the ``ipksa`` logger namespace to stderr at INFO level.
+
+    Uvicorn leaves the application namespace on the root logger, which
+    defaults to WARNING and would drop the diagnostics. ``propagate``
+    stays enabled so pytest's ``caplog`` fixture still captures them.
+    """
+    app_log = logging.getLogger("ipksa")
+    if not app_log.handlers:
+        handler = logging.StreamHandler(sys.stderr)
+        handler.setFormatter(
+            logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s")
+        )
+        app_log.addHandler(handler)
+    app_log.setLevel(logging.INFO)
+
+
+_force_utf8_stdio()
+_configure_app_logging()
 
 
 @asynccontextmanager

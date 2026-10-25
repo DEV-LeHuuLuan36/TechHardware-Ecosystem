@@ -71,6 +71,7 @@ class ConversationState:
         "candidate_variants",
         "confirmed_storage",
         "confirmed_color",
+        "confirmed_variant_sku",
         "pending_clarification",
         "pending_brand",
         "budget_min",
@@ -97,6 +98,11 @@ class ConversationState:
         self.candidate_variants: List[Dict[str, Any]] = []
         self.confirmed_storage: Optional[str] = None
         self.confirmed_color: Optional[str] = None
+        # The exact SKU the assistant already quoted (e.g.
+        # "RN15-6-128-VN"). A follow-up that names no product must
+        # answer about this row, not about whatever the retriever
+        # ranks first.
+        self.confirmed_variant_sku: Optional[str] = None
         # One of: None, "storage", "color", "ram", "variant".
         # When set, the next user reply is interpreted as a choice
         # against the candidate_variants (or against the
@@ -135,6 +141,7 @@ class ConversationState:
             "candidate_variants": list(self.candidate_variants),
             "confirmed_storage": self.confirmed_storage,
             "confirmed_color": self.confirmed_color,
+            "confirmed_variant_sku": self.confirmed_variant_sku,
             "pending_clarification": self.pending_clarification,
             "pending_brand": self.pending_brand,
             "budget_min": self.budget_min,
@@ -158,6 +165,7 @@ class ConversationState:
         st.candidate_variants = list(doc.get("candidate_variants") or [])
         st.confirmed_storage = doc.get("confirmed_storage")
         st.confirmed_color = doc.get("confirmed_color")
+        st.confirmed_variant_sku = doc.get("confirmed_variant_sku")
         st.pending_clarification = doc.get("pending_clarification")
         st.pending_brand = doc.get("pending_brand")
         st.budget_min = doc.get("budget_min")
@@ -554,6 +562,7 @@ async def update_state_from_turn(
     active_brand: Optional[str] = None,
     budget_min: Optional[int] = None,
     budget_max: Optional[int] = None,
+    confirmed_variant_sku: Optional[str] = None,
 ) -> ConversationState:
     """Persist the per-turn state into the conversation row."""
     if active_product:
@@ -565,6 +574,11 @@ async def update_state_from_turn(
         state.active_model_family = active_product.get("model_family")
         variants = _variants_of_product(active_product)
         state.candidate_variants = variants
+        # A quoted SKU stays pinned until the user names another
+        # product, so a follow-up without a product name resolves to
+        # the row that was actually quoted.
+        if active_product.get("variant_sku"):
+            state.confirmed_variant_sku = str(active_product["variant_sku"])
     elif active_brand is not None:
         # Listing turns ("Có OPPO nào tầm 5 triệu?") never pick a single
         # product, so active_product stays None — but the brand the user
@@ -576,6 +590,8 @@ async def update_state_from_turn(
         state.confirmed_storage = confirmed_storage
     if confirmed_color is not None:
         state.confirmed_color = confirmed_color
+    if confirmed_variant_sku is not None:
+        state.confirmed_variant_sku = confirmed_variant_sku
     state.pending_clarification = pending_clarification
     if pending_brand is not None:
         state.pending_brand = pending_brand
