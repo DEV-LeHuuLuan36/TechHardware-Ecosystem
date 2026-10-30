@@ -19,7 +19,6 @@ export const Login: React.FC = () => {
 
   useEffect(() => {
     if (isAuthenticated) {
-      // Navigate handled below.
     }
   }, [isAuthenticated]);
 
@@ -33,8 +32,6 @@ export const Login: React.FC = () => {
     setError(null);
 
     try {
-      // The AuthContext + api.ts helper also normalize, but we trim
-      // here so the user can see the cleaned value before submit.
       await login(normalizeUsername(username), password, rememberMe);
     } catch (err: any) {
       console.error('Login error:', err);
@@ -47,7 +44,7 @@ export const Login: React.FC = () => {
   return (
     <div className="min-h-screen bg-slate-950 flex items-center justify-center p-4">
       <div className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-2xl shadow-2xl p-8 space-y-6">
-        {/* Brand */}
+        {}
         <div className="text-center space-y-2">
           <div className="w-12 h-12 rounded-xl bg-gradient-to-br from-cyan-600 to-blue-500 flex items-center justify-center text-white mx-auto shadow-lg shadow-cyan-500/20">
             <Cpu className="w-7 h-7" />

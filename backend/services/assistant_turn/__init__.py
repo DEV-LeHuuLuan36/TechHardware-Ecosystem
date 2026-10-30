@@ -90,40 +90,33 @@ from .turn import (
 )
 
 __all__ = [
-    # intents
     "IntentMatch",
     "IntentSet",
     "TurnIntent",
     "classify",
     "strip_diacritics",
-    # smalltalk
     "SmalltalkDecision",
     "is_pure_smalltalk",
     "evaluate_smalltalk",
     "cross_check_with_classifier",
     "greeting_response",
     "gratitude_response",
-    # overview
     "CatalogueSummary",
     "summary",
     "render_summary_text",
     "list_active_products_by_brand",
-    # clarification
     "ClarificationDecision",
     "decide",
     "needs_only_one_variant",
     "legacy_clarification",
-    # pricing
     "LineQuote",
     "PricingOutcome",
     "QuoteRequest",
     "compute_quote",
     "compute_outcome",
-    # guard
     "GuardFinding",
     "GuardVerdict",
     "evaluate_guard",
-    # context budget
     "BudgetBreakdown",
     "ContextBudgetExceeded",
     "DEFAULT_NUM_PREDICT",
@@ -131,7 +124,6 @@ __all__ = [
     "SnapshotCounts",
     "assert_within_budget",
     "expected_budget",
-    # turn
     "AnswerEnvelope",
     "PreparedTurn",
     "prepare_turn",

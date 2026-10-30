@@ -73,10 +73,6 @@ ALIASES = {
     "bac": "tiers",
     "discount tiers": "tiers",
     "discount_tiers": "tiers",
-    # Per-tier columns — when these columns appear the file uses the
-    # "one tier per row" layout. The parser groups rows by (title,
-    # product_id, effective_from) and stitches the per-row tiers into
-    # one DiscountPolicyRow.
     "tier min qty": "tier_min_qty",
     "tier_min_qty": "tier_min_qty",
     "số lượng từ": "tier_min_qty",
@@ -135,7 +131,7 @@ class DiscountPolicyRow:
 @dataclass
 class PolicyParseResult:
     kind: str
-    rows: List[Any]  # list of PriceListRow or DiscountPolicyRow
+    rows: List[Any]
     row_errors: List[RowError] = field(default_factory=list)
     detected_columns: List[str] = field(default_factory=list)
     row_count: int = 0
@@ -147,7 +143,6 @@ class PolicyParseResult:
 
 def _normalise_header(s: str) -> str:
     s = (s or "").strip().lower()
-    # Strip accents so "Tiêu đề" -> "tieu de".
     import unicodedata
 
     nfkd = unicodedata.normalize("NFKD", s)
@@ -161,23 +156,19 @@ def _coerce_price(raw: Any) -> float:
     text = str(raw).strip().lower()
     text = text.replace("đ", "").replace("vnd", "").replace("vnđ", "")
     text = text.replace(" ", "")
-    # Reject "30tr" / "30k" / "30m" abbreviations (spec P.4).
     if re.search(r"\d+[km]$", text):
         raise ValueError(
             f"price uses a forbidden abbreviation ({raw!r}); "
             "write the full number, e.g. 30000000"
         )
-    # Strip thousands separators (".", ",") but keep decimals.
     has_dot = "." in text
     has_comma = "," in text
     if has_dot and has_comma:
-        # Assume the rightmost separator is the decimal point.
         if text.rfind(".") > text.rfind(","):
             text = text.replace(",", "")
         else:
             text = text.replace(".", "").replace(",", ".")
     elif has_dot:
-        # All dots -> thousands separators.
         parts = text.split(".")
         if len(parts) > 1 and all(len(p) == 3 for p in parts[1:]):
             text = text.replace(".", "")
@@ -226,15 +217,12 @@ def _coerce_date(raw: Any) -> str:
     if raw is None or raw == "":
         raise ValueError("value is required")
     text = str(raw).strip()
-    # Excel serial date? pandas/openpyxl already parses those if we use
-    # the parser; for the raw bytes path we'll just attempt ISO.
     for fmt in ("%Y-%m-%d", "%d/%m/%Y", "%m/%d/%Y", "%d-%m-%Y"):
         try:
             from datetime import datetime
             return datetime.strptime(text, fmt).strftime("%Y-%m-%d")
         except ValueError:
             continue
-    # Datetime objects pass through unchanged.
     if hasattr(raw, "isoformat"):
         return raw.isoformat()[:10]
     raise ValueError(f"unrecognised date format: {raw!r}")
@@ -245,7 +233,6 @@ def _coerce_tiers(raw: Any) -> List[Dict[str, Any]]:
         raise ValueError("value is required")
     text = str(raw).strip()
     if text.startswith("["):
-        # JSON array of objects.
         try:
             arr = json.loads(text)
             if not isinstance(arr, list):
@@ -253,7 +240,6 @@ def _coerce_tiers(raw: Any) -> List[Dict[str, Any]]:
         except Exception as exc:
             raise ValueError(f"invalid tiers JSON: {exc}") from exc
     else:
-        # ; -separated ``min-max:percent`` or ``min-:percent``.
         arr = []
         for triple in re.split(r"[;\n]", text):
             triple = triple.strip()
@@ -283,7 +269,6 @@ def _coerce_tiers(raw: Any) -> List[Dict[str, Any]]:
         out.append({"min_qty": mn, "max_qty": mx, "percent": pct})
     if not out:
         raise ValueError("at least one tier is required")
-    # Detect overlap (same validation as the manual form).
     sorted_t = sorted(out, key=lambda x: x["min_qty"])
     for i in range(len(sorted_t) - 1):
         a, b = sorted_t[i], sorted_t[i + 1]
@@ -337,7 +322,6 @@ def parse_policy_file(
     if df is None or df.empty:
         raise PolicyParseError("File is empty (no header row)")
 
-    # Map aliases.
     rename = {col: _normalise_header(col) for col in df.columns}
     df = df.rename(columns=rename)
 
@@ -355,12 +339,6 @@ def parse_policy_file(
     rows: List[Any] = []
     errors: List[RowError] = []
 
-    # Per-tier mode for discount_policy: when the file declares
-    # tier_min_qty / tier_max_qty / tier_percent columns we group rows
-    # by (title, product_id, effective_from) and stitch tiers into a
-    # single DiscountPolicyRow. The old "tiers" cell layout keeps
-    # working because the parser falls back to _coerce_tiers when no
-    # per-tier columns are present.
     if per_tier_mode:
         from collections import OrderedDict
 
@@ -397,7 +375,6 @@ def parse_policy_file(
             if not tiers:
                 errors.append(RowError(0, "tier", f"{title}: no valid tiers"))
                 continue
-            # Validate no overlap using the same rule as the cell layout.
             sorted_t = sorted(tiers, key=lambda x: x["min_qty"])
             overlap = False
             for i in range(len(sorted_t) - 1):
@@ -736,7 +713,6 @@ def parse_policy_pdf_rows(file_path: str, *, kind: str) -> PolicyParseResult:
                             errors.append(RowError(ridx, "(row)", str(exc)))
 
     if tables_found == 0:
-        # Image-only PDF without an OCR layer is out of scope per spec.
         raise PolicyParseError(
             "PDF does not contain an extractable table. "
             "Image-only PDFs are not supported (spec P.2)."
@@ -847,16 +823,11 @@ def _build_row_from_raw(raw: Dict[str, Any], kind: str) -> Tuple[Optional[Any], 
         return None, str(exc)
 
 
-# ---------------------------------------------------------------------------
-# Template generators (used by /ingestion/policy/template).
-# ---------------------------------------------------------------------------
 
 PRICE_LIST_TEMPLATE_HEADERS = [
     "title", "product_id", "list_price",
     "effective_from", "effective_to", "notes",
 ]
-# Per-tier layout: each discount tier is one row, grouped by
-# (title, product_id, effective_from) when the file is parsed.
 DISCOUNT_TEMPLATE_HEADERS = [
     "title", "product_id", "category_id",
     "tier_min_qty", "tier_max_qty", "tier_percent",

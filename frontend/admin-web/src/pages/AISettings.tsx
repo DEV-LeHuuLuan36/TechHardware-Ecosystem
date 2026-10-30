@@ -25,9 +25,6 @@ import {
 
 type CopilotMode = 'qa' | 'customer_reply' | 'sales_script' | 'marketing_content';
 
-// Sample prompts are locale-aware: when the UI is in Vietnamese the
-// prompts are in Vietnamese so the operator sees exactly what the
-// chatbot is asked to do in its own language.
 const DEFAULT_PROMPTS_VI: Record<CopilotMode, string> = {
   qa: 'Hỏi về iPhone 18 Pro 512GB: thời lượng pin có đủ dùng cả ngày không, sạc 20W có phải là nhanh?',
   customer_reply:
@@ -69,25 +66,13 @@ export const AISettings: React.FC = () => {
     return t(tabKey[selectedMode]);
   }, [selectedMode, t]);
 
-  // Slot state for the Test Execution row. The store keeps the request
-  // alive across route changes; only the explicit Stop button cancels.
   const slot = useRunSlot(RUN_SLOT_KEYS.aisettingsTest);
   const actions = useRunActions();
 
-  // Mirror the streamingText from the slot into local state so the
-  // operator sees the reply roll out one chunk at a time, matching the
-  // real SSE / Ollama stream UX. We also remember when Stop was pressed
-  // so we can show the "Đã dừng" hint next to a partial answer.
   const [revealed, setRevealed] = useState<string>('');
   const [stopped, setStopped] = useState<boolean>(false);
-  // Last result we tried to render — kept so the streaming replay can
-  // resume when the same slot finishes a fresh request.
   const lastResultId = useRef<string | null>(null);
 
-  // Ranked suggestions for the current mode. The backend never calls
-  // the LLM here — it merges the operator's recent queries with mode-
-  // specific templates and returns three. We refresh on mount, on
-  // mode change, and when the user hits the refresh button.
   const [suggestions, setSuggestions] = useState<string[]>([]);
   const [suggestionsNonce, setSuggestionsNonce] = useState(0);
 
@@ -120,8 +105,6 @@ export const AISettings: React.FC = () => {
     | { reply?: string; model_used?: string; mode?: string; compatibility_assessment?: string }
     | null;
 
-  // Reset the revealed buffer / stopped flag whenever a brand new run
-  // starts so the operator never sees stale text.
   useEffect(() => {
     if (isSlotRunning) {
       setRevealed('');
@@ -130,16 +113,10 @@ export const AISettings: React.FC = () => {
     }
   }, [isSlotRunning]);
 
-  // While the slot holds partial streaming text, mirror it into local
-  // state so the UI updates on every chunk.
   useEffect(() => {
     if (slot.streamingText) setRevealed(slot.streamingText);
   }, [slot.streamingText]);
 
-  // When the slot finishes, replay the final reply progressively. The
-  // task explicitly wants the UI to show content appearing even though
-  // aiAPI.chat returns one shot — we therefore feed the answer back
-  // through appendStream at a steady cadence until it is fully out.
   useEffect(() => {
     if (isSlotRunning) return;
     if (!slotResult) return;
@@ -149,13 +126,10 @@ export const AISettings: React.FC = () => {
     if (lastResultId.current === id) return;
     lastResultId.current = id;
 
-    // Push the reply into the store chunk by chunk so the existing
-    // streaming render path is reused.
     let cancelled = false;
     let i = 0;
     const tick = () => {
       if (cancelled) return;
-      // Stop early if the user pressed Stop mid-reveal.
       if (slot.inProgress === false && lastResultId.current === null) return;
       const next = Math.min(i + 24, reply.length);
       actions.appendStream(RUN_SLOT_KEYS.aisettingsTest, reply.slice(i, next));
@@ -171,21 +145,13 @@ export const AISettings: React.FC = () => {
     return () => {
       cancelled = true;
     };
-    // We deliberately omit `slot` from deps — only react to the result
-    // identity changing.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [slotResult]);
 
-  // Display the user's current local draft when nothing is running so
-  // the editor does not lose what they typed while a prior run is in
-  // flight or after one finishes.
   const liveMessage = isSlotRunning ? (slot.request?.message ?? '') : testMessage;
   const localMessage = testMessage;
   const effectiveMessage = isSlotRunning ? liveMessage : localMessage;
 
-  // What the user actually sees for the model reply: while running we
-  // show the streamed chunks; once done we keep the last reply text;
-  // if Stop was pressed we keep the partial text and show the hint.
   const displayReply = isSlotRunning
     ? revealed || (slot.streamingText ?? '')
     : revealed || slotResult?.reply || '';
@@ -227,7 +193,6 @@ export const AISettings: React.FC = () => {
       mode: selectedMode,
     });
     if (!started) {
-      // Slot already busy — StrictMode or accidental double submit.
       return;
     }
     try {
@@ -240,7 +205,6 @@ export const AISettings: React.FC = () => {
       );
       actions.finish(RUN_SLOT_KEYS.aisettingsTest, res.data as unknown);
     } catch (err: any) {
-      // Aborted calls are not errors — the slot just clears itself.
       if (err?.code === 'ERR_CANCELED' || err?.name === 'CanceledError') {
         return;
       }

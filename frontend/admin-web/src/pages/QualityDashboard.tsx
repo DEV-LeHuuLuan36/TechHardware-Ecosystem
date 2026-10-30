@@ -31,7 +31,6 @@ function fmtNum(v: number): string {
 }
 
                                                                            
-// MetricCard — reusable summary tile
                                                                            
 interface MetricCardProps {
   icon: React.ReactNode;
@@ -63,7 +62,6 @@ function MetricCard({ icon, label, value, sub, highlight }: MetricCardProps) {
 }
 
                                                                            
-// Group header
                                                                            
 function GroupHeader({ icon, title }: { icon: React.ReactNode; title: string }) {
   return (
@@ -75,7 +73,6 @@ function GroupHeader({ icon, title }: { icon: React.ReactNode; title: string }) 
 }
 
                                                                            
-// Content type breakdown table
                                                                            
 function ContentTypeTable({ rows }: {
   rows: QualityDashboardData['ai_edit']['by_content_type'];
@@ -123,7 +120,6 @@ function ContentTypeTable({ rows }: {
 }
 
                                                                            
-// NO_DATA top-10 list
                                                                            
 function NoDataList({ rows }: { rows: QualityDashboardData['data_quality']['top_no_data_queries'] }) {
   if (!rows || rows.length === 0) {
@@ -145,7 +141,6 @@ function NoDataList({ rows }: { rows: QualityDashboardData['data_quality']['top_
 }
 
                                                                            
-// Main component
                                                                            
 export function QualityDashboard(_props: Props) {
   const { t } = useTranslation();
@@ -153,12 +148,10 @@ export function QualityDashboard(_props: Props) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // Filter state — defaults: last 7 days, exclude test data
   const [fromDate, setFromDate] = React.useState<string>('');
   const [toDate, setToDate] = React.useState<string>('');
   const [includeTest, setIncludeTest] = React.useState(false);
 
-  // Build ISO strings for default 7-day window
   useEffect(() => {
     const now = new Date();
     const sevenDaysAgo = new Date(now);
@@ -213,7 +206,6 @@ export function QualityDashboard(_props: Props) {
     }
   };
 
-  // TTFT availability note
   const ttftNote = data?.performance.ttft_available
     ? t('quality.ttftValue', { p50: fmtMs(data.performance.ttft_p50_ms ?? 0), p95: fmtMs(data.performance.ttft_p95_ms ?? 0) })
     : t('quality.ttftUnavailable');
@@ -221,7 +213,7 @@ export function QualityDashboard(_props: Props) {
   return (
     <div className="space-y-6">
 
-      {/* Page header */}
+      {}
       <div className="flex items-center justify-between">
         <div>
           <h1 className="text-2xl font-bold text-white">{t('quality.title')}</h1>
@@ -247,7 +239,7 @@ export function QualityDashboard(_props: Props) {
         </div>
       </div>
 
-      {/* Filters */}
+      {}
       <div className="flex flex-wrap items-end gap-4 p-4 bg-slate-900 border border-slate-800 rounded-xl">
         <div className="flex flex-col gap-1.5">
           <label className="text-xs text-slate-400 font-medium">
@@ -296,7 +288,7 @@ export function QualityDashboard(_props: Props) {
         )}
       </div>
 
-      {/* Error state */}
+      {}
       {error && (
         <div className="flex items-center gap-3 p-4 bg-rose-950/50 border border-rose-900 rounded-xl text-rose-300 text-sm">
           <AlertCircle className="w-5 h-5 shrink-0" />
@@ -304,7 +296,7 @@ export function QualityDashboard(_props: Props) {
         </div>
       )}
 
-      {/* Loading skeleton */}
+      {}
       {loading && !data && (
         <div className="flex items-center justify-center py-16">
           <RefreshCw className="w-8 h-8 text-blue-500 animate-spin" />
@@ -313,7 +305,7 @@ export function QualityDashboard(_props: Props) {
 
       {data && (
         <>
-          {/* ── Group 1: Usage ───────────────────────────────────────── */}
+          {}
           <section>
             <GroupHeader icon={<Activity className="w-4 h-4 text-blue-400" />} title={t('quality.g1Usage')} />
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-4">
@@ -343,7 +335,7 @@ export function QualityDashboard(_props: Props) {
                 value={String(data.usage.queries_per_day.length)}
               />
             </div>
-            {/* Queries per day chart */}
+            {}
             {data.usage.queries_per_day.length > 0 ? (
               <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
                 <p className="text-xs text-slate-500 mb-3 font-medium">{t('quality.usageChartTitle')}</p>
@@ -378,7 +370,7 @@ export function QualityDashboard(_props: Props) {
             )}
           </section>
 
-          {/* ── Group 2: Quality ──────────────────────────────────────── */}
+          {}
           <section>
             <GroupHeader icon={<BarChart2 className="w-4 h-4 text-emerald-400" />} title={t('quality.g2Quality')} />
             <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
@@ -419,7 +411,7 @@ export function QualityDashboard(_props: Props) {
             </div>
           </section>
 
-          {/* ── Group 3: Performance ─────────────────────────────────── */}
+          {}
           <section>
             <GroupHeader icon={<Clock className="w-4 h-4 text-amber-400" />} title={t('quality.g3Perf')} />
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
@@ -451,7 +443,7 @@ export function QualityDashboard(_props: Props) {
             </div>
           </section>
 
-          {/* ── Group 4: Data Quality ────────────────────────────────── */}
+          {}
           <section>
             <GroupHeader icon={<Database className="w-4 h-4 text-rose-400" />} title={t('quality.g4Data')} />
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
@@ -527,7 +519,7 @@ export function QualityDashboard(_props: Props) {
             </div>
           </section>
 
-          {/* Footnote */}
+          {}
           <p className="text-xs text-slate-600 text-center border-t border-slate-800 pt-4">
             Tỷ lệ có căn cứ = có citation / số câu trả lời ≠ Không đủ dữ liệu &nbsp;·&nbsp;
             Độ trễ p50/p95 chỉ tính câu trả lời thành công &nbsp;·&nbsp;

@@ -9,20 +9,6 @@ from core.config import settings
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 
 
-# ---------------------------------------------------------------------------
-# Input normalisation.
-#
-# People type usernames with stray whitespace all the time — leading
-# or trailing spaces, NBSP from copy-paste, the zero-width space that
-# some IME inserts, BOM. We strip ALL of those from the username so
-# ``sales`` and ``  sales  `` and ``sales\u00a0`` all log in as the
-# same account.
-#
-# Passwords are stricter: we ONLY strip those characters from the
-# start and end of the input, never the middle. A password that
-# contains internal whitespace is meaningful ("correct horse battery
-# staple" style) and must not be silently rewritten.
-# ---------------------------------------------------------------------------
 _USERNAME_TRIM_CHARS = " \t\n\r\v\f\u00a0\u200b\u200c\u200d\u2060\ufeff"
 
 
@@ -138,21 +124,9 @@ async def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(s
     return user
 
 
-# ---------------------------------------------------------------------------
-# Legacy role-checking helpers (T0.x compat).
-#
                                                                     
-# ``require_staff_or_admin`` (products, categories, knowledge, documents,
-# pricing, orders, warranty). Refactoring all of those is OUT OF SCOPE for
                                                                
                                                             
-#
-#   require_admin            -> require_role(SYSTEM_ADMIN)
-#   require_staff_or_admin   -> require_role(SALES, PRODUCT_ADMIN,
-#                                             SALES_MANAGER, SYSTEM_ADMIN)
-#
-# New code should import ``require_role`` directly from ``core.rbac``.
-# ---------------------------------------------------------------------------
 async def require_admin(current_user: Dict[str, Any] = Depends(get_current_user)) -> Dict[str, Any]:
     """DEPRECATED: use core.rbac.require_role(Role.SYSTEM_ADMIN)."""
     from core.rbac import Role, check_role

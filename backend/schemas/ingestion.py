@@ -40,7 +40,6 @@ class IngestionCommitRequest(BaseModel):
     )
     title: Optional[str] = None
     products: List[IngestionCommitProductRow] = Field(default_factory=list)
-    # Used by document kinds to fetch the original upload path.
     file_path: Optional[str] = None
 
 
@@ -71,8 +70,6 @@ class PreviewResponse(BaseModel):
     token_count_estimated: bool = False
     extracted_title: Optional[str] = None
     extracted_text_preview: Optional[str] = None
-    # Opaque token echoed back by /commit so the operator can't switch
-    # files between preview and commit.
     file_path: Optional[str] = None
 
 

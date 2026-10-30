@@ -12,22 +12,12 @@ from schemas import AIChatMessage, AIChatResponse, ProductResponse
 
 logger = logging.getLogger("uvicorn.error")
 
-# ----------------------------------------------------------------------
-# Hard architectural constants
-# ----------------------------------------------------------------------
-#: The ONLY allowed active provider label. Surfaced in ``model_used``.
 LOCAL_PROVIDER_LABEL = f"Ollama ({settings.OLLAMA_MODEL})"
 
-#: The label surfaced whenever the local LLM is unavailable. NEVER change
                                                                     
-#: grounded fallback (NOT a remote LLM).
 FALLBACK_PROVIDER_LABEL = "Hardware Advisory Grounded Engine"
 
                                                                
-#: ``len(text) / 3.5`` heuristic with the actual token count reported
-#: by Ollama ``llama3.1:8b`` via ``prompt_eval_count``. See
-#: ``backend/core/tokenizer.py`` for the wrapper, and
-#: ``docs/tokenizer_accuracy.md`` for the calibration data.
 from core.tokenizer import LlamaTokenizer
 
 
@@ -64,8 +54,6 @@ class OllamaProvider(BaseLLMProvider):
         self.base_url = base_url.rstrip("/")
         self.model = model
         self.num_ctx = int(num_ctx)
-        # Honor explicit override; otherwise read from settings (which
-        # honors ``OLLAMA_HTTP_TIMEOUT`` env var, including in tests).
         self.timeout = float(timeout if timeout is not None else settings.OLLAMA_HTTP_TIMEOUT)
 
     async def generate(self, messages: List[Dict[str, str]]) -> Optional[str]:
@@ -78,7 +66,6 @@ class OllamaProvider(BaseLLMProvider):
         request.
         """
         try:
-            # Timeout sourced from settings.OLLAMA_HTTP_TIMEOUT so tests
                                                                      
             async with httpx.AsyncClient(timeout=self.timeout) as client:
                 res = await client.post(
@@ -87,18 +74,16 @@ class OllamaProvider(BaseLLMProvider):
                         "model": self.model,
                         "messages": messages,
                         "stream": False,
-                        # see core.config.Settings.OLLAMA_KEEP_ALIVE.
                         "keep_alive": settings.OLLAMA_KEEP_ALIVE,
                         "options": {
-                            "temperature": 0.3,   # Low temperature for factual hardware accuracy
+                            "temperature": 0.3,
                             "top_p": 0.9,
-                            "num_ctx": self.num_ctx,   # Configurable context window (16K / 16384 per thesis)
-                            "num_predict": 400,        # Concise, highly responsive generation
+                            "num_ctx": self.num_ctx,
+                            "num_predict": 400,
                         },
                     },
                 )
 
-                # 200 OK with usable content -> success path.
                 if res.status_code == 200:
                     data = res.json()
                     content = (data.get("message") or {}).get("content", "")
@@ -110,8 +95,6 @@ class OllamaProvider(BaseLLMProvider):
                     )
                     return None
 
-                # 404 -> model not pulled locally. This is a configuration
-                # failure, not a transient network error, so we log loudly.
                 if res.status_code == 404:
                     logger.warning(
                         "Model '%s' not found on Ollama at %s (HTTP 404). "
@@ -120,7 +103,6 @@ class OllamaProvider(BaseLLMProvider):
                     )
                     return None
 
-                # Any other HTTP status -> transient, allow fallback.
                 logger.warning(
                     "Ollama returned HTTP %s: %s",
                     res.status_code, (res.text or "")[:500],
@@ -128,7 +110,6 @@ class OllamaProvider(BaseLLMProvider):
                 return None
 
         except httpx.ConnectError as e:
-            # Ollama daemon is not running or port is closed.
             logger.warning(
                 "Cannot connect to Ollama daemon at %s: %s",
                 self.base_url, e,
@@ -141,14 +122,12 @@ class OllamaProvider(BaseLLMProvider):
             )
             return None
         except httpx.HTTPError as e:
-            # Catch-all for any other httpx-level transport error.
             logger.warning(
                 "HTTP transport error calling Ollama at %s: %s",
                 self.base_url, e,
             )
             return None
         except Exception as e:
-            # Last-resort safety net: do NOT propagate, fall back gracefully.
             logger.warning(
                 "Unexpected error calling Ollama provider (model='%s'): %s",
                 self.model, e,
@@ -159,12 +138,6 @@ class HardwareAdvisoryFallbackProvider(BaseLLMProvider):
     """Neutral fallback provider used when Ollama is unavailable."""
 
     async def generate(self, messages: List[Dict[str, str]]) -> str:
-        # freeze: single neutral sentence. No keyword switch,
-        # no product name, no domain-specific content. Numeric facts
-        # are delivered by the Rule Engine F-block further down the
-        # pipeline; this string only signals "we could not draft a
-        # narrative answer right now, the figures below are the
-        # ground truth".
         return (
             "Hệ thống tạm thời chưa soạn được câu trả lời. "
             "Dữ liệu đã tra cứu được hiển thị bên dưới."
@@ -195,7 +168,6 @@ class AIService:
         context_parts = []
         context_parts.append("=== [KNOWLEDGE CONTEXT: HỆ THỐNG TRI THỨC SẢN PHẨM CÔNG NGHỆ] ===")
 
-        # 1. Read files from knowledge/ directory
         knowledge_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "knowledge"))
         md_files = glob.glob(os.path.join(knowledge_dir, "*.md"))
         for fpath in md_files:
@@ -207,7 +179,6 @@ class AIService:
             except Exception as e:
                 logger.debug(f"Could not read {fpath}: {e}")
 
-        # 2. Add live products summary from MongoDB
         try:
             db = get_database()
             products = await db["products"].find({}).to_list(length=100)
@@ -222,7 +193,6 @@ class AIService:
                         + (f" | Công suất sạc: {wattage}W" if wattage != "N/A" else "")
                     )
 
-            # 3. Add active discount policies from MongoDB
             policies = await db["discount_policies"].find({"status": "Approved"}).to_list(length=20)
             if policies:
                 context_parts.append("\n--- CHÍNH SÁCH CHIẾT KHẤU ĐANG HIỆU LỰC ---")
@@ -236,7 +206,6 @@ class AIService:
                         f"(bậc: {tiers_str})"
                     )
 
-            # 4. Add dynamic knowledge documents from MongoDB
             docs = await db["documents"].find({}).to_list(length=50)
             if docs:
                 context_parts.append("\n--- TÀI LIỆU QUẢN TRỊ BỔ SUNG (KNOWLEDGE DOCUMENTS) ---")
@@ -265,7 +234,6 @@ class AIService:
         """
         knowledge_context = await self.build_knowledge_context()
 
-        # Strict anti-hallucination system prompt
         system_instruction = (
             "BẠN LÀ: Trợ lý tư vấn sản phẩm công nghệ nguyên bộ cho cửa hàng TechHardware.\n\n"
             "NGUYÊN TẮC BẮT BUỘC (CRITICAL ANTI-HALLUCINATION RULES):\n"
@@ -276,7 +244,6 @@ class AIService:
             "Vui lòng kiểm tra lại với bộ phận kỹ thuật hoặc cập nhật tài liệu sản phẩm.'\n\n"
         )
 
-        # Mode specific modifiers
         if mode == "customer_reply":
             system_instruction += (
                 "CHẾ ĐỘ HOẠT ĐỘNG: SOẠN CÂU TRẢ LỜI GỬI KHÁCH HÀNG (CUSTOMER REPLY GENERATOR).\n"
@@ -299,25 +266,17 @@ class AIService:
                 "- Trả lời chính xác, rõ ràng thông số kỹ thuật và tương thích phụ kiện.\n\n"
             )
 
-        # Prepare message history for Ollama
         full_messages = [
             {"role": "system", "content": f"{system_instruction}\n\n{knowledge_context}"}
         ]
         for m in messages:
             full_messages.append({"role": m.role, "content": m.content})
 
-        # ------------------------------------------------------------------
-        # Long-context token accounting — uses REAL counts from Ollama
                                                                         
-        # itself; we compare against ``OLLAMA_NUM_CTX`` so the operator
-        # can see whether the knowledge base fits in the local window.
-        # ------------------------------------------------------------------
         history_text = " ".join(m.content for m in messages)
         system_total = LlamaTokenizer.count(f"{system_instruction}\n\n{knowledge_context}")
         history_tokens = LlamaTokenizer.count(history_text)
-        # total includes system + history (knowledge_context is already
                                                                      
-        # separate messages we sum again for clarity.
         prompt_total_tokens = LlamaTokenizer.count(
             f"{system_instruction}\n\n{knowledge_context}\n{history_text}"
         )
@@ -342,12 +301,8 @@ class AIService:
                 prompt_total_tokens, num_ctx,
             )
 
-        # 1. Primary AI runtime: FastAPI -> Ollama -> llama3.1:8b (ONLY allowed path)
         reply = await self.ollama_provider.generate(full_messages)
 
-        # 2. Grounded Fallback Engine: activated ONLY if Ollama connection /
-        #    timeout / model unavailable / HTTP error / empty body. NEVER
-        #    routes to a cloud AI provider.
         if reply:
             model_used = LOCAL_PROVIDER_LABEL
         else:
@@ -362,7 +317,6 @@ class AIService:
                 [{"role": m.role, "content": m.content} for m in messages]
             )
 
-        # Empty until the Rule Engine exposes a compatible-accessories surface.
         recommended_products: List[ProductResponse] = []
 
         return AIChatResponse(

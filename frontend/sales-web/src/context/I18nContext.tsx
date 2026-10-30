@@ -58,7 +58,6 @@ export const I18nProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     try {
       window.localStorage.setItem(STORAGE_KEY, locale);
     } catch {
-      // Storage may be disabled — fail silently.
     }
     document.documentElement.lang = locale;
   }, [locale]);

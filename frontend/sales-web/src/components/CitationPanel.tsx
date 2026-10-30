@@ -8,6 +8,12 @@ interface CitationPanelProps {
   compact?: boolean;
 }
 
+const SOURCE_TYPE_LABELS: Record<string, string> = {
+  product: 'Sản phẩm',
+  document: 'Tài liệu',
+  policy: 'Chính sách',
+};
+
 function formatDate(iso?: string | null): string | null {
   if (!iso) return null;
   const m = iso.match(/^(\d{4})-(\d{2})-(\d{2})/);
@@ -79,7 +85,7 @@ export const CitationPanel: React.FC<CitationPanelProps> = ({
                       : 'bg-th-surface-2 text-th-text-muted border-th-border-strong'
                   }`}
                 >
-                  {c.source_type}
+                  {SOURCE_TYPE_LABELS[c.source_type] ?? 'Nguồn'}
                 </span>
                 <span className="text-th-text truncate">{fullLabel}</span>
               </button>

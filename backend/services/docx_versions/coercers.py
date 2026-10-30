@@ -20,9 +20,6 @@ import re
 from datetime import date, datetime
 from typing import Any
 
-# ---------------------------------------------------------------------------
-# Numbers
-# ---------------------------------------------------------------------------
 
 _ABBREV_RE = re.compile(r"\d+[kmtr]$", re.IGNORECASE)
 
@@ -81,7 +78,6 @@ def coerce_int(raw: Any) -> int:
         raise CoercionError("value is required")
     text = str(raw).strip()
     if "," in text and "." not in text:
-        # treat ',' as thousand sep if every chunk after split is 3 digits
         parts = text.split(",")
         if len(parts) > 1 and all(len(p) == 3 for p in parts[1:]):
             text = text.replace(",", "")
@@ -107,9 +103,6 @@ def coerce_percent(raw: Any) -> float:
     return val
 
 
-# ---------------------------------------------------------------------------
-# Dates
-# ---------------------------------------------------------------------------
 
 _DATE_INPUT_FORMATS = ("%d/%m/%Y", "%Y-%m-%d", "%d-%m-%Y", "%Y/%m/%d")
 
@@ -133,15 +126,11 @@ def coerce_date(raw: Any) -> date:
     )
 
 
-# ---------------------------------------------------------------------------
-# Display formatters — used by the exporter to write the same string back
-# ---------------------------------------------------------------------------
 
 def fmt_money(value: float) -> str:
     """Vietnamese thousands-separator display: ``30.000.000``."""
     if value is None:
         return ""
-    # Use comma-decimal so 30000000.5 stays unambiguous.
     text = f"{value:,.2f}"
     text = text.rstrip("0").rstrip(".")
     text = text.replace(",", ".")

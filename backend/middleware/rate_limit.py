@@ -29,7 +29,6 @@ class RateLimiter:
     def __init__(self, *, max_calls: int, window_seconds: float) -> None:
         self._max = int(max_calls)
         self._window = float(window_seconds)
-        # ``dict[str, deque[float]]`` — newest on the right.
         self._buckets: dict[str, Deque[float]] = {}
         self._lock = asyncio.Lock()
 
@@ -50,9 +49,6 @@ class RateLimiter:
                 bucket = deque()
                 self._buckets[key] = bucket
 
-            # Trim expired entries from the left. Stop at the first
-            # entry newer than the cutoff — the deque is append-only so
-            # timestamps are monotonically increasing.
             while bucket and bucket[0] <= cutoff:
                 bucket.popleft()
 
@@ -64,10 +60,7 @@ class RateLimiter:
 
             bucket.append(now)
                                                                      
-            # next access so memory does not grow unbounded for
-            # attackers that spray many IPs.
             if len(self._buckets) > 10_000:
-                # Drop the oldest 10% of keys.
                 for k in list(self._buckets.keys())[:1_000]:
                     self._buckets.pop(k, None)
             return _Decision(
@@ -100,8 +93,6 @@ class RateLimiter:
                     allowed=True, retry_after_seconds=0,
                     remaining=self._max,
                 )
-            # Trim expired entries so the verdict reflects only
-            # the live window.
             live = deque(t for t in bucket if t > cutoff)
             if live is not bucket:
                 if live:
@@ -138,10 +129,6 @@ class RateLimiter:
                     self._buckets.pop(k, None)
 
 
-# ---------------------------------------------------------------------------
-# Module-level singletons. The two limiters are intentionally distinct so a
-# flood of /auth/login cannot drain the /assistant/ask budget.
-# ---------------------------------------------------------------------------
 
 login_fail_limiter = RateLimiter(
     max_calls=settings.LOGIN_FAIL_LIMIT,
@@ -152,22 +139,12 @@ assistant_call_limiter = RateLimiter(
     window_seconds=60 * 60,
 )
                                                                   
-# assistant queue already serialises requests to one-in-flight per
-# user and parks the rest, so a second guard on top would only
-# throttle internal QA + the T6 experiment runner (which legitimately
-# fires ~180 short questions/hour against a warm local model).
-# We keep the limiter object around so the dependency signature and
-# the conftest reset still resolve, but its max_calls is set so high
                                                                   
-# this limiter is also short-circuited (see below).
 assistant_local_limiter = RateLimiter(
     max_calls=10**9,
     window_seconds=60 * 60,
 )
-# Hard switch — when True, ``rate_limit_assistant_dep`` lets local
-# requests through without touching the bucket. Defaults to True; the
                                                                    
-# False to keep their assertions honest.
 ASSISTANT_LOCAL_HOURLY_CAP_DISABLED: bool = True
 
 
@@ -236,7 +213,6 @@ async def rate_limit_assistant_dep(request: Request):
         return
     key = real_client_ip(request)
     is_tunnel = _is_tunnel_request(request)
-    # Local callers bypass the hourly cap entirely.
     if not is_tunnel and ASSISTANT_LOCAL_HOURLY_CAP_DISABLED:
         return
     limiter = assistant_call_limiter if is_tunnel else assistant_local_limiter

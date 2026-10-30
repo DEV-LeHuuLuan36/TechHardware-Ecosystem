@@ -25,18 +25,12 @@ from typing import Any
 
 from services.assistant_turn.intents import strip_diacritics as _strip_diacritics
 
-#: A hit this weak is treated as "no match" rather than a candidate.
 _MIN_ACCEPTABLE_SCORE = 1
 
-#: Above this score a single hit is trusted outright.
 _CONFIDENT_SCORE = 12
 
-#: Two different products scoring this close together are a tie: the
-#: Sales picks, we do not. The margin is absolute because the raw score
-#: grows with name length, so a ratio would be length-biased.
 _DECISIVE_MARGIN = 40
 
-#: How many candidates to surface when the match is ambiguous.
 _MAX_CANDIDATES = 8
 
 
@@ -70,21 +64,14 @@ class ProductMentionResult:
     detail: str = ""
 
 
-#: Request/instruction words that may surround a product name in a
-#: Marketing brief. A window (opening/closing, style/format, CTA) adds
-#: no catalogue signal, so removing it cannot hide a real match. Stored
-#: diacritics-stripped and lower-cased so matching stays O(1).
 _INSTRUCTION_WORDS_RAW: tuple[str, ...] = (
-    # verbs / campaign nouns
     "viet", "vung", "soan", "tao", "lam", "dung", "bieu", "dat",
     "bai", "post", "dang", "quang", "ba", "cao", "mo", "ta", "mota",
     "gioi", "thieu", "noi", "nhap", "khai", "cap", "nhat", "xuat",
     "chat", "khoang", "khuc",
-    # request phrasing
     "cho", "ve", "san", "pham", "cua", "nhom", "hang", "mau", "ma",
     "vai", "can", "muon", "hay", "vui", "long", "giup", "toi", "anh",
     "chi", "em", "minh", "shop", "anh",
-    # adjectives / adverbs that decorate the ask
     "hoan", "chinh", "day", "du", "ngan", "gon", "dep", "tuy",
     "tieng", "mot", "hai", "dai", "them", "co", "dau", "ket", "thuc",
     "xac", "minh", "tim", "hieu", "nhu", "theo", "tinh", "huong",
@@ -94,7 +81,6 @@ _INSTRUCTION_WORDS_RAW: tuple[str, ...] = (
     "vao", "roi", "va", "duoc", "cua", "them",
 )
 
-#: Multi-word phrases removed before the word filter runs.
 _INSTRUCTION_PHRASES_RAW: tuple[str, ...] = (
     "viet mot bai", "viet bai", "bai viet", "mot bai marketing",
     "bai marketing", "bai dang", "mo ta san pham", "mo ta",
@@ -144,8 +130,6 @@ def _instruction_free_queries(text: str) -> list[str]:
     if runs[-1]:
         runs.append([])
 
-    # Longest first: a brand+model+storage run is the product name, a
-    # stray "câu" is not. Ties keep the original reading order.
     ordered = sorted(
         (r for r in runs if r), key=lambda r: (-len(r), runs.index(r))
     )
@@ -161,7 +145,7 @@ def _candidate_from_hit(hit: Any) -> ProductCandidate | None:
     doc = getattr(hit, "doc", None) or {}
     if not isinstance(doc, dict):
         return None
-    pid = str(doc.get("_id") or "")
+    pid = str(doc.get("id") or doc.get("_id") or "")
     if not pid:
         return None
     return ProductCandidate(
@@ -191,19 +175,17 @@ async def resolve_product_mention(
     query = (text or "").strip()
     if not query:
         return ProductMentionResult(status="not_found", detail="empty_request")
+    named = await resolve_named_product(repo, query)
+    if named is not None and named.status == "resolved" and named.product_id:
+        return named
+    if named is not None and named.status == "ambiguous" and named.candidates:
+        return named
 
     try:
         from services.product_search import search_products
 
         result = await search_products(repo, query, limit=_MAX_CANDIDATES)
         if not getattr(result, "items", None):
-            # A Marketing request is a brief wrapped around a product
-            # name ("viết bài cho <tên>, có mở đầu và lời mời").
-            # The search AND-matches every token, so any brief word
-            # missing from FILLER_WORDS zeroes the result even though
-            # the product is named verbatim. Retry on each
-            # instruction-free run, longest first, before declaring
-            # not_found.
             for retry in _instruction_free_queries(query):
                 if retry == query:
                     continue
@@ -234,13 +216,9 @@ async def resolve_product_mention(
 
     top = [cand for _score, cand in scored]
     names = {cand.name.strip().lower() for cand in top}
-    # Variants of ONE product share a name; the caller picks the variant
-    # later, so a single name is not an ambiguity.
     if len(names) == 1:
         return ProductMentionResult(status="resolved", product_id=top[0].id)
 
-    # Two DIFFERENT products at the same strength are a tie the Sales
-    # must break — picking one here silently invents an intent.
     if len(scored) > 1 and best_score - scored[1][0] < _DECISIVE_MARGIN:
         return ProductMentionResult(
             status="ambiguous",
@@ -248,10 +226,6 @@ async def resolve_product_mention(
             detail="multiple_catalogue_matches",
         )
 
-    # A clear winner still gets confirmed when the typed name did not
-    # actually match it: a typo or a shortened name must not decide the
-    # product, and must never add a Pro/Ultra/5G/storage suffix the
-    # Sales never wrote.
     if not _is_exact_name(query, top):
         return ProductMentionResult(
             status="ambiguous",
@@ -259,7 +233,6 @@ async def resolve_product_mention(
             detail="approximate_name_match",
         )
 
-    # One confident hit, typed exactly → use it.
     if len(scored) == 1 or best_score >= _CONFIDENT_SCORE:
         return ProductMentionResult(status="resolved", product_id=best.id)
 
@@ -297,35 +270,39 @@ async def resolve_named_product(
     *,
     max_name_len: int = 90,
 ) -> ProductMentionResult | None:
-    """Find a catalogue product whose full name appears inside ``text``.
+    """Match catalogue names written verbatim inside ``text``.
 
-    A customer message names the product in the middle of a sentence
-    ("Tôi vừa mua Xiaomi Redmi Note 15 Pro 5G 256GB, máy bị lỗi…"),
-    so the token search cannot match it: it AND-matches every word of
-    the whole sentence. This matcher instead looks for a catalogue name
-    written VERBATIM as a substring of the message.
-
-    Only a FULL, unambiguous name counts. A name that appears more than
-    once with different products (two variants of one model) stays
-    unresolved so the caller never pins the wrong variant.
+    Only Current-session, non-discontinued products match; a name fully covered by a longer matched name is dropped. Returns ``resolved`` (one product), ``ambiguous`` (several) or ``None``.
     """
     haystack = _name_key(text)
     if not haystack:
         return None
     try:
-        rows, _total = await repo.search_and_filter(
-            search=None, limit=400, in_stock_only=False,
-        )
+        try:
+            rows, _total = await repo.search_and_filter(
+                search=None, limit=400, in_stock_only=False,
+                session_filter="current",
+            )
+        except TypeError:
+            rows, _total = await repo.search_and_filter(
+                search=None, limit=400, in_stock_only=False,
+            )
+        if not rows:
+            rows, _total = await repo.search_and_filter(
+                search=None, limit=400, in_stock_only=False,
+            )
     except Exception:  # noqa: BLE001 - a repo fault is not "no match"
         return None
 
     hits: dict[str, ProductCandidate] = {}
     for row in rows or []:
+        if str(row.get("status") or "") == "Discontinued":
+            continue
         name = str(row.get("name") or "").strip()
         key = _name_key(name)
         if not key or len(key) > max_name_len:
             continue
-        if key not in haystack:
+        if haystack.find(key) < 0:
             continue
         pid = str(row.get("id") or row.get("_id") or "")
         if not pid:
@@ -346,19 +323,26 @@ async def resolve_named_product(
 
     if not hits:
         return None
-    # Longest name wins: "Xiaomi Redmi Note 15 Pro 5G 256GB" is more
-    # specific than a shorter name that also occurs inside it.
-    best_key = max(hits, key=len)
-    best = hits[best_key]
-    # Two DIFFERENT products matched at the same specificity: the
-    # caller must not pick one.
-    same_len = [c for k, c in hits.items() if len(k) == len(best_key)]
-    if len({c.id for c in same_len}) > 1:
+    ordered = sorted(hits, key=len, reverse=True)
+    kept: dict[str, ProductCandidate] = {}
+    remaining = f" {haystack} "
+    for key in ordered:
+        if key not in remaining:
+            continue
+        kept[key] = hits[key]
+        remaining = remaining.replace(key, " ")
+    hits = kept
+    if not hits:
+        return None
+    distinct_ids = {c.id for c in hits.values()}
+    if len(distinct_ids) > 1:
         return ProductMentionResult(
             status="ambiguous",
             candidates=list(hits.values()),
             detail="multiple_named_products",
         )
+    best_key = max(hits, key=len)
+    best = hits[best_key]
     return ProductMentionResult(status="resolved", product_id=best.id)
 
 

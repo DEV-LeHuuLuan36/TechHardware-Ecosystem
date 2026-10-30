@@ -86,9 +86,6 @@ class BudgetBreakdown:
         }
 
 
-# ---------------------------------------------------------------------------
-# Counter shim — the orchestrator passes the real BPE counter.
-# ---------------------------------------------------------------------------
 
 
 class _NoopCounter:
@@ -104,38 +101,18 @@ def _safe_counter(counter) -> Any:
     return counter
 
 
-# ---------------------------------------------------------------------------
-# Reserve constants
-# ---------------------------------------------------------------------------
 
 
-#: Reserve for the model's completion (num_predict ceiling). The
-#: turn orchestrator passes the chosen ``num_predict``; we fall
-#: back to 600 to match the default in assistant.py.
 DEFAULT_NUM_PREDICT = 600
 
-#: Reserve for the system prompt. The system prompt lives in
-#: :mod:`services.context_assembly.layout` and the budgeter
-#: already measures it once. We default to a conservative 250
-#: tokens so this module can be used BEFORE the layout has been
-#: composed (e.g. for the early budget sanity check).
 DEFAULT_SYSTEM_RESERVE = 250
 
-#: Reserve for the user-side layout overhead (section headings,
-#: question marker, context build header). The budgeter
-#: computes an exact number; we use 120 as a safe floor for the
-#: early sanity check.
 DEFAULT_USER_OVERHEAD_RESERVE = 120
 
-#: Reserve for conversation state / history. We carry at most
-#: 4 turns of context; each turn is capped at this many tokens.
 MAX_HISTORY_TURNS = 4
 PER_TURN_TOKEN_CAP = 250
 
 
-# ---------------------------------------------------------------------------
-# Public API
-# ---------------------------------------------------------------------------
 
 
 def expected_budget(
@@ -170,7 +147,6 @@ def expected_budget(
     history = history_texts or []
     history_tokens = sum(cnt(t) for t in history[-MAX_HISTORY_TURNS:])
     if history:
-        # Cap each turn so a runaway history cannot exceed its share.
         per_turn_budget = PER_TURN_TOKEN_CAP * len(history)
         if history_tokens > per_turn_budget:
             history_tokens = per_turn_budget
@@ -236,9 +212,6 @@ class ContextBudgetExceeded(RuntimeError):
     """
 
 
-# ---------------------------------------------------------------------------
-# Snapshot-level counts (NOT prompt-bound)
-# ---------------------------------------------------------------------------
 
 
 @dataclass

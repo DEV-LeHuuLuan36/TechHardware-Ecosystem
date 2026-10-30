@@ -55,9 +55,6 @@ def _parse_with_markitdown(file_path: str) -> str:
             file_path, exc,
         )
 
-    # Best-effort fallback: treat as plain text. The caller still gets a
-    # DocumentText back with ``token_count_estimated=True`` and can
-    # decide whether to fail the preview.
     try:
         with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
             return f.read()
@@ -69,8 +66,6 @@ def extract(file_path: str, *, title: Optional[str] = None) -> DocumentText:
     """Parse a PDF file and return a DocumentText ready for the DB."""
 
     if not file_path.lower().endswith(".pdf"):
-        # Not an error per se — we still try markitdown which can sniff
-        # the magic header.
         logger.info("pdf_extractor: %s does not end with .pdf", file_path)
 
     if not os.path.exists(file_path):

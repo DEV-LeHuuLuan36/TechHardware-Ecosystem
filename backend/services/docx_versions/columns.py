@@ -13,13 +13,8 @@ from __future__ import annotations
 
 import unicodedata
 
-# ---------------------------------------------------------------------------
-# Alias dictionary. Maps the raw header (already lowercased + accent-stripped)
-# to the canonical column name used everywhere else in this module.
-# ---------------------------------------------------------------------------
 
 ALIASES: dict[str, str] = {
-    # Catalogue
     "sku": "sku",
     "ma sku": "sku",
     "variant_sku": "sku",
@@ -75,21 +70,17 @@ ALIASES: dict[str, str] = {
     "fast_charging": "fast_charging",
     "he dieu hanh": "os",
     "os": "os",
-    # Image column (mục 2 image table). Optional; images placed inside
-    # the "Ảnh" cell of a row are bound to that row's SKU.
     "anh": "image",
     "hinh anh": "image",
     "hinh": "image",
     "image": "image",
     "images": "image",
-    # Discount tiers (in the policies section)
     "tu (sl)": "tier_min",
     "tu sl": "tier_min",
     "tu (so luong)": "tier_min",
     "tu": "tier_min",
     "min": "tier_min",
     "min_qty": "tier_min",
-    # Vietnamese "Đến" → "den" after accent strip.
     "den (sl)": "tier_max",
     "den sl": "tier_max",
     "den (so luong)": "tier_max",
@@ -99,21 +90,13 @@ ALIASES: dict[str, str] = {
     "chiet khau (%)": "tier_percent",
     "chiet khau": "tier_percent",
     "percent": "tier_percent",
-    # Combo
     "san pham chinh (hang/series/sku)": "combo_main",
     "san pham mua kem (sku hoac danh muc)": "combo_accessory",
     "giam cho san pham mua kem (%)": "combo_percent",
-    # Combo section name is reused — the discount-tier ``hieu luc tu`` key
-    # above already maps to ``promo_from``. The combo's effective window
-    # uses the same Vietnamese label; both end up in the combo_eff_*
-    # family via the reader's date coercion.
     "hieu luc tu": "combo_eff_from",
     "hieu luc den": "combo_eff_to",
 }
 
-# ---------------------------------------------------------------------------
-# Required / optional column sets (catalogue table only).
-# ---------------------------------------------------------------------------
 
 CATALOGUE_REQUIRED_COLUMNS: set[str] = {
     "sku",
@@ -155,7 +138,6 @@ def normalise_header(raw: str) -> str:
     if raw is None:
         return ""
     s = str(raw).strip().lower()
-    # Manual Vietnamese đ → d before NFKD so the lookups stay simple.
     s = s.replace("đ", "d")
     s = unicodedata.normalize("NFKD", s)
     s = "".join(ch for ch in s if not unicodedata.combining(ch))

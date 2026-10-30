@@ -32,9 +32,6 @@ from core.config import settings
 from core.database import connect_to_mongo, close_mongo_connection, get_database
 
 
-# Forward-slash relative path under UPLOAD_DIR. Mirrors the layout
-# ``image_handler.save_image`` and the new ``apply._persist_image``
-# write under: ``<UPLOAD_DIR>/products/<sku>/<sha16>.<ext>``.
 _PRODUCT_RE = re.compile(r"^products[\\/][A-Za-z0-9_.-]{1,64}[\\/][A-Za-z0-9_.-]{1,128}\.(?:jpg|jpeg|png|gif|webp|bmp)$", re.IGNORECASE)
 _LEGACY_RE = re.compile(r"^[A-Za-z0-9_.-]{1,128}\.(?:jpg|jpeg|png|gif|webp|bmp)$")
 _VARIANT_IMG_KEYS = ("variant_sku", "storage", "color", "region", "price", "stock_qty", "specs", "warranty_months", "image_url")
@@ -49,9 +46,6 @@ def _is_under_products(value: str) -> bool:
 
 
 def _is_legacy_image(value: str) -> bool:
-    # Legacy path was ``uploads/images/<md5>.<ext>`` stored as
-    # ``/uploads/images/<md5>.<ext>`` or ``uploads/images/<...>`` —
-    # just a bare filename with the right extension.
     norm = _normalise_slashes(value)
     if norm.startswith("uploads/") or norm.startswith("/uploads/"):
         norm = norm.split("uploads/", 1)[-1]
@@ -76,7 +70,6 @@ def _normalise_thumbnail(doc: Dict[str, Any]) -> bool:
             doc["thumbnail"] = norm
             return True
         return False
-    # Pick a representative picture from ``images[]`` if any.
     images = doc.get("images") or []
     if not images:
         return False
@@ -84,9 +77,6 @@ def _normalise_thumbnail(doc: Dict[str, Any]) -> bool:
     if len(images) == 1:
         candidate = images[0]
     else:
-        # Multiple entries with the same basename (one picture
-        # bound to every storage variant) — pick the first as the
-        # canonical thumbnail.
         first_basename = images[0].rsplit("/", 1)[-1].lower()
         if all(
             (img.rsplit("/", 1)[-1].lower() == first_basename)
@@ -115,11 +105,6 @@ def _normalise_images(doc: Dict[str, Any]) -> bool:
     raw = doc.get("images")
     changed = False
     if isinstance(raw, list):
-        # De-dup on the basename: three entries
-        # ``products/IP18P-256-DEN-VN/abc.jpg`` +
-        # ``products/IP18P-512-DEN-VN/abc.jpg`` +
-        # ``products/IP18P-1TB-DEN-VN/abc.jpg`` all carry the
-        # same picture; collapse them to one.
         norm: List[str] = []
         seen_basename: set = set()
         for entry in raw:
@@ -127,10 +112,6 @@ def _normalise_images(doc: Dict[str, Any]) -> bool:
                 continue
             entry_norm = _normalise_slashes(entry.strip())
             basename = entry_norm.rsplit("/", 1)[-1].lower()
-            # When the picture is identical we collapse the row to
-            # the first occurrence. When the picture differs we
-            # keep the entry so a product that genuinely carries
-            # several distinct images keeps all of them.
             if basename in seen_basename and _looks_like_product_image_path(entry_norm):
                 continue
             seen_basename.add(basename)
@@ -139,19 +120,12 @@ def _normalise_images(doc: Dict[str, Any]) -> bool:
         if norm != raw:
             doc["images"] = norm
             changed = True
-    # If a product has a thumbnail but the ``images`` array is
-    # empty / missing the canonical picture, mirror the thumbnail
-    # so the FE can render the same picture in the modal.
     thumb = doc.get("thumbnail")
     images = doc.get("images") or []
     if thumb and not images:
         doc["images"] = [thumb]
         changed = True
     elif thumb and images and thumb not in images:
-        # One representative picture per product. Replace the
-        # entire list with the canonical thumbnail so the
-        # admin-web modal stops rendering three duplicate tiles
-        # for the same product.
         doc["images"] = [thumb]
         changed = True
     return changed
@@ -242,10 +216,6 @@ async def main() -> None:
         total = await products.count_documents({})
         print(f"Repairing {total} product rows in tech_hardware_db.products ...")
 
-        # Pass 1: normalise thumbnail, normalise+dedupe images, strip
-        # legacy variants[].image_url. The fix is computed in memory
-        # and only flushed in pass 2 so an exception mid-loop leaves
-        # the collection untouched.
         pending: List[Dict[str, Any]] = []
         touched_thumb = 0
         touched_images = 0
@@ -262,13 +232,9 @@ async def main() -> None:
             if stripped:
                 touched_variants += stripped
             if new_doc or stripped:
-                # We need the full variant list to persist the
-                # stripped image_url field. Always include it.
                 new_doc["variants"] = doc.get("variants") or []
                 pending.append({"_id": doc["_id"], "set": new_doc})
 
-        # Pass 2: flush in batches of 200 to keep the wire round-trips
-        # reasonable.
         flushed = 0
         for entry in pending:
             await products.update_one({"_id": entry["_id"]}, {"$set": entry["set"]})
@@ -278,7 +244,6 @@ async def main() -> None:
             f"variants_stripped={touched_variants} (rows flushed={flushed})"
         )
 
-        # Pass 3: reconcile current_session_id.
         counts = await _reconcile_session_id(db)
         print(
             "  current_session_id: "
@@ -287,8 +252,6 @@ async def main() -> None:
             f"missing_or_null={counts['missing']}"
         )
 
-        # Final summary: count products whose thumbnail is missing
-        # or whose images list still has duplicates.
         missing_thumb = await products.count_documents(
             {"$or": [{"thumbnail": None}, {"thumbnail": ""}]}
         )
@@ -305,7 +268,6 @@ async def main() -> None:
             f"  final: missing_thumbnail={missing_thumb} duplicate_images={dup_images}"
         )
 
-        # Distribution by current_session_id (top 5).
         pipeline = [
             {"$group": {"_id": "$current_session_id", "n": {"$sum": 1}}},
             {"$sort": {"n": -1}},
@@ -316,10 +278,6 @@ async def main() -> None:
             dist[str(row["_id"])] = int(row["n"])
         print(f"  current_session_id distribution (top 5): {dict(dist)}")
 
-        # Disk: count files under products/ that the script would
-        # leave behind after the next apply (best-effort; this is
-        # diagnostic only — the apply path's purge step does the
-        # actual delete).
         up = Path(settings.UPLOAD_DIR)
         products_dir = up / "products"
         n_files = 0

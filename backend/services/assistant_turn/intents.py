@@ -64,34 +64,24 @@ import re
 from dataclasses import dataclass, field
 from typing import Iterable, List, Optional, Sequence, Tuple
 
-# ---------------------------------------------------------------------------
-# Diacritics helpers (kept in sync with services.context_assembly.extractor)
-# ---------------------------------------------------------------------------
 
 DIACRITICS_MAP: dict = {
-    # a
     "á": "a", "à": "a", "ả": "a", "ã": "a", "ạ": "a",
     "ấ": "a", "ầ": "a", "ẩ": "a", "ẫ": "a", "ậ": "a",
     "ắ": "a", "ằ": "a", "ẳ": "a", "ẵ": "a", "ặ": "a",
     "â": "a", "ă": "a",
-    # e
     "é": "e", "è": "e", "ẻ": "e", "ẽ": "e", "ẹ": "e",
     "ế": "e", "ề": "e", "ể": "e", "ễ": "e", "ệ": "e",
     "ê": "e",
-    # i
     "í": "i", "ì": "i", "ỉ": "i", "ĩ": "i", "ị": "i",
-    # o
     "ó": "o", "ò": "o", "ỏ": "o", "õ": "o", "ọ": "o",
     "ố": "o", "ồ": "o", "ổ": "o", "ỗ": "o", "ộ": "o",
     "ớ": "o", "ờ": "o", "ở": "o", "ỡ": "o", "ợ": "o",
     "ô": "o", "ơ": "o",
-    # u
     "ú": "u", "ù": "u", "ủ": "u", "ũ": "u", "ụ": "u",
     "ứ": "u", "ừ": "u", "ử": "u", "ữ": "u", "ự": "u",
     "ư": "u",
-    # y
     "ý": "y", "ỳ": "y", "ỷ": "y", "ỹ": "y", "ỵ": "y",
-    # d
     "đ": "d", "Đ": "d",
 }
 
@@ -109,9 +99,6 @@ def _norm(text: str) -> str:
     return " ".join(strip_diacritics(text).lower().split())
 
 
-# ---------------------------------------------------------------------------
-# Business-level intent enum
-# ---------------------------------------------------------------------------
 
 
 class TurnIntent(str):
@@ -148,12 +135,7 @@ class TurnIntent(str):
     UNKNOWN = "unknown"
 
 
-# ---------------------------------------------------------------------------
-# Keyword tables. Each entry is a list of NORMALISED phrases.
-# Match is "any phrase is a substring of the normalised query".
-# ---------------------------------------------------------------------------
 
-# Bare greetings — only match if the query is essentially the greeting.
 _GREETING_PHRASES: Tuple[str, ...] = (
     "chao", "chao ban", "chao anh", "chao chi", "chao em",
     "xin chao", "xin chao ban", "hello", "hi", "he lo", "chao shop",
@@ -163,8 +145,6 @@ _GRATITUDE_PHRASES: Tuple[str, ...] = (
     "cam on nhieu", "cam on anh", "cam on chi",
 )
 
-# Counting / overview — full-phrase only because substring match
-# would over-fire on "tổng bao nhiêu" within a price question.
 _COUNT_PHRASES: Tuple[str, ...] = (
     "co bao nhieu san pham", "co bao nhieu sp", "co bao nhieu mat hang",
     "tong cong bao nhieu", "tong so san pham", "catalogue co bao nhieu",
@@ -172,9 +152,6 @@ _COUNT_PHRASES: Tuple[str, ...] = (
     "co bao nhieu dien thoai", "co bao nhieu hang", "co bao nhieu dong",
     "co bao nhieu danh muc", "dang ban bao nhieu", "con hang bao nhieu",
     "trong du lieu co bao nhieu",
-    # Vietnamese number-aware variants ("bao nhiêu" w/o diacritics
-    # also matches the rule above because we stripped the diacritics
-    # first; the aliases below are kept for readability).
 )
 
 _CATALOG_PHRASES: Tuple[str, ...] = (
@@ -182,7 +159,6 @@ _CATALOG_PHRASES: Tuple[str, ...] = (
     "goi y", "list", "liet ke", "cho xem",
 )
 
-# Pricing
 _PRICING_PHRASES: Tuple[str, ...] = (
     "gia bao nhieu", "gia ban", "bao nhieu tien", "bao nhieu xi",
     "bao gia", "thanh tien", "chi phi",
@@ -194,39 +170,33 @@ _PROMO_PHRASES: Tuple[str, ...] = (
     "den khi nao", "het han", "con khuyen mai khong", "dang giam",
 )
 
-# Stock
 _STOCK_PHRASES: Tuple[str, ...] = (
     "con hang", "con may khong", "con khong", "ton kho",
     "san co", "giao ngay", "con nhieu khong", "con nhieu may",
 )
 
-# Specs
 _SPECS_PHRASES: Tuple[str, ...] = (
     "thong so", "cau hinh", "chip", "ram", "man hinh", "pin",
     "sac nhanh", "camera", "rom", "bo nho trong", "dung luong pin",
     "kich thuoc", "trong luong", "he dieu hanh",
 )
 
-# Comparison
 _COMPARISON_PHRASES: Tuple[str, ...] = (
     "so sanh", "khac nhau", "nen chon", "chon may nao",
     "khac cho nao", "nen mua", "tot hon", "manh hon",
 )
 
-# Consulting
 _CONSULTING_PHRASES: Tuple[str, ...] = (
     "tu van", "goi y may", "cho toi may", "toi can may",
     "ngan sach", "mua may cho", "phu hop", "nen mua gi",
 )
 
-# Handbook
 _HANDBOOK_PHRASES: Tuple[str, ...] = (
     "huong dan", "cach su dung", "cach bao quan", "lam sao",
     "su dung the nao", "bao quan the nao", "faq", "cau hoi thuong gap",
     "thac mac", "hoi dap",
 )
 
-# Policy — sub-categorised
 _POLICY_GENERAL_PHRASES: Tuple[str, ...] = (
     "chinh sach", "quy dinh", "the le", "noi quy", "dieu khoan",
 )
@@ -255,37 +225,28 @@ _POLICY_BUSINESS_PHRASES: Tuple[str, ...] = (
     "bao gia doanh nghiep", "theo lo", "dai ly",
 )
 
-# Quantity discount
 _QTY_DISCOUNT_PHRASES: Tuple[str, ...] = (
     "mua 10", "mua 20", "mua 50", "mua nhieu", "so luong lon",
     "chiet khau", "giam theo so luong", "bac chiet khau",
     "tu 10 may", "tu 20 may", "tu 50 may", "tren 50 may",
 )
 
-# Combo
 _COMBO_PHRASES: Tuple[str, ...] = (
     "combo", "mua kem", "tang kem", "phu kien mua kem",
     "giam cho phu kien", "gia combo",
 )
 
-# Accessory compatibility
 _ACCESSORY_COMPAT_PHRASES: Tuple[str, ...] = (
     "tuong thich", "vua may", "hop may", "dung duoc khong",
     "co vua khong", "op nao vua", "sac nao dung", "case nao vua",
     "tai nghe nao", "nao vua", "nao dung duoc",
 )
 
-# Marketing
 _MARKETING_PHRASES: Tuple[str, ...] = (
     "viet bai", "content", "marketing", "quang cao",
     "gioi thieu san pham", "bai post", "bai viet",
 )
 
-# ---------------------------------------------------------------------------
-# Follow-up detectors (only meaningful when the conversation has an
-# active product — the orchestrator will check that before trusting
-# the FOLLOWUP_* label).
-# ---------------------------------------------------------------------------
 
 _STORAGE_RE = re.compile(r"\b(\d{1,4})\s*(gb|tb|mb|kb)\b", re.IGNORECASE)
 _COLOR_WORDS = {
@@ -294,9 +255,6 @@ _COLOR_WORDS = {
 }
 
 
-# ---------------------------------------------------------------------------
-# Detection helpers
-# ---------------------------------------------------------------------------
 
 
 def _has_any_phrase(norm: str, phrases: Sequence[str]) -> bool:
@@ -318,8 +276,6 @@ def _has_color_token(norm: str) -> bool:
         return False
     tokens = set(norm.split())
     for c in _COLOR_WORDS:
-        # Multi-word colours ("xam dam") must be a phrase; single-word
-        # colours must be a whole token in the split.
         if " " in c:
             if c in norm:
                 return True
@@ -337,9 +293,6 @@ def _is_bare_phrase(norm: str, phrases: Sequence[str]) -> bool:
     return bare in phrases
 
 
-# ---------------------------------------------------------------------------
-# Data-class returned to the orchestrator
-# ---------------------------------------------------------------------------
 
 
 @dataclass
@@ -374,12 +327,7 @@ class IntentSet:
         return None
 
 
-# ---------------------------------------------------------------------------
-# Product-signal heuristic (mirrors extractor.has_signal)
-# ---------------------------------------------------------------------------
 
-# Generic product nouns (kept here so we don't import the extractor
-# to keep this module pure and side-effect-free for tests).
 _PRODUCT_NOUNS = (
     "iphone", "ipad", "macbook", "laptop", "watch", "dong ho",
     "tai nghe", "op", "sac", "cap", "day deo", "may tinh",
@@ -400,18 +348,12 @@ def _has_product_signal(norm: str, original: str) -> bool:
         return True
     if any(n in norm.split() for n in _PRODUCT_NOUNS):
         return True
-    # Bare model number ("16", "17", "S26", "A57") without context
-    # is NOT a strong product signal — only treat as signal if the
-    # user also said a known brand noun.
     has_noun = any(n in norm.split() for n in _PRODUCT_NOUNS)
     if has_noun and _MODEL_NUMBER_RE.search(norm):
         return True
     return False
 
 
-# ---------------------------------------------------------------------------
-# Public API
-# ---------------------------------------------------------------------------
 
 
 def classify(query: str) -> IntentSet:
@@ -431,7 +373,6 @@ def classify(query: str) -> IntentSet:
 
     matches: List[IntentMatch] = []
 
-    # 1) Bare smalltalk
     is_greeting = _is_bare_phrase(norm, _GREETING_PHRASES) or (
         norm.split()[:1] in (["chao"], ["hello"], ["hi"])
         and len(norm.split()) <= 3
@@ -445,19 +386,15 @@ def classify(query: str) -> IntentSet:
 
     has_product = _has_product_signal(norm, raw)
 
-    # 2) Counting / overview
     if _has_any_phrase(norm, _COUNT_PHRASES):
         matches.append(IntentMatch(TurnIntent.COUNT_OVERVIEW, 0.95))
 
-    # 3) Catalog filter
     if _has_any_phrase(norm, _CATALOG_PHRASES):
         matches.append(IntentMatch(TurnIntent.CATALOG_FILTER, 0.85))
 
-    # 4) Product signal
     if has_product:
         matches.append(IntentMatch(TurnIntent.MODEL_LOOKUP, 0.7))
 
-    # 5) Pricing / promo / stock
     if _has_any_phrase(norm, _PRICING_PHRASES):
         matches.append(IntentMatch(TurnIntent.PRICING, 0.95))
     if _has_any_phrase(norm, _PROMO_PHRASES):
@@ -465,21 +402,17 @@ def classify(query: str) -> IntentSet:
     if _has_any_phrase(norm, _STOCK_PHRASES):
         matches.append(IntentMatch(TurnIntent.STOCK, 0.95))
 
-    # 6) Specs
     if _has_any_phrase(norm, _SPECS_PHRASES):
         matches.append(IntentMatch(TurnIntent.SPECS, 0.7))
 
-    # 7) Comparison / consulting
     if _has_any_phrase(norm, _COMPARISON_PHRASES):
         matches.append(IntentMatch(TurnIntent.COMPARISON, 0.9))
     if _has_any_phrase(norm, _CONSULTING_PHRASES):
         matches.append(IntentMatch(TurnIntent.CONSULTING, 0.9))
 
-    # 8) Handbook
     if _has_any_phrase(norm, _HANDBOOK_PHRASES):
         matches.append(IntentMatch(TurnIntent.HANDBOOK, 0.9))
 
-    # 9) Policy sub-categories
     if _has_any_phrase(norm, _POLICY_WARRANTY_PHRASES):
         matches.append(IntentMatch(TurnIntent.POLICY_WARRANTY, 0.95))
     elif _has_any_phrase(norm, _POLICY_DELIVERY_PHRASES):
@@ -495,7 +428,6 @@ def classify(query: str) -> IntentSet:
     elif _has_any_phrase(norm, _POLICY_GENERAL_PHRASES):
         matches.append(IntentMatch(TurnIntent.POLICY_GENERAL, 0.85))
 
-    # 10) Quantity discount / combo / accessory compat
     if _has_any_phrase(norm, _QTY_DISCOUNT_PHRASES):
         matches.append(IntentMatch(TurnIntent.QUANTITY_DISCOUNT, 0.95))
     if _has_any_phrase(norm, _COMBO_PHRASES):
@@ -503,12 +435,9 @@ def classify(query: str) -> IntentSet:
     if _has_any_phrase(norm, _ACCESSORY_COMPAT_PHRASES):
         matches.append(IntentMatch(TurnIntent.ACCESSORY_COMPAT, 0.95))
 
-    # 11) Marketing
     if _has_any_phrase(norm, _MARKETING_PHRASES):
         matches.append(IntentMatch(TurnIntent.MARKETING, 0.9))
 
-    # 12) Follow-ups — only meaningful with an active product; we
-    # emit the label regardless so the orchestrator can decide.
     bare_norm = "".join(ch for ch in norm if ch.isalnum() or ch.isspace()).strip()
     is_bare_storage = bool(_STORAGE_RE.fullmatch(bare_norm)) or bool(re.fullmatch(r"\s*\d{1,4}\s*", bare_norm))
     if is_bare_storage:
@@ -541,7 +470,6 @@ def classify(query: str) -> IntentSet:
     )
 
 
-# Priority used to break ties between multiple matched labels.
 _PRIORITY: Tuple[str, ...] = (
     TurnIntent.MODEL_LOOKUP,
     TurnIntent.PRICING,

@@ -63,12 +63,9 @@ export const PolicyManager: React.FC = () => {
   const [discountPolicies, setDiscountPolicies] = useState<DiscountPolicy[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  // Per-block error banners (mục 1d). When one block fails the other
-  // still renders, with the failure surfaced next to its block.
   const [priceListsError, setPriceListsError] = useState<string | null>(null);
   const [discountPoliciesError, setDiscountPoliciesError] = useState<string | null>(null);
 
-  // PriceList modal
   const [showPL, setShowPL] = useState(false);
   const [plForm, setPlForm] = useState({
     title: '', product_id: '', list_price: 0,
@@ -77,7 +74,6 @@ export const PolicyManager: React.FC = () => {
   });
   const [plSubmitting, setPlSubmitting] = useState(false);
 
-  // DiscountPolicy modal
   const [showDP, setShowDP] = useState(false);
   const [dpForm, setDpForm] = useState({
     title: '',
@@ -95,10 +91,6 @@ export const PolicyManager: React.FC = () => {
     setPriceListsError(null);
     setDiscountPoliciesError(null);
     setError(null);
-    // Load the two blocks INDEPENDENTLY so a failure on one does not
-    // blank out the other (mục 1d). Each Promise.allSettled carries
-    // its own error string; the unified banner stays for fatal
-    // failures (auth, network down).
     const [plRes, dpRes] = await Promise.allSettled([
       policiesAPI.listPriceLists(),
       policiesAPI.listDiscountPolicies(),
@@ -120,7 +112,6 @@ export const PolicyManager: React.FC = () => {
 
   useEffect(() => { load(); }, []);
 
-  // ---- PriceList actions ----
 
   const openPL = () => {
     setPlForm({
@@ -157,7 +148,6 @@ export const PolicyManager: React.FC = () => {
     await load();
   };
 
-  // ---- DiscountPolicy actions ----
 
   const openDP = () => {
     setDpForm({
@@ -229,12 +219,11 @@ export const PolicyManager: React.FC = () => {
     await load();
   };
 
-  // ---- Bulk import (P) ----
   const [showImport, setShowImport] = useState<null | 'pl' | 'dp'>(null);
 
   return (
     <div className="space-y-6">
-      {/* Header */}
+      {}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-extrabold text-white flex items-center gap-2">
@@ -270,7 +259,7 @@ export const PolicyManager: React.FC = () => {
         </div>
       )}
 
-      {/* === Price Lists tab === */}
+      {}
       {tab === 'pl' && (
         <div className="space-y-4">
           <div className="text-xs text-slate-500 italic text-right">
@@ -317,7 +306,7 @@ export const PolicyManager: React.FC = () => {
         </div>
       )}
 
-      {/* === Discount Policies tab === */}
+      {}
       {tab === 'dp' && (
         <div className="space-y-4">
           <div className="text-xs text-slate-500 italic text-right">
@@ -373,7 +362,7 @@ export const PolicyManager: React.FC = () => {
         </div>
       )}
 
-      {/* === PriceList Modal === */}
+      {}
       {showPL && (
         <Modal title="Tạo bảng giá" onClose={() => setShowPL(false)}>
           <div className="space-y-4">
@@ -421,7 +410,7 @@ export const PolicyManager: React.FC = () => {
         </Modal>
       )}
 
-      {/* === DiscountPolicy Modal === */}
+      {}
       {showDP && (
         <Modal title="Tạo chính sách chiết khấu" onClose={() => setShowDP(false)}>
           <div className="space-y-4">
@@ -451,7 +440,7 @@ export const PolicyManager: React.FC = () => {
                 }))} />
             </label>
 
-            {/* Tier editor */}
+            {}
             <div>
               <div className="flex items-center justify-between mb-2">
                 <span className="text-xs font-semibold text-slate-300">Các bậc chiết khấu</span>
@@ -553,7 +542,7 @@ export const PolicyManager: React.FC = () => {
         />
       )}
 
-      {/* Footer note — clarifies the data-flow ownership. */}
+      {}
       <div className="bg-slate-900 border border-slate-800 rounded-xl p-3 text-xs text-slate-400">
         {t('policyManager.docxSourcedNote')}{' '}
         <Link to="/docx-sessions" className="text-cyan-300 hover:text-cyan-200 underline">
@@ -564,7 +553,6 @@ export const PolicyManager: React.FC = () => {
   );
 };
 
-// ---- Shared components ----
 
 function Table({
   columns,
@@ -693,9 +681,6 @@ function ImportPolicyModal({
   };
 
   const onDownloadTemplate = async (format: 'xlsx' | 'docx') => {
-    // Fetch via the shared API client (which carries the JWT) and
-    // trigger a real save dialog. Browsers strip Authorization on
-    // href/window.open navigation, so direct URLs returned 401.
     const kindPath = kind === 'price_list' ? 'price_list' : 'discount_policy';
     const result = await downloadFile(
       `/ingestion/policy/template?kind=${kindPath}&format=${format}`,

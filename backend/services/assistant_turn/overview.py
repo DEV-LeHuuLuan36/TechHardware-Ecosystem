@@ -45,16 +45,11 @@ from core.database import get_database
 logger = logging.getLogger(__name__)
 
 
-# Vietnamese / English status aliases — the catalog has been
-# written with mixed languages across the docx sessions.
 _ACTIVE_STATUSES = ("Đang bán", "Active", "Hoạt động", "dang_ban", "active")
 _DISCONTINUED_STATUSES = ("Ngưng bán", "Discontinued", "Ngừng bán", "ngung_ban", "discontinued")
 _PHONE_CATEGORY_KEYS = ("Điện thoại", "Dien thoai", "dien_thoai", "phone")
 
 
-# ---------------------------------------------------------------------------
-# Data-class
-# ---------------------------------------------------------------------------
 
 
 @dataclass
@@ -77,9 +72,6 @@ class CatalogueSummary:
         return asdict(self)
 
 
-# ---------------------------------------------------------------------------
-# Public API
-# ---------------------------------------------------------------------------
 
 
 async def summary() -> CatalogueSummary:
@@ -97,9 +89,6 @@ async def summary() -> CatalogueSummary:
     products = db["products"]
     categories = db["categories"]
 
-    # ---- product_count, active_product_count, brand_count,
-    #      phone_count, discontinued_count — all via a single
-    #      aggregation pipeline that streams every product once.
     summary_pipe = [
         {
             "$group": {
@@ -199,11 +188,6 @@ async def summary() -> CatalogueSummary:
     discontinued_count = int(summary_row.get("discontinued_count") or 0)
     brand_set = [b for b in (summary_row.get("brands") or []) if b]
 
-    # ---- in_stock_unit_count — sum of variants[].stock_qty for
-    #      active products. This requires walking every variant;
-    #      we cap the cursor at 5000 rows to avoid pathological
-    #      catalogs in dev environments. A real production loader
-    #      with 10k+ products would push this into a background job.
     in_stock_unit_count = 0
     cursor = products.find(
         {"status": {"$in": list(_ACTIVE_STATUSES)}},
@@ -219,9 +203,6 @@ async def summary() -> CatalogueSummary:
                 if qty > 0:
                     in_stock_unit_count += qty
 
-    # ---- categories — read from the categories collection AND
-    #      fall back to distinct values from products if the
-    #      collection is empty.
     cat_names: List[str] = []
     seen_norm: set = set()
     async for cat in categories.find({}, {"name": 1, "slug": 1}).sort("name", 1):
@@ -299,9 +280,6 @@ def render_summary_text(s: CatalogueSummary) -> str:
     )
 
 
-# ---------------------------------------------------------------------------
-# Filtered lists — used by CATALOG_FILTER intent
-# ---------------------------------------------------------------------------
 
 
 async def list_active_products_by_brand(brand: str, *, limit: int = 25) -> List[Dict[str, Any]]:

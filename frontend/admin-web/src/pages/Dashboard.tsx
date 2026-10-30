@@ -29,8 +29,6 @@ interface AssistantUsageData {
 }
 
 const computeDefaultRange = (): { from: string; to: string } => {
-  // 7 days window ending today (UTC dates; the dashboard recomputes on the
-  // backend using the configured timezone, so this is just a hint).
   const today = new Date();
   const from = new Date(today);
   from.setUTCDate(from.getUTCDate() - 6);
@@ -222,7 +220,7 @@ export const Dashboard: React.FC = () => {
 
   return (
     <div className="space-y-8">
-      {/* Header */}
+      {}
       <div>
         <h1 className="text-2xl font-extrabold text-white tracking-tight">
           {t('dashboard.title')}
@@ -230,7 +228,7 @@ export const Dashboard: React.FC = () => {
         <p className="text-xs text-slate-400 mt-1">{t('dashboard.subtitle')}</p>
       </div>
 
-      {/* Metrics Row */}
+      {}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
         <div className="p-5 rounded-2xl bg-slate-900 border border-slate-800 space-y-3">
           <div className="flex items-center justify-between">

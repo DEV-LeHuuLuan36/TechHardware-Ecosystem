@@ -24,9 +24,6 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/ingestion/policy", tags=["ingestion-policy"])
 
 
-# ---------------------------------------------------------------------------
-# Schemas
-# ---------------------------------------------------------------------------
 
 class PolicyPreviewRow(BaseModel):
     title: str | None = None
@@ -50,7 +47,6 @@ class PolicyPreviewResponse(BaseModel):
     preview_rows: list[dict[str, Any]] = Field(default_factory=list)
     row_errors: list[dict[str, str]] = Field(default_factory=list)
     detected_columns: list[str] = Field(default_factory=list)
-    # opaque token echoed by /commit
     file_path: str | None = None
 
 
@@ -77,9 +73,6 @@ class PolicyImportResponse(BaseModel):
     detail: list[dict[str, Any]] = Field(default_factory=list)
 
 
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
 
 ALLOWED_PRODUCT_EXT = {".xlsx", ".xls", ".csv"}
 ALLOWED_PDF_EXT = {".pdf"}
@@ -113,9 +106,6 @@ def _sha256(path: str) -> str:
     return h.hexdigest()
 
 
-# ---------------------------------------------------------------------------
-# Routes
-# ---------------------------------------------------------------------------
 
 @router.get("/template")
 async def download_policy_template(
@@ -298,13 +288,6 @@ async def commit_policy_import(
                 eff_from = _parse_iso(row.effective_from)
                 eff_to = _parse_iso(row.effective_to) if row.effective_to else None
 
-                # Idempotency: a row is considered a duplicate when an
-                # existing price_list already has the same
-                # (title, product_id, list_price, effective_from). The
-                # ingest path is documented to NEVER overwrite an
-                # Approved record; if a matching Approved record exists
-                # the new row must remain a Draft (handled by the
-                # service).
                 pl_filter = {
                     "title": row.title,
                     "product_id": row.product_id,
@@ -343,12 +326,6 @@ async def commit_policy_import(
                 eff_from = _parse_iso(row.effective_from)
                 eff_to = _parse_iso(row.effective_to) if row.effective_to else None
 
-                # Idempotency for discount policies: dedup on the
-                # fingerprint of (title, product_ids, category_ids,
-                # tier-set, effective_from). The tier-set is
-                # canonicalised to a stable string before being
-                # hashed, so two rows with identical tiers (in any
-                # order) collapse to the same fingerprint.
                 tier_canon = "|".join(
                     sorted(
                         f"{int(t['min_qty'])}-"
@@ -395,7 +372,6 @@ async def commit_policy_import(
                     effective_to=eff_to,
                     actor=actor,
                 )
-                # Stamp the fingerprint so future re-imports match.
                 await discount_policy_repo.update(
                     str(created.get("_id") or created.get("id")),
                     {"tiers_fingerprint": fp},
@@ -422,7 +398,6 @@ def _parse_iso(value: str):
     try:
         return datetime.fromisoformat(value.replace("Z", "+00:00"))
     except Exception:
-        # tolerate dd/mm/yyyy
         for fmt in ("%Y-%m-%d", "%d/%m/%Y"):
             try:
                 return datetime.strptime(value, fmt)

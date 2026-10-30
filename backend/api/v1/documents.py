@@ -34,7 +34,6 @@ from services.knowledge import knowledge_service
 router = APIRouter(prefix="/documents", tags=["documents"])
 
 
-# Allowed file extensions for upload. Enforced at the API layer so a
                                                       
 ALLOWED_EXTENSIONS = frozenset({"txt", "md", "pdf", "docx"})
 
@@ -45,9 +44,6 @@ def _is_allowed_extension(filename: str) -> bool:
     return filename.rsplit(".", 1)[-1].lower() in ALLOWED_EXTENSIONS
 
 
-# ---------------------------------------------------------------------------
-# Read endpoints (any authenticated user can list / view).
-# ---------------------------------------------------------------------------
 
 @router.get("/", response_model=List[DocumentResponse])
 async def list_documents(
@@ -58,14 +54,10 @@ async def list_documents(
         docs = await document_repo.get_by_group(group_id)
     else:
         docs = await document_repo.list_all()
-    # Augment every document with the metadata of its latest version so
-    # the FE table can render the type / scope / session columns without
-    # a per-row version call.
     from core.database import get_database
     db = get_database()
     if db is not None and docs:
         doc_ids = [d["id"] for d in docs]
-        # One bulk query for the latest version per document.
         pipeline = [
             {"$match": {"document_id": {"$in": doc_ids}}},
             {"$sort": {"version_no": -1}},
@@ -81,12 +73,6 @@ async def list_documents(
             sid = row.get("docx_session_id")
             session_no = None
             if sid:
-                # ``document_versions.docx_session_id`` is stored as a
-                # string (the session's ObjectId hex form) while
-                # ``docx_sessions._id`` is an ObjectId. Coerce here
-                # so the join works; otherwise every document shows
-                # "–" in the Phiên column even when it belongs to
-                # session #1.
                 try:
                     sess = await db["docx_sessions"].find_one(
                         {"_id": _oid(sid)}, {"session_no": 1}
@@ -172,9 +158,6 @@ async def list_approval_records(
     return [ApprovalRecordResponse(**r) for r in records]
 
 
-# ---------------------------------------------------------------------------
-# Write endpoints — RBAC enforced via core.rbac.
-# ---------------------------------------------------------------------------
 
 @router.post(
     "/",
@@ -211,8 +194,6 @@ async def create_document(
         file_size=file_size,
         actor=actor,
     )
-    # Fire-and-forget cache invalidation — first version changes the
-    # knowledge set, so any cached context is stale.
     try:
         from services.ai import ai_service
         ai_service.refresh_context()
@@ -283,9 +264,6 @@ async def decide_version(
     doc_id: str,
     version_id: str,
     payload: ApprovalDecision,
-    # Legacy document approval queue: PRODUCT_ADMIN + SYSTEM_ADMIN.
-    # SALES_MANAGER is NOT permitted to approve these (they only
-    # see status, per the RBAC matrix.
     actor: dict = Depends(require_role(Role.PRODUCT_ADMIN, Role.SYSTEM_ADMIN)),
 ):
     """Approve or reject a pending version."""
@@ -306,7 +284,6 @@ async def expire_version(
     doc_id: str,
     version_id: str,
     payload: ExpireRequest,
-    # Same matrix as approve above.
     actor: dict = Depends(require_role(Role.PRODUCT_ADMIN, Role.SYSTEM_ADMIN)),
 ):
     """Expire an Approved version."""
@@ -349,13 +326,11 @@ async def delete_document(
             },
         )
 
-    # RBAC: SYSTEM_ADMIN, or creator of any non-Approved version.
     if actor.get("role") != Role.SYSTEM_ADMIN.value:
         creators = {v.get("created_by") for v in versions}
         if actor.get("username") not in creators:
             raise HTTPException(403, "Only System Admin or a version creator may delete this document")
 
-    # Remove files referenced by any remaining version (best-effort).
     for v in versions:
         fp = v.get("file_path")
         if fp and os.path.exists(fp):
@@ -364,9 +339,6 @@ async def delete_document(
             except Exception:
                 pass
 
-    # Cascade-delete child rows. We do NOT use Mongo transactions
-    # because the demo deployment has no replica set; sequential
-    # deletes are good enough for a prototype and idempotent.
     await document_version_repo.collection.delete_many({"document_id": doc["_id"]})
     await approval_record_repo.collection.delete_many({"document_id": doc["_id"]})
     await document_repo.delete(doc_id)
@@ -380,9 +352,6 @@ async def delete_document(
     return {"message": "Document deleted successfully"}
 
 
-# ---------------------------------------------------------------------------
-# Legacy compatibility — keep the old POST /upload endpoint working.
-# ---------------------------------------------------------------------------
 
 @router.post("/upload", response_model=Dict[str, Any],
              status_code=status.HTTP_201_CREATED, deprecated=True)

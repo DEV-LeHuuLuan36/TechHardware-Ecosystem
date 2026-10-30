@@ -22,8 +22,6 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Mapping, Optional
 
 
-# Default intro/outro strings — kept here so the lookup page and the
-# Content Studio fall back to the same wording.
 DEFAULT_INTRO_VI = (
     "Chào anh/chị, cảm ơn anh/chị đã quan tâm đến sản phẩm của TechHardware. "
     "Em xin gửi báo giá chi tiết cho đơn hàng của anh/chị như sau."

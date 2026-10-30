@@ -13,29 +13,6 @@ from core.rbac import Role, require_role
 
 router = APIRouter(prefix="/knowledge", tags=["knowledge"])
 
-# ---------------------------------------------------------------------------
-# GET  /knowledge/groups
-#     List the available knowledge groups. DocumentManager uses this
-#     to resolve the canonical group id when uploading a new document;
-#     the AI context builder reads the same collection when it walks
-#     included_doc_versions during a snapshot rebuild.
-#
-# GET  /knowledge/rebuild
-#     Force a rebuild of the knowledge snapshot.
-#
-# GET  /knowledge/snapshot
-#     Return the most recent knowledge snapshot.
-#
-# GET  /knowledge/snapshot/versions
-#     Debug helper that lists all known snapshot versions, newest first.
-#
-# The legacy doc×prompt matrix endpoints (matrix, items/generate-one,
-# items/missing-pairs, items/all-pairs, generate/{group_id}, excel
-# export, prompts CRUD) were removed together with the legacy matrix
-# tab — the production AI context builder reads from
-# document_versions / discount_policies / products and never consumed
-# the ``knowledge_items`` collection that the matrix rendered.
-# ---------------------------------------------------------------------------
 
 
 @router.get("/groups", response_model=List[KnowledgeGroupResponse])

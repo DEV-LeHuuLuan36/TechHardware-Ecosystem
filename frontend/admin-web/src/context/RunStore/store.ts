@@ -142,7 +142,6 @@ class RunStore {
       try {
         prev.abortController.abort();
       } catch {
-        // Already aborted — ignore.
       }
     }
     this.slots[key] = {
@@ -165,7 +164,6 @@ class RunStore {
         try {
           prev.abortController.abort();
         } catch {
-          // Ignore.
         }
       }
       this.slots[key] = emptySlot();

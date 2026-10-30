@@ -16,9 +16,6 @@ from core.config import settings
 logger = logging.getLogger("uvicorn.error")
 
 
-# ---------------------------------------------------------------------------
-# Public dataclasses — the only types callers should care about.
-# ---------------------------------------------------------------------------
 
 @dataclass
 class LLMRequest:
@@ -29,35 +26,19 @@ class LLMRequest:
     already have a composed string from CAA.
     """
 
-    # Chat-style messages (preferred). Mutually exclusive with prompt/system.
     messages: Optional[List[Dict[str, str]]] = None
-    # Single-string prompt with optional system prompt (legacy / CAA path).
     prompt: Optional[str] = None
     system: Optional[str] = None
 
-    # Sampling. Defaults chosen for the sales-copilot use case (factual,
-    # low-temperature). Override per-call when the assistant module needs a
-    # different style.
     model: Optional[str] = None
     temperature: float = 0.3
     top_p: float = 0.9
     num_predict: int = 600
 
-    # Stop tokens. Empty list = no custom stops (Ollama's defaults
-    # still apply). The assistant pass MUST set explicit stops so the
-    # model does not continue generating the chat-template tokens
-    # (``[INST]``, ``<<SYS>>``, ``assistant:``) as plain text. Llama
-    # 3.1 default stops are ``<|start_header_id|>`` and
-    # ``<|end_of_text|>``; we add ``<|eot_id|>`` for safety and
-    # ``assistant:`` as a guard against templates that re-emit the
-    # role label.
     stop: Optional[List[str]] = None
 
-    # flip the flag without touching the gateway code.
     stream: bool = False
 
-    # Per-request timeout. Defaults to settings.OLLAMA_HTTP_TIMEOUT (180s
-    # in prod, 5s in tests via conftest).
     timeout_seconds: Optional[float] = None
 
 
@@ -80,32 +61,12 @@ class LLMResult:
     total_latency_ms: int
     truncated: bool
     model_used: str
-    error_class: Optional[str] = None   # "timeout" | "connect" | "http" | "empty" | "truncated" | None
+    error_class: Optional[str] = None
     raw: Optional[Dict[str, Any]] = None
 
 
-# ---------------------------------------------------------------------------
                                                                             
-# ---------------------------------------------------------------------------
-#
-# Windows closes idle TCP sockets after ~5 minutes of silence. httpx's
                                                                      
-# first request after a long gap lands on a stale connection and raises
-# ``ConnectionResetError`` / ``httpx.RemoteProtocolError`` / ``ReadError``.
-#
-# The fix has two layers:
-#
-# 1. Cap idle keep-alive at 60s so httpx drops the connection BEFORE the
-#    OS does. The next request opens a fresh connection — one extra TCP
-#    handshake but no surprise failures.
-# 2. Retry EXACTLY ONCE on transport-level errors. The retry uses a new
-#    ``AsyncClient`` so the new connection comes from a fresh pool, not
-#    the poisoned one. We do NOT retry on ``TimeoutException``: if
-#    Ollama is genuinely busy, retrying would stack the same request on
-#    top of itself on a 4 GB card.
-#
-# Both values are exposed as module-level constants so tests can shorten
-# the retry loop without monkeypatching timing.
 _RETRIABLE_ERROR_CLASSES: tuple[type[BaseException], ...] = (
     httpx.ConnectError,
     httpx.RemoteProtocolError,
@@ -131,15 +92,7 @@ class _PostResult:
     attempts: int = 1
 
 
-# ---------------------------------------------------------------------------
-# Adapter
-# ---------------------------------------------------------------------------
 
-#: Tokens that mark the start of the next chat-template role. When
-#: the model leaks past ``<|eot_id|>`` (or the template's equivalent)
-#: into the next header, everything from the FIRST occurrence
-#: onward is template noise that must NOT reach the FE. Order:
-#: the most specific tokens come first so the cut is exact.
 _TEMPLATE_ARTIFACTS: tuple = (
     "<|start_header_id|>",
     "<|end_of_text|>",
@@ -157,12 +110,6 @@ _TEMPLATE_ARTIFACTS: tuple = (
     "assistant ：",
 )
 
-#: ``<|...|>`` / ``[INST]`` etc. can appear inside normal text
-#: (e.g. a quoted spec mentioning "<|eot_id|>" verbatim). Only
-#: treat the token as a template artifact when it is preceded
-#: by a line break or a closing punctuation character; the
-#: default chat templates always emit the token at the START of
-#: a line. This keeps the heuristic safe for in-text mentions.
 
 _TEMPLATE_ARTIFACT_RE = re.compile(
     r"(?m)^[ \t]*(?:"
@@ -196,8 +143,6 @@ class LLMGateway:
     httpx MockTransport.
     """
 
-    #: Surfaced to callers in ``model_used``. Format mirrors the existing
-    #: legacy provider so the frontend does not need to change labels.
     DEFAULT_MODEL_LABEL_TEMPLATE = "Ollama ({model})"
 
     def __init__(
@@ -210,14 +155,12 @@ class LLMGateway:
         self.base_url = (base_url or settings.OLLAMA_BASE_URL).rstrip("/")
         self.model = model or settings.OLLAMA_MODEL
         self.num_ctx = int(num_ctx if num_ctx is not None else settings.OLLAMA_NUM_CTX)
-        # Used when LLMRequest.timeout_seconds is not provided.
         self.default_timeout_seconds = float(
             default_timeout_seconds
             if default_timeout_seconds is not None
             else settings.OLLAMA_HTTP_TIMEOUT
         )
 
-    # -- public API --------------------------------------------------------
 
     async def ask(self, req: LLMRequest) -> LLMResult:
         """Make one LLM call. Always returns an LLMResult; never raises."""
@@ -239,15 +182,8 @@ class LLMGateway:
                 error_class="empty",
             )
 
-        # Pre-flight: estimate the rendered prompt length so we can warn
-        # before Ollama silently truncates. We use the character-based
-        # heuristic only — the live ``LlamaTokenizer`` is reserved for
                                                                 
-        # the live tokenizer here would multiply the user's perceived
-        # FALLBACK wait by the tokenizer's 3-attempt probe when Ollama
                                                                
-        #
-        # The heuristic over-counts Vietnamese (2.5 chars/token vs the
                                                                    
                                                               
                                                                       
@@ -266,10 +202,6 @@ class LLMGateway:
             "model": model,
             "messages": messages,
             "stream": bool(req.stream),
-            # keep the model resident in VRAM. ``-1`` means
-            # permanent (Ollama never evicts between requests), so the
-            # first call after daemon startup does not pay the ~30 s
-            # model-load cost. Source of truth: core.config.Settings.
             "keep_alive": settings.OLLAMA_KEEP_ALIVE,
             "options": {
                 "temperature": float(req.temperature),
@@ -278,11 +210,6 @@ class LLMGateway:
                 "num_predict": int(req.num_predict),
             },
         }
-        # Wire custom stop tokens so the model never bleeds into the
-        # next chat-template turn. The default list mirrors the
-        # chat-template marker tokens for Llama 3.1 + a defensive
-        # ``assistant:`` stop so legacy Mistral / Vicuna templates
-        # cannot push the role label into the answer text.
         if req.stop:
             payload["options"]["stop"] = list(req.stop)
 
@@ -306,10 +233,6 @@ class LLMGateway:
             )
 
         if post.error_class is not None:
-            # ``connect`` (initial or post-retry failure) or ``http``
-            # (catch-all transport error). Retry budget is already
-            # exhausted — surface to caller as a hard failure so the
-            # assistant router can swap to FALLBACK.
             logger.warning(
                 "[LLM GATEWAY] Ollama transport failure: error_class=%s "
                 "attempts=%d detail=%s",
@@ -327,7 +250,6 @@ class LLMGateway:
 
         res = post.response
         if res is None:
-            # Defensive: helper should never reach here with both None fields.
             return LLMResult(
                 ok=False, answer=None,
                 prompt_tokens=None, completion_tokens=None, total_tokens=None,
@@ -367,18 +289,8 @@ class LLMGateway:
                 error_class="http",
             )
 
-        # Ollama chat response shape:
-        #   { "message": {"role": "assistant", "content": "..."},
-        #     "prompt_eval_count": N, "eval_count": M,
-        #     "prompt_eval_duration": ns, "eval_duration": ns, ... }
         content = ((data.get("message") or {}).get("content")) or ""
 
-        # Sanitize leaked chat-template tokens. Some template
-        # implementations (notably when the prompt is fed as a single
-        # ``prompt`` field with the chat template auto-applied) bleed
-        # the next role header into the answer text. Cut at the
-        # first occurrence of any of these tokens so only the actual
-        # assistant text reaches the FE.
         content = _strip_template_artifacts(content)
 
         if not content.strip():
@@ -400,8 +312,6 @@ class LLMGateway:
         completion_tokens = data.get("eval_count")
         prompt_eval_duration_ns = data.get("prompt_eval_duration")
 
-        # TTFT approximation: time to process the prompt. Ollama does not
-        # expose time-to-first-byte directly, but prompt_eval_duration is
                                                                 
         ttft_ms: Optional[int] = None
         if isinstance(prompt_eval_duration_ns, (int, float)) and prompt_eval_duration_ns > 0:
@@ -411,10 +321,6 @@ class LLMGateway:
         if isinstance(prompt_tokens, int) and isinstance(completion_tokens, int):
             total_tokens = prompt_tokens + completion_tokens
 
-        # Ollama-side signal that the prompt was longer than num_ctx and
-        # got truncated. We treat the gateway-side estimate as the
-        # authoritative flag (already set above); done_reason="length"
-        # tells us the COMPLETION was truncated, not the prompt.
         if data.get("done_reason") == "length":
             logger.warning(
                 "[LLM GATEWAY] Ollama reported done_reason='length'; "
@@ -436,12 +342,10 @@ class LLMGateway:
             raw=data,
         )
 
-    # -- helpers -----------------------------------------------------------
 
     def model_label(self, model: Optional[str] = None) -> str:
         return self.DEFAULT_MODEL_LABEL_TEMPLATE.format(model=model or self.model)
 
-    # -- transport: keep-alive cap + 1-shot retry --------------------------
 
     def _make_client(self, timeout: float) -> httpx.AsyncClient:
 
@@ -475,7 +379,6 @@ class LLMGateway:
                 try:
                     res = await client.post(url, json=payload)
                 except httpx.TimeoutException as exc:
-                    # Busy Ollama -> do NOT retry. Caller decides.
                     return _PostResult(
                         error_class="timeout",
                         error_detail=str(exc),
@@ -491,7 +394,7 @@ class LLMGateway:
                             attempts, _MAX_RETRIES + 1,
                             type(exc).__name__, exc,
                         )
-                        continue  # next iteration -> fresh client
+                        continue
                     return _PostResult(
                         error_class="connect",
                         error_detail=str(exc),
@@ -506,7 +409,6 @@ class LLMGateway:
 
             return _PostResult(response=res, attempts=attempts)
 
-        # Should be unreachable; defensive.
         return _PostResult(
             error_class="connect",
             error_detail=str(last_exc) if last_exc else "unknown",
@@ -549,10 +451,6 @@ class LLMGateway:
         return []
 
 
-# ---------------------------------------------------------------------------
-# Module-level singleton — production code uses this.
-# Tests construct their own gateway or monkeypatch the singleton.
-# ---------------------------------------------------------------------------
 
 llm_gateway = LLMGateway()
 

@@ -145,15 +145,11 @@ export const ContentStudio: React.FC = () => {
   const [toast, setToast] = useState<string | null>(null);
   const [drafts, setDrafts] = useState<DraftItem[]>([]);
 
-  // Per-mode run slots. The active slot depends on the currently
-  // selected content type, so navigating or remounting keeps the live
-  // run visible and lets the operator stop it from any tab.
   const activeSlotKey = contentSlotKeyForMode(CONTENT_TYPE_TO_MODE[contentType]);
   const slot = useRunSlot(activeSlotKey);
   const actions = useRunActions();
   const isSlotRunning = slot.inProgress;
 
-  // --- Bulk quote state ---
   const [quoteLines, setQuoteLines] = useState<QuoteLine[]>([
     { id: makeLineId(), productId: '', productLabel: '', variantSku: '', qty: 30 },
   ]);
@@ -186,7 +182,6 @@ export const ContentStudio: React.FC = () => {
       const items = (res.data.items || []) as DraftItem[];
       setDrafts(items);
     } catch {
-      // Silent — list failure is non-blocking on first load.
     }
   }
 
@@ -205,7 +200,6 @@ export const ContentStudio: React.FC = () => {
     }
   }
 
-  // -------- Bulk quote helpers --------
   const pickerItems: ProductPickerItem[] = useMemo(
     () =>
       productList.map((p) => {
@@ -287,7 +281,6 @@ export const ContentStudio: React.FC = () => {
     [quoteLines],
   );
 
-  // Debounced auto-compute when lines change.
   useEffect(() => {
     if (contentType !== 'quote_email') return;
     if (debounceRef.current) {
@@ -327,7 +320,6 @@ export const ContentStudio: React.FC = () => {
     }
   }
 
-  // -------- Drafts: generate / save / copy / load --------
   async function handleGenerate() {
     const query = sourceQuery.trim();
     if (!query || query.length < 5) {
@@ -346,7 +338,6 @@ export const ContentStudio: React.FC = () => {
     };
     const started = actions.begin(slotKey, request);
     if (!started) {
-      // Same mode is already running — refuse duplicate submit.
       return;
     }
     setError(null);
@@ -391,8 +382,6 @@ export const ContentStudio: React.FC = () => {
     }
   }
 
-  // On remount, restore the prior result for the active mode so the
-  // operator does not lose the freshly generated draft.
   useEffect(() => {
     if (isSlotRunning) return;
     const r = slot.result as ContentConsultResult | null;

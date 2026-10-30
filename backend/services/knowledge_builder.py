@@ -18,7 +18,6 @@ logger = logging.getLogger(__name__)
 
 
                                                                   
-# is the steady state; Superseded versions are no longer authoritative.
 _IN_EFFECT_STATUSES = ("Approved",)
 
 
@@ -26,14 +25,6 @@ def _now() -> datetime:
     return datetime.utcnow()
 
 
-# ---------------------------------------------------------------------------
-# Current session resolution (mục 6)
-#
-# When at least one ``docx_sessions`` row has ``status=Current``, the
-# AI snapshot is restricted to that session's docs. The fallback
-# (no Current session) preserves the legacy "all approved" behaviour
-# so deployments that haven't approved a session yet keep working.
-# ---------------------------------------------------------------------------
 
 async def _current_session_id() -> Optional[str]:
     """Return the id of the active session, or ``None`` if no session
@@ -72,7 +63,6 @@ async def _approved_in_effect(
             continue
         if eff_to is not None and eff_to <= now:
             continue
-        # Replace ObjectId with str so the snapshot is JSON-serialisable.
         v["_id"] = str(v["_id"])
         v.setdefault("id", str(v["_id"]))
         out.append(v)
@@ -111,9 +101,6 @@ async def _compute_product_hash(current_session_id: Optional[str] = None) -> str
             },
         )
         async for p in cursor:
-            # schema: price lives in variants[].price.
-            # Include the first variant's price as a signal for queries that
-            # don't specify a variant (e.g. "iPhone 18 Pro price").
             raw_variants = p.get("variants") or []
             first_price = None
             all_variant_prices = []
@@ -152,7 +139,7 @@ def _count_tokens_for_text(text: str, *, cached_token_count: int | None = None) 
         return int(cached_token_count)
     if not text:
         return 0
-    from core.local_tokenizer import LocalLlamaTokenizer  # local to avoid cycles
+    from core.local_tokenizer import LocalLlamaTokenizer
     logger.warning(
         "KnowledgeBuilder: missing cached token_count for %d-char text; "
         "computing with LocalLlamaTokenizer (was len/4 heuristic). "
@@ -179,8 +166,6 @@ class KnowledgeBuilder:
         versions = await _approved_in_effect(
             now, current_session_id=current_session_id
         )
-        # Stable ordering so the same input always produces the same
-        # ``included_doc_versions`` list (and thus the same hash).
         versions.sort(
             key=lambda v: (
                 str(v.get("document_id") or ""),
@@ -193,13 +178,8 @@ class KnowledgeBuilder:
         backfilled: List[str] = []
         for v in versions:
             text = v.get("content_text") or ""
-            # SOURCE OF TRUTH: document_versions.token_count, set by the
-            # lifecycle service at upload time. Never re-tokenise via
-            # Ollama here — see _count_tokens_for_text for rationale.
             cached = v.get("token_count")
             tokens = _count_tokens_for_text(text, cached_token_count=cached)
-            # Backfill: if a legacy version slipped through without a
-            # token_count (older code paths), compute once via the
                                                                    
             if (cached is None or int(cached) <= 0) and text:
                 version_id = v.get("id") or v.get("_id")
@@ -232,10 +212,6 @@ class KnowledgeBuilder:
         active_policies = await _active_policies(now)
         included_policy_versions: List[Dict[str, Any]] = []
         for p in active_policies:
-            # When a session is current, restrict policies to those
-            # tagged with that session id (legacy policies without
-            # a session id are included only in the no-session
-            # fallback path).
             if (
                 current_session_id is not None
                 and str(p.get("session_id") or "") != current_session_id

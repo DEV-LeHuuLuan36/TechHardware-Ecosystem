@@ -24,7 +24,6 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
-#: Storage labels are compared with diacritics/case folded.
 def _norm_storage(value: Optional[str]) -> str:
     if not value:
         return ""
@@ -55,7 +54,6 @@ def split_storage_label(value: Optional[str]) -> tuple[str, str]:
         return "", parts[0]
     ram = parts[0]
     storage = parts[-1]
-    # Guard against a malformed label where the larger value comes first.
     if _capacity_value(ram) > _capacity_value(storage):
         ram, storage = storage, ram
     return ram, storage
@@ -95,8 +93,6 @@ def _norm_color(value: Optional[str]) -> str:
     import unicodedata
     nfkd = unicodedata.normalize("NFKD", str(value).strip().lower())
     out = "".join(ch for ch in nfkd if not unicodedata.combining(ch))
-    # "đ" (U+0111) has no canonical decomposition, so NFKD leaves it
-    # intact and "den" would never match the catalogue colour "Đen".
     return out.replace("đ", "d")
 
 
@@ -133,14 +129,7 @@ def _price_of(variant: Dict[str, Any]) -> Optional[int]:
     return None
 
 
-# ---------------------------------------------------------------------------
-# Result type
-# ---------------------------------------------------------------------------
 
-#: ``resolved`` — exactly one variant is identified.
-#: ``needs_storage`` / ``needs_color`` — the user must confirm before we quote.
-#: ``no_match`` — the user named an attribute the catalogue does not carry.
-#: ``open`` — the product has no variants; product-level answers are fine.
 STATUS_RESOLVED = "resolved"
 STATUS_NEEDS_STORAGE = "needs_storage"
 STATUS_NEEDS_COLOR = "needs_color"
@@ -187,9 +176,6 @@ class VariantResolution:
         }
 
 
-# ---------------------------------------------------------------------------
-# Resolution
-# ---------------------------------------------------------------------------
 
 def resolve_variant(
     *,
@@ -218,8 +204,6 @@ def resolve_variant(
             status=STATUS_OPEN, product_id=product_id, product_name=product_name,
         )
 
-    # Confirmed attributes come from the conversation; the turn's own
-    # tokens win because they are the more recent signal.
     storages = [s for s in (storage_tokens or []) if s] or (
         [confirmed_storage] if confirmed_storage else []
     )
@@ -227,7 +211,6 @@ def resolve_variant(
         [confirmed_color] if confirmed_color else []
     )
 
-    # 1) Narrow by the storage the user named (turn token or confirmed).
     if storages:
         wanted = _norm_storage(storages[0])
         matched = [v for v in variants if storage_matches(v.get("storage"), wanted)]
@@ -251,14 +234,12 @@ def resolve_variant(
     else:
         pool = variants
 
-    # 2) Narrow by the colour the user named.
     if colors:
         wanted_color = colors[0]
         narrowed = [v for v in pool if color_matches(v.get("color"), wanted_color)]
         if narrowed:
             pool = narrowed
 
-    # 3) Enough information? Exactly one row identifies the variant.
     if len(pool) == 1:
         return VariantResolution(
             status=STATUS_RESOLVED,
@@ -268,8 +249,6 @@ def resolve_variant(
             candidates=pool,
         )
 
-    # 4) Still ambiguous. Decide whether the answer needs a variant
-    #    fact at all — Marketing prose that omits price/specs does not.
     if not needs_variant_facts:
         return VariantResolution(
             status=STATUS_OPEN,
@@ -278,15 +257,12 @@ def resolve_variant(
             candidates=pool,
         )
 
-    # 5) No storage named and several exist → ask for storage first.
     if not storages:
         available = sorted({
             _norm_storage(v.get("storage")) for v in variants
             if v.get("storage") and v.get("storage") != "—"
         })
         if len(available) <= 1:
-            # A single storage: ask once so the user confirms instead of
-            # us choosing a colour on their behalf.
             return VariantResolution(
                 status=STATUS_NEEDS_COLOR,
                 product_id=product_id,
@@ -311,10 +287,6 @@ def resolve_variant(
             candidates=variants,
         )
 
-    # 6) Storage is settled. If the remaining rows share one price the
-    #    colour no longer changes the figure, so the cheapest/first
-    #    pick would still change nothing — but we still do not guess:
-    #    ask for the colour so the SKU is exact.
     remaining_colors = sorted({
         (v.get("color") or "").strip() for v in pool if v.get("color")
     })
@@ -337,8 +309,6 @@ def resolve_variant(
             candidates=pool,
         )
 
-    # Same colour, different price → the rows differ in something we do
-    # not surface as a chip; ask rather than pick the cheapest.
     return VariantResolution(
         status=STATUS_NEEDS_COLOR,
         product_id=product_id,

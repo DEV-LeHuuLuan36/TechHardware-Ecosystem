@@ -6,18 +6,14 @@ import { ROLES, Role } from './roles';
 import { canViewPage, canDo, Capability } from './permissions';
 import { useAuth } from './context/AuthContext';
 
-// Pages
 import { Login } from './pages/Login';
 import { Dashboard } from './pages/Dashboard';
 import { Products } from './pages/Products';
 import { Categories } from './pages/Categories';
-// A4 — /compatibility removed entirely.
 import { Knowledge } from './pages/Knowledge';
 import { DocumentManager } from './pages/admin/DocumentManager';
 import { ApprovalQueue } from './pages/admin/ApprovalQueue';
 import { PolicyManager } from './pages/admin/PolicyManager';
-// A2 — /policies/queue page removed entirely. Approval lives in the
-// Hàng chờ duyệt queue (DOCX sessions) and inside PolicyManager.
 import { DocxSessions } from './pages/admin/DocxSessions';
 import { AISettings } from './pages/AISettings';
 import { QualityDashboard } from './pages/QualityDashboard';
@@ -26,10 +22,6 @@ import { HistoryAssistantTrace } from './pages/HistoryAssistantTrace';
 import { Users } from './pages/Users';
 import { ChangePassword } from './pages/ChangePassword';
 
-// Route gate: reads the current user's role and asks the RBAC matrix
-// (permissions.ts) whether the role may view the page / perform the
-// action. Unauthorised visitors get the 403 page rendered by
-// <ProtectedRoute />.
 const Gate: React.FC<{
   page: string;
   action?: Capability;
@@ -53,7 +45,7 @@ export const App: React.FC = () => {
       <Routes>
         <Route path="/login" element={<Login />} />
 
-        {/* Auth-only, any Admin Portal role */}
+        {}
         <Route
           path="/dashboard"
           element={
@@ -88,7 +80,7 @@ export const App: React.FC = () => {
           }
         />
 
-        {/* Mutation routes — Product Admin + System Admin */}
+        {}
         <Route
           path="/documents"
           element={
@@ -97,8 +89,7 @@ export const App: React.FC = () => {
             </Gate>
           }
         />
-        {/* DOCX session upload + view — PA sees template+current,
-            SM+SYS upload. */}
+        {}
         <Route
           path="/docx-sessions"
           element={
@@ -123,10 +114,8 @@ export const App: React.FC = () => {
             </Gate>
           }
         />
-        {/* A2 — /policies/queue removed. Approval for DOCX sessions
-            happens in the Hàng chờ duyệt page. PolicyManager (price
-            list + discount) has no separate approval surface. */}
-        {/* System Admin only */}
+        {}
+        {}
         <Route
           path="/ai-settings"
           element={
@@ -170,7 +159,7 @@ export const App: React.FC = () => {
           }
         />
 
-        {/* Change password — any authenticated user */}
+        {}
         <Route
           path="/change-password"
           element={
@@ -180,7 +169,7 @@ export const App: React.FC = () => {
           }
         />
 
-        {/* Fallback */}
+        {}
         <Route path="*" element={<Navigate to="/dashboard" replace />} />
       </Routes>
     </Router>

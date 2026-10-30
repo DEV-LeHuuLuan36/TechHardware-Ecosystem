@@ -43,10 +43,6 @@ export const ApprovalQueue: React.FC = () => {
   const loadPending = async () => {
     setLoading(true);
     try {
-      // List all documents, then for each one fetch its versions and
-      // pick out the PendingApproval rows. A more efficient approach
-      // would be a backend endpoint that returns a flat list, but the
-      // dataset is small enough for now.
       const docsRes = await documentsAPI.list();
       const docs = docsRes.data || [];
       const collected: PendingItem[] = [];
@@ -67,18 +63,15 @@ export const ApprovalQueue: React.FC = () => {
           }
         }
       }
-      // Sort oldest first
       collected.sort((a, b) =>
         new Date(a.submitted_at).getTime() - new Date(b.submitted_at).getTime()
       );
       setItems(collected);
 
-      // Pending DOCX session (separate card).
       try {
         const sessRes = await docxSessionsAPI.pending();
         setPendingSession(sessRes.data || null);
       } catch (err: any) {
-        // 404 means "no pending" — that's a normal state, not a UI error.
         if (err?.response?.status !== 404) {
           console.error('Failed to load pending session', err);
         }
@@ -319,9 +312,6 @@ export const ApprovalQueue: React.FC = () => {
   );
 };
 
-// ---------------------------------------------------------------------------
-// Pending DOCX session card
-// ---------------------------------------------------------------------------
 const PendingSessionCard: React.FC<{
   session: DocxSessionSummary;
   selfUsername?: string;

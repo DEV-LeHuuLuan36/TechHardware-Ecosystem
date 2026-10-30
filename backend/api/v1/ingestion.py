@@ -66,9 +66,6 @@ def _file_sha256(path: str) -> str:
     return h.hexdigest()
 
 
-# ---------------------------------------------------------------------------
-# Preview
-# ---------------------------------------------------------------------------
 
 @router.post("/preview", response_model=PreviewResponse)
 async def preview_ingestion(
@@ -122,7 +119,7 @@ async def preview_ingestion(
                     "error_code": "PARSE_FAILED",
                     "message": f"Could not parse product file: {exc}",
                     "file_path": None,
-                    "saved_path": saved,  # client echoes in commit
+                    "saved_path": saved,
                 })
         elif kind == "document_pdf":
             result = ingest_preview.preview_document(saved, safe_name, kind="document_pdf")
@@ -132,13 +129,10 @@ async def preview_ingestion(
         file.file.close()
 
     payload = result.public_dict()
-    payload["file_path"] = saved  # opaque to client, echoed by /commit
+    payload["file_path"] = saved
     return PreviewResponse(**payload)
 
 
-# ---------------------------------------------------------------------------
-# Commit
-# ---------------------------------------------------------------------------
 
 @router.post("/commit", response_model=IngestionCommitResponse,
              status_code=status.HTTP_201_CREATED)
@@ -155,11 +149,7 @@ async def commit_ingestion(
                 "message": "Preview-stage temp file is gone; preview again",
             })
 
-        # BR-T12B-COMMIT: re-hash the file about to be persisted and
                                                                     
-        # previewed. Without this check any actor with PRODUCT_ADMIN
-        # could preview a known-good file, swap ``file_path`` to a
-        # attacker-supplied path, and persist whatever bytes are there.
         actual_sha = _file_sha256(payload.file_path)
         if actual_sha != payload.sha256:
             raise HTTPException(
@@ -203,9 +193,6 @@ async def commit_ingestion(
     })
 
 
-# ---------------------------------------------------------------------------
-# Document uploads (batch)
-# ---------------------------------------------------------------------------
 
 @router.post("/upload-document", response_model=List[Dict[str, Any]],
              status_code=status.HTTP_201_CREATED)
@@ -245,7 +232,7 @@ async def upload_documents(
                 kind=(
                     "document_pdf" if ext == ".pdf" else "document_docx"
                 ),
-                sha256="",  # no preview step in this shortcut
+                sha256="",
                 filename=safe_name,
                 decision="submit_for_review",
                 title=safe_name,
@@ -261,9 +248,6 @@ async def upload_documents(
     return results
 
 
-# ---------------------------------------------------------------------------
-# Image uploads
-# ---------------------------------------------------------------------------
 
 @router.post("/upload-images", response_model=ImageUploadBatchResponse,
              status_code=status.HTTP_201_CREATED)

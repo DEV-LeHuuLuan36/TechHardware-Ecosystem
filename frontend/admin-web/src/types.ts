@@ -1,7 +1,3 @@
-// Type aliases shared by the Admin pages (history, trace). Kept
-// narrow on purpose — the Admin portal only renders a subset of the
-// assistant message shape, and the Sales portal owns the full
-// typing.
 
 export type AssistantOutcome =
   | 'OK'

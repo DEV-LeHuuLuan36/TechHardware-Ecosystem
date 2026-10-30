@@ -17,13 +17,8 @@ import {
 import { useTranslation } from '../context/I18nContext';
 import { formatVND, productImageUrl } from '../utils/format';
 
-// The backend switched from the old PC-component schema
 
-//   model_family, sku, variants[], accessory_fits[], specs[],
-//   warranty{ months, type, conditions_doc_id }
 
-// These helpers derive the values the table needs from the new shape
-// and keep the layout unchanged for the operator.
 
 interface VariantSpec {
   variant_sku: string;
@@ -32,10 +27,6 @@ interface VariantSpec {
   region?: string | null;
   price: number;
   stock_qty: number;
-  // Optional per-variant image. The DOCX apply path no longer
-  // sets this; legacy rows may still carry it. The admin-web
-  // uses the product-level ``thumbnail`` for the grid and
-  // modal so this field is read-only here.
   image_url?: string | null;
 }
 
@@ -73,10 +64,6 @@ interface AdminProduct {
   rating: number;
   review_count: number;
   created_at?: string;
-  // The DOCX session that last set this product's
-  // ``current_session_id``. The admin-web grid uses this value
-  // (plus the API ``current_session_id`` field) to decide
-  // whether the row belongs to the currently-approved session.
   current_session_id?: string | null;
 }
 
@@ -122,7 +109,6 @@ export const Products: React.FC = () => {
   const [page, setPage] = useState(1);
   const PAGE_SIZE = 24;
 
-  // Modal state
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -131,7 +117,6 @@ export const Products: React.FC = () => {
   const [imageError, setImageError] = useState<string | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Form mirrors the new schema; one variant is the practical minimum
                                           
   const [formData, setFormData] = useState({
     name: '',
@@ -159,10 +144,6 @@ export const Products: React.FC = () => {
   const loadData = async () => {
     setLoading(true);
     try {
-      // Backend caps limit at 100. We use `skip`+`limit` for pagination
-      // and request the configured page size; `total` is the canonical
-      // count across the whole catalogue (independent of category filter
-      // because we only filter client-side for instant feedback).
       const res = await productsAPI.list({
         limit: 100,
         skip: 0,
@@ -185,7 +166,6 @@ export const Products: React.FC = () => {
 
   useEffect(() => {
     loadData();
-    // Re-load whenever the session filter changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessionFilter]);
 
@@ -219,15 +199,6 @@ export const Products: React.FC = () => {
 
   const handleOpenEdit = (p: AdminProduct) => {
     const firstVariant = (p.variants && p.variants[0]) || null;
-    // One representative picture per product. We prefer the explicit
-    // ``thumbnail``; when the catalogue was loaded with the legacy
-    // "no images" payload we fall back to the first variant's
-    // ``image_url``. Per-variant URLs collide for storage variants
-    // sharing the same picture — that's the expected behaviour and
-    // is why we render ONE cell, not three identical ones. The
-    // ``images`` field is not used as a source for the edit dialog
-    // because the previous implementation surfaced three duplicate
-    // boxes (one per storage variant of the same picture).
     const variantImage =
       (p.variants || []).find((v) => (v as any).image_url)
         ?.image_url || '';
@@ -248,8 +219,6 @@ export const Products: React.FC = () => {
       is_featured: !!p.is_featured,
       short_desc: p.short_desc ?? '',
       description: p.description ?? '',
-      // Always a single line so the modal renders exactly one image
-      // box per product.
       images_text: representative,
       warranty_months: p.warranty?.months ?? 12,
       warranty_type: p.warranty?.type ?? 'ChinhHang',
@@ -267,10 +236,6 @@ export const Products: React.FC = () => {
     setIsModalOpen(true);
   };
 
-  // Delete intentionally not exposed in the UI: catalogue rows are
-  // managed via DOCX sessions (Ingestion → Nạp phiên tài liệu). The
-  // backend /products DELETE endpoint stays in place for admin
-  // tooling but the operator never reaches it from this page.
 
   const parseSpecs = (raw: string): ProductSpec[] => {
     const out: ProductSpec[] = [];
@@ -321,15 +286,6 @@ export const Products: React.FC = () => {
       is_featured: formData.is_featured,
       short_desc: formData.short_desc || formData.name,
       description: formData.description,
-      // The product carries ONE representative picture. The legacy
-      // textarea accepted multiple lines and stored them as
-      // ``images[]``; we now collapse the textarea to a single
-      // string and use the same value for ``thumbnail`` and
-      // ``images[0]`` so the catalogue row never has three
-      // duplicate tiles in the modal. The image helper writes the
-      // file under ``uploads/products/<sku>/<sha16>.<ext>``; the
-      // path stored in the DB is RELATIVE to ``UPLOAD_DIR`` so the
-      // same row works in dev and prod.
       thumbnail: (() => {
         const seen = new Set<string>();
         for (const raw of formData.images_text.split('\n')) {
@@ -377,15 +333,8 @@ export const Products: React.FC = () => {
     }
   };
 
-  // Image upload — sends the file to the ingestion endpoint which
-  // mirrors the same handler the DOCX reader uses (image_handler).
-  // Uploaded images are appended to the existing list as relative paths
-  // that resolve to /api/v1/uploads/... via the static mount.
   const currentImageList = useMemo(
     () => {
-      // Dedupe in render: 3 identical boxes look broken in the
-      // dialog and confuse the operator. The dedup keeps the
-      // first occurrence (the canonical picture).
       const seen = new Set<string>();
       const out: string[] = [];
       for (const raw of (formData.images_text || '').split('\n')) {
@@ -412,7 +361,6 @@ export const Products: React.FC = () => {
       const fd = new FormData();
       fd.append('sku', sku);
       Array.from(files).forEach((file) => {
-        // Front-end guard mirrors backend limits so we don't even try.
         if (!/^image\/(jpeg|jpg|png|webp)$/i.test(file.type)) {
           throw new Error('jpg/png/webp only');
         }
@@ -445,10 +393,6 @@ export const Products: React.FC = () => {
     setFormData({ ...formData, images_text: next.join('\n') });
   };
 
-  // Category match — some seeded product rows store ``category_id`` as
-  // the slug (e.g. "accessory"), others store it as the category's
-  // Mongo ObjectId string, and a few use the display name. We try all
-  // three so the dropdown actually filters the catalogue as expected.
   const filteredProducts = useMemo(() => products.filter((p) => {
     const matchSearch =
       p.name?.toLowerCase().includes(search.toLowerCase()) ||
@@ -468,11 +412,6 @@ export const Products: React.FC = () => {
     return matchSearch && matchCat;
   }), [products, search, selectedCategory, categories]);
 
-  // After applying filters we paginate client-side. `displayedTotal` is
-  // the count the user actually sees — the API `total` is the full
-  // catalogue size (60 in the seeded session). We always trust the API
-  // total when no filter is applied so the badge doesn't shrink just
-  // because of the active search.
   const displayedTotal = !search && !selectedCategory
     ? totalProducts
     : filteredProducts.length;
@@ -483,7 +422,7 @@ export const Products: React.FC = () => {
 
   return (
     <div className="space-y-6">
-      {/* Header */}
+      {}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-extrabold text-white tracking-tight">
@@ -500,7 +439,7 @@ export const Products: React.FC = () => {
         </button>
       </div>
 
-      {/* Toolbar */}
+      {}
       <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 flex flex-wrap items-center justify-between gap-4">
         <div className="flex items-center gap-3 flex-1 max-w-md">
           <div className="relative w-full">
@@ -544,7 +483,7 @@ export const Products: React.FC = () => {
         </div>
       </div>
 
-      {/* Products Table */}
+      {}
       <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden shadow-xl">
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs border-collapse">
@@ -671,7 +610,7 @@ export const Products: React.FC = () => {
         </div>
       </div>
 
-      {/* Add / Edit Modal */}
+      {}
       {isModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm animate-fadeIn">
           <div className="relative w-full max-w-3xl bg-slate-900 border border-slate-800 rounded-2xl shadow-2xl flex flex-col max-h-[90vh] overflow-hidden">
@@ -695,7 +634,7 @@ export const Products: React.FC = () => {
                 </div>
               )}
 
-              {/* Basic Details */}
+              {}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                 <div className="sm:col-span-2 space-y-1.5">
                   <label className="text-slate-300 font-semibold">{t('products.labelName')} *</label>
@@ -778,7 +717,7 @@ export const Products: React.FC = () => {
                 </div>
               </div>
 
-              {/* Variant Section */}
+              {}
               <div className="p-4 rounded-xl bg-slate-950 border border-slate-800 space-y-3">
                 <div className="font-bold text-cyan-400 flex items-center gap-1.5">
                   <Layers className="w-3.5 h-3.5" /> {t('products.variantHeader')}
@@ -866,7 +805,7 @@ export const Products: React.FC = () => {
                 </div>
               </div>
 
-              {/* Warranty Section */}
+              {}
               <div className="p-4 rounded-xl bg-slate-950 border border-slate-800 space-y-3">
                 <div className="font-bold text-cyan-400 flex items-center gap-1.5">
                   <Wrench className="w-3.5 h-3.5" /> {t('products.warrantyHeader')}
@@ -907,7 +846,7 @@ export const Products: React.FC = () => {
                 </div>
               </div>
 
-              {/* Specs */}
+              {}
               <div className="space-y-1.5">
                 <label className="text-slate-300 font-semibold">
                   {t('products.specsLabel')}
@@ -923,7 +862,7 @@ export const Products: React.FC = () => {
                 />
               </div>
 
-              {/* Images */}
+              {}
               <div className="space-y-2">
                 <label className="text-slate-300 font-semibold">
                   {t('products.imagesLabel')}
@@ -977,7 +916,7 @@ export const Products: React.FC = () => {
                 )}
               </div>
 
-              {/* Actions */}
+              {}
               <div className="pt-4 border-t border-slate-800 flex items-center justify-end gap-3">
                 <button
                   type="button"
@@ -999,9 +938,7 @@ export const Products: React.FC = () => {
         </div>
       )}
 
-      {/* Pagination footer — only shown when the filter shrinks below
-          the configured page size. Otherwise the user has all rows on
-          screen. */}
+      {}
       {totalPages > 1 && (
         <div className="flex items-center justify-end gap-3 text-xs text-slate-400">
           <span>
@@ -1036,13 +973,6 @@ export const Products: React.FC = () => {
  *  cropped with object-cover. If no image is set we show a
  *  deterministic placeholder so the row never goes solid black. */
 const ProductImageCell: React.FC<{ product: AdminProduct }> = ({ product }) => {
-  // Pick ONE representative picture per product so the row never
-  // shows three identical tiles. We prefer the explicit
-  // ``thumbnail``; when the catalogue was loaded with the legacy
-  // "no images" payload we fall back to the first variant's
-  // ``image_url``. Per-variant URLs collide for storage variants
-  // sharing the same picture — that's the expected behaviour and
-  // is why we only render one cell per row.
   const variantImage =
     (product.variants || []).find((v) => (v as any).image_url)
       ?.image_url || '';

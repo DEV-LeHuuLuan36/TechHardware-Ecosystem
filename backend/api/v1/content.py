@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import re
 import time
 from typing import Any
 
@@ -25,20 +26,10 @@ from services.conversation_state import (
 )
 from core.security import get_current_user
 
-#: mirror of ``services.content_consult._MARKETING_TYPES`` so the
-#: HTTP layer can branch on the new ``product_id`` resolution path
-#: without importing a private name from the service module.
 _MARKETING_TYPES = {"marketing_post", "marketing_description"}
 
-#: Content types the server may infer from the message wording when
-#: the client sets ``infer_content_type: true``. Mirrors
-#: ``services.content_type_inference.INFERABLE_CONTENT_TYPES``.
 _INFERABLE_TYPES = {"customer_reply", "quote_email", "cskh_script"}
 
-#: Hard cap on the quantity we price for an inferred bulk quote. The
-#: Rule Engine handles larger orders fine, but the Sales Portal never
-#: drafts a quote for a 100k-unit order out of a chat message — that
-#: flow belongs to the bulk-quote screen.
 _MAX_INFERRED_QTY = 100_000
 
 router = APIRouter(prefix="/content", tags=["content"])
@@ -51,16 +42,11 @@ def _as_float(value: Any) -> float | None:
         return None
 
 
-#: Words that must appear next to a number for it to read as an order
-#: quantity. A bare digit is never enough: "iPhone 18 Pro 256GB" would
-#: otherwise be priced as "18 units of the 256GB variant".
 _QTY_UNITS = (
     "may", "chiec", "cai", "bo", "hang", "san pham", "sp", "unit",
     "luon", "thung", "hop", "set", "pcs",
 )
 
-#: Lead words that introduce a quantity even without a unit word, e.g.
-#: "mua 50", "sl 50", "số lượng 50".
 _QTY_LEADS = (
     "mua", "sl", "so luong", "so luong la", "can", "lay", "dat",
     "tong", "hoa don", "dong",
@@ -94,12 +80,10 @@ def _extract_qty(text: str) -> int | None:
             continue
         if qty < 1:
             continue
-        # Unit word AFTER the number: "50 may".
         if idx + 1 < len(tokens):
             nxt = tokens[idx + 1].strip(",.;:!?()[]")
             if any(u == nxt or nxt.startswith(u) for u in _QTY_UNITS):
                 return min(qty, _MAX_INFERRED_QTY)
-        # Lead word BEFORE the number: "mua 50", "sl 30".
         prev = tokens[idx - 1].strip(",.;:!?()[]") if idx > 0 else ""
         if prev and any(prev.startswith(lead) for lead in _QTY_LEADS):
             return min(qty, _MAX_INFERRED_QTY)
@@ -127,7 +111,6 @@ async def _infer_quote_figures(
     from services.rule_engine.pricing import compute_pricing
     from services.product_search import search_products
 
-    # Explicit product: load it by id. Otherwise search by the message.
     product: dict[str, Any] | None = None
     if product_id:
         product = await product_repo.get_by_id(product_id)
@@ -158,7 +141,6 @@ async def _infer_quote_figures(
         ]
         pool = priced or variants
         if len(pool) > 1:
-            # Ambiguous variant with no storage hint — refuse to guess.
             return None
         chosen_sku = str(pool[0].get("variant_sku") or "")
 
@@ -219,7 +201,6 @@ def _revision_source(previous_content: str) -> str:
     phrases = _extract_product_phrases(text)
     if not phrases:
         return ""
-    # The opener names the target; later mentions are comparisons.
     return phrases[0]
 
 
@@ -235,6 +216,48 @@ async def _resolve_product_id(key: str | None) -> str:
     return resolved
 
 
+def _is_comparison_request(text: str) -> bool:
+    """True when the brief compares products rather than naming one target."""
+    from services.assistant_turn.intents import strip_diacritics
+
+    norm = " ".join(strip_diacritics(text or "").lower().split())
+    if not norm:
+        return False
+    if "so sanh" in norm or "doi chieu" in norm:
+        return True
+    return bool(re.search(r"(^|\W)(vs|versus)($|\W)", norm))
+
+
+def _split_comparison_sides(text: str) -> list[str]:
+    """Split a comparison brief into at most two product sides."""
+    from services.assistant_turn.intents import strip_diacritics
+
+    parts = re.split(r"với|voi|\bvs\b|versus|và|\bwith\b|\band\b", text or "", flags=re.IGNORECASE)
+    sides: list[str] = []
+    for part in parts:
+        side = re.sub(r"^(so\s*sánh|so\s*sanh|compare|comparison)\b[\s:]*", "", part.strip(" ,.;:?!"), flags=re.IGNORECASE).strip(" ,.;:?!")
+        side = re.split(r"\s+về\s+|\s+ve\s+", side, flags=re.IGNORECASE)[0].strip(" ,.;:?!")
+        if len(side) >= 4:
+            sides.append(side)
+    return sides[:2]
+
+
+async def _resolve_comparison_side(repo: Any, side: str) -> tuple[str | None, list[dict]]:
+    """Resolve one comparison side to a product id, keeping sides independent."""
+    from services.product_mention import resolve_named_product, resolve_product_mention
+
+    named = await resolve_named_product(repo, side)
+    if named and named.status == "resolved" and named.product_id:
+        return str(named.product_id), []
+    mention = await resolve_product_mention(repo, side, context_build_id=None)
+    if mention.status == "resolved" and mention.product_id:
+        return str(mention.product_id), []
+    cands = [c.to_dict() for c in (mention.candidates if mention else [])]
+    if named and named.status == "ambiguous" and named.candidates:
+        cands = [c.to_dict() for c in named.candidates]
+    return None, cands
+
+
 @router.post(
     "/consult",
     response_model=ContentConsultResponse,
@@ -246,12 +269,6 @@ async def create_consult(
     """Generate one AI draft for the requested content type."""
     t_start = time.perf_counter()
 
-    # Resolve ``product_id`` / ``selected_product_ids`` into a single
-    # ``str(_id)`` so the service layer and validator see a unified key
-    # space. New clients send ``product_id``; legacy clients still
-    # send ``selected_product_ids`` (an array). For marketing types
-    # exactly one of the two must resolve to a valid product — missing
-    # or dangling target is a 422, never a silent write.
     resolved_target: str | None = None
     legacy_selected: list[str] | None = None
 
@@ -268,21 +285,12 @@ async def create_consult(
             (await _resolve_product_id(pid)) for pid in payload.selected_product_ids
         ]
         legacy_selected = [pid for pid in legacy_selected if pid]
-        if legacy_selected:
+        if len(legacy_selected) == 1:
             resolved_target = legacy_selected[0]
 
-    # Legacy ``target_product_id`` field still wins when the new
-    # ``product_id`` is not supplied, so old clients that pinned the
-    # target explicitly keep working.
     if payload.target_product_id and resolved_target is None:
         resolved_target = await _resolve_product_id(payload.target_product_id)
 
-    # ---- Intent-driven content_type -------------------------------
-    # The Sales Portal "Trả lời khách hàng" function has no manual
-    # sub-type buttons any more: the server reads the message and
-    # decides whether this is a normal reply, a bulk quote or a CSKH
-    # script. Marketing types are never inferred — the Marketing
-    # dropdown owns that choice explicitly.
     source_query = (payload.source_query or "").strip()
     content_type = payload.content_type
     if (
@@ -297,11 +305,6 @@ async def create_consult(
         if inferred in _INFERABLE_TYPES:
             content_type = inferred
 
-    # A revision turn names no product: it edits the draft already on
-    # screen. Resolve the target from THAT article so the new draft keeps
-    # the SAME product and variant instead of asking the Sales to pick a
-    # new one. Scoped to the caller's own turn — the base text travels in
-    # ``previous_content``, so another conversation can never supply it.
     if content_type in _REVISION_TYPES and not resolved_target and payload.previous_content:
         from services.product_mention import resolve_product_mention
 
@@ -314,22 +317,12 @@ async def create_consult(
             resolved_target = str(prior.product_id)
             legacy_selected = [resolved_target]
 
-    # A FIRST customer-reply turn ("khách vừa mua X, máy bị lỗi…")
-    # names the product inside the message but sends no product id, so
-    # the draft had no target at all: BR-09 could not narrow the check
-    # to the product being discussed and the stored row carried
-    # target_product_id=None. Resolve the name the Sales typed. A
-    # genuinely ambiguous or unknown name is left unresolved on purpose
-    # — the draft must not silently pick a product for the reader.
     if content_type == "customer_reply" and not resolved_target:
         from services.product_mention import (
             resolve_named_product,
             resolve_product_mention,
         )
 
-        # The message names the product inside a sentence, so the
-        # token search (which AND-matches every word) cannot match
-        # it. Look for a catalogue name written verbatim first.
         named = await resolve_named_product(product_repo, source_query)
         if named and named.status == "resolved" and named.product_id:
             resolved_target = str(named.product_id)
@@ -344,18 +337,10 @@ async def create_consult(
                 resolved_target = str(mention.product_id)
                 legacy_selected = [resolved_target]
 
-    # Marketing resolves its target through the CONVERSATION: when the
-    # client sends no product id we infer one from the request text.
-    # Ambiguity is never auto-resolved — the server asks the Sales to
-    # confirm instead of picking a product on their behalf.
     if content_type in _MARKETING_TYPES and not resolved_target:
         from services.product_mention import resolve_product_mention
 
         topic_text = (payload.topic or payload.source_query or "").strip()
-        # A revision ("rút gọn còn 3 câu", "đổi giọng") names no product —
-        # it edits the article already on screen. Resolve the target from
-        # that article so the shortened draft keeps the SAME product
-        # instead of asking the Sales to pick a new one.
         if payload.previous_content:
             prior = await resolve_product_mention(
                 product_repo,
@@ -373,10 +358,6 @@ async def create_consult(
                     "candidates": [],
                 },
             )
-        # A bare greeting ("Chào bạn.") names no product, so the
-        # mention resolver would report not_found and the Sales would
-        # read a 422 for a greeting. Reuse the assistant's shared
-        # greeting test and answer in code — no draft, no model call.
         from api.v1.assistant import _is_pure_greeting
 
         if _is_pure_greeting(topic_text):
@@ -385,9 +366,6 @@ async def create_consult(
                 "Hãy nhập tên sản phẩm cụ thể, ví dụ tên hãng và dòng máy."
             )
             return ContentConsultResponse(
-                # No draft row is created for a greeting, but ``id`` has
-                # a min_length of 1, so use a stable sentinel rather
-                # than an empty string (which would fail validation).
                 id="marketing_greeting",
                 content_type=content_type,
                 content=answer,
@@ -401,61 +379,159 @@ async def create_consult(
                 warnings=["marketing_greeting"],
             )
         if resolved_target:
-            # The revision already pinned the product, so the request
-            # text ("rút gọn còn 3 câu", naming none) is not re-resolved.
             pass
         else:
-            mention = await resolve_product_mention(
-                product_repo,
-                topic_text,
-                context_build_id=payload.context_build_id,
-            )
-            if mention.status == "resolved" and mention.product_id:
-                resolved_target = str(mention.product_id)
+            from services.product_mention import resolve_named_product
+
+            named_first = await resolve_named_product(product_repo, topic_text)
+            if named_first and named_first.status == "resolved" and named_first.product_id:
+                resolved_target = str(named_first.product_id)
                 legacy_selected = [resolved_target]
-            elif mention.status == "ambiguous":
-                raise HTTPException(
-                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                    detail={
-                        "reason": "marketing_product_ambiguous",
-                        "candidates": [c.to_dict() for c in mention.candidates],
-                    },
-                )
-            elif mention.status == "data_unavailable":
-                # A repo/network fault, NOT "no such product". Keeping
-                # these apart stops a data outage from reading as an
-                # empty catalogue.
-                raise HTTPException(
-                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                    detail="marketing_product_lookup_unavailable",
-                )
+            elif named_first and named_first.status == "ambiguous" and named_first.candidates:
+                if _is_comparison_request(topic_text):
+                    sides = _split_comparison_sides(topic_text)
+                    if len(sides) == 2:
+                        side_ids: list[str] = []
+                        missing: list[dict] = []
+                        for idx, side in enumerate(sides):
+                            pid, cands = await _resolve_comparison_side(product_repo, side)
+                            if pid:
+                                side_ids.append(pid)
+                            else:
+                                missing.append({"side": side, "candidates": cands})
+                        if len(side_ids) == 2 and not missing:
+                            legacy_selected = side_ids
+                            resolved_target = None
+                        else:
+                            raise HTTPException(
+                                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                                detail={
+                                    "reason": "marketing_comparison_needs_clarification",
+                                    "missing_sides": missing,
+                                },
+                            )
+                    else:
+                        seen: dict[str, dict] = {}
+                        for cand in named_first.candidates:
+                            seen.setdefault(str(cand.id), cand.to_dict())
+                        raise HTTPException(
+                            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                            detail={
+                                "reason": "marketing_product_ambiguous",
+                                "candidates": list(seen.values()),
+                            },
+                        )
+                else:
+                    seen: dict[str, dict] = {}
+                    for cand in named_first.candidates:
+                        seen.setdefault(str(cand.id), cand.to_dict())
+                    raise HTTPException(
+                        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                        detail={
+                            "reason": "marketing_product_ambiguous",
+                            "candidates": list(seen.values()),
+                        },
+                    )
             else:
-                # Keep the same ``{reason, ...}`` shape as the ambiguous
-                # branch above. A bare string detail is serialised into
-                # ``error.message`` with ``error.detail = null``, which
-                # the client cannot classify — it then falls through to
-                # the generic "không thể kết nối backend" banner and
-                # reports a 422 as a transport error.
-                raise HTTPException(
-                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                    detail={
-                        "reason": "marketing_product_not_found",
-                        "candidates": [],
-                    },
+                from services.product_mention import (
+                    resolve_product_mention as _resolve_mention_fn,
                 )
 
-    # Build the ``source_query`` that gets sent to the AI. For marketing
-    # types the product name comes from the resolved target — the user's
-    # ``topic`` may contain ANY text (including other product names) and
-    # the AI is still bound to the target product via the snapshot + R-block.
-    if content_type in _MARKETING_TYPES and resolved_target:
-        product_row = await product_repo.get_by_id(resolved_target)
-        product_name = str((product_row or {}).get("name") or "")
+                mention = await _resolve_mention_fn(
+                    product_repo,
+                    topic_text,
+                    context_build_id=payload.context_build_id,
+                )
+                if mention.status == "resolved" and mention.product_id:
+                    resolved_target = str(mention.product_id)
+                    legacy_selected = [resolved_target]
+                elif mention.status == "ambiguous" and mention.candidates:
+                    if _is_comparison_request(topic_text):
+                        sides = _split_comparison_sides(topic_text)
+                        if len(sides) == 2:
+                            side_ids2: list[str] = []
+                            missing2: list[dict] = []
+                            for side in sides:
+                                pid2, cands2 = await _resolve_comparison_side(product_repo, side)
+                                if pid2:
+                                    side_ids2.append(pid2)
+                                else:
+                                    missing2.append({"side": side, "candidates": cands2})
+                            if len(side_ids2) == 2 and not missing2:
+                                legacy_selected = side_ids2
+                                resolved_target = None
+                            else:
+                                raise HTTPException(
+                                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                                    detail={
+                                        "reason": "marketing_comparison_needs_clarification",
+                                        "missing_sides": missing2,
+                                    },
+                                )
+                        else:
+                            raise HTTPException(
+                                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                                detail={
+                                    "reason": "marketing_product_ambiguous",
+                                    "candidates": [c.to_dict() for c in mention.candidates],
+                                },
+                            )
+                    else:
+                        raise HTTPException(
+                            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                            detail={
+                                "reason": "marketing_product_ambiguous",
+                                "candidates": [c.to_dict() for c in mention.candidates],
+                            },
+                        )
+                elif mention.status == "ambiguous":
+                    named_retry = named_first
+                    if named_retry is None:
+                        named_retry = await resolve_named_product(product_repo, topic_text)
+                    if named_retry and named_retry.status == "resolved" and named_retry.product_id:
+                        resolved_target = str(named_retry.product_id)
+                        legacy_selected = [resolved_target]
+                    else:
+                        raise HTTPException(
+                            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                            detail={
+                                "reason": "marketing_product_ambiguous",
+                                "candidates": [c.to_dict() for c in mention.candidates],
+                            },
+                        )
+                elif mention.status == "data_unavailable":
+                    raise HTTPException(
+                        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                        detail="marketing_product_lookup_unavailable",
+                    )
+                else:
+                    raise HTTPException(
+                        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                        detail={
+                            "reason": "marketing_product_not_found",
+                            "candidates": [],
+                        },
+                    )
+
+    if content_type in _MARKETING_TYPES and (resolved_target or (legacy_selected and len(legacy_selected) > 1)):
         topic = (payload.topic or "").strip()
-        if topic:
-            source_query = f"{product_name} — {topic}" if product_name else topic
+        if legacy_selected and len(legacy_selected) > 1:
+            names: list[str] = []
+            for pid in legacy_selected:
+                row = await product_repo.get_by_id(pid)
+                nm = str((row or {}).get("name") or "").strip()
+                if nm and nm not in names:
+                    names.append(nm)
+            prefix = " — ".join(names)
+            source_query = f"{prefix} — {topic}" if topic else prefix
+            resolved_target = None
         else:
-            source_query = product_name or topic
+            product_row = await product_repo.get_by_id(resolved_target)
+            product_name = str((product_row or {}).get("name") or "")
+            if topic:
+                source_query = f"{product_name} — {topic}" if product_name else topic
+            else:
+                source_query = product_name or topic
         if not source_query:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -464,9 +540,6 @@ async def create_consult(
 
     quote_figures: dict[str, Any] | None = None
     if content_type == "quote_email":
-        # Caller MUST supply every required figure for quote_email so the
-        # body comes from the Rule Engine. Returning 422 (not a silent
-        # LLM write) keeps the Sales Portal contract honest.
         raw = {
             "unit_price_before_discount": payload.quote_unit_price_before_discount,
             "discount_percent": payload.quote_discount_percent,
@@ -477,9 +550,6 @@ async def create_consult(
             "discount_policy_title": payload.quote_discount_policy_title,
             "warranty_months": payload.quote_warranty_months,
         }
-        # An inferred bulk quote carries no figures from the client, so
-        # we price it server-side with the Rule Engine. A client that
-        # sent figures always wins (older quote screens do that).
         if (
             payload.quote_total_price is None
             and payload.quote_qty is None
@@ -500,10 +570,6 @@ async def create_consult(
             if raw.get(k) is None
         ]
         if missing:
-            # An inferred bulk quote that the Rule Engine could not
-            # price is a data gap, not a caller mistake. Fall back to
-            # the generic reply template instead of hard-failing, so
-            # the Sales still gets a usable draft to send.
             if payload.infer_content_type:
                 content_type = "customer_reply"
                 quote_figures = None
@@ -518,13 +584,9 @@ async def create_consult(
         elif quote_figures is None:
             quote_figures = raw
 
-    # Every draft needs a thread id so a reload can replay it. Reuse the
-    # caller's chat when it sent one, otherwise mint a fresh id owned by
-    # this user.
     conversation_id = (payload.conversation_id or "").strip()
     if not conversation_id:
         conversation_id = new_conversation_id()
-    # Never attach a draft to another user's conversation.
     state = await ensure_owned(conversation_id, user)
     if state is None:
         state = ConversationState()

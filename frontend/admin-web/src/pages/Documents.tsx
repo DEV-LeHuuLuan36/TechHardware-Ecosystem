@@ -19,9 +19,7 @@ export const Documents: React.FC = () => {
   const isSales = hasRole('SALES') && !hasRole('PRODUCT_ADMIN', 'SALES_MANAGER', 'SYSTEM_ADMIN');
 
   if (isSales) {
-    // SALES-only role: only useful view is to read what's approved
                                                                       
-    // which they can use read-only.
     return <DocumentManager />;
   }
 

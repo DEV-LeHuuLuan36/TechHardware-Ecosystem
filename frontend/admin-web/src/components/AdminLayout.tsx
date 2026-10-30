@@ -85,8 +85,6 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({ children }) => {
   const userRole = (user?.role ?? null) as Role | null;
   const visibleNav = NAV_ITEMS.filter((item) => canViewPage(userRole, item.page));
 
-  // Role display names come from i18n (vi.json / en.json) so both portals
-// agree on the canonical Vietnamese labels.
   const ROLE_LABEL: Record<Role, string> = {
     SALES: t('role.SALES'),
     PRODUCT_ADMIN: t('role.PRODUCT_ADMIN'),
@@ -102,12 +100,10 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({ children }) => {
 
   return (
     <div className="min-h-screen h-screen flex bg-slate-950 text-slate-100 font-sans overflow-hidden">
-      {/* Sidebar — pinned to viewport so the account footer always sits
-          at the bottom regardless of how tall the content is. The nav
-          list is the only scrollable region inside the sidebar. */}
+      {}
       <aside className="w-64 bg-slate-900 border-r border-slate-800 flex flex-col shrink-0 h-full">
         <div className="flex-1 min-h-0 flex flex-col">
-          {/* Brand Header */}
+          {}
           <div className="h-16 px-6 border-b border-slate-800 flex items-center justify-between shrink-0">
             <Link to="/dashboard" className="flex items-center gap-2.5">
               <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-blue-600 to-cyan-500 flex items-center justify-center text-white shadow-md shadow-blue-500/20">
@@ -124,7 +120,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({ children }) => {
             </Link>
           </div>
 
-          {/* Nav Links — scroll inside the sidebar, not the page */}
+          {}
           <nav className="flex-1 min-h-0 overflow-y-auto p-3 space-y-1">
             {visibleNav.map((item) => {
               const Icon = item.icon;
@@ -148,7 +144,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({ children }) => {
           </nav>
         </div>
 
-        {/* Bottom User info & Logout — always pinned to the bottom */}
+        {}
         <div className="p-4 border-t border-slate-800 space-y-3 shrink-0 bg-slate-900">
           <a
             href="http://127.0.0.1:5173"
@@ -218,7 +214,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({ children }) => {
         </div>
       </aside>
 
-      {/* Main Content Area — only this column scrolls */}
+      {}
       <div className="flex-1 flex flex-col min-w-0 h-full overflow-y-auto">
         <main className="flex-1 p-8 pt-6">
           <ErrorBoundary>{children}</ErrorBoundary>

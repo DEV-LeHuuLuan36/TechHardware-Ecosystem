@@ -14,8 +14,6 @@ class Role(str, Enum):
     SYSTEM_ADMIN = "SYSTEM_ADMIN"
 
 
-# Coarse permission groups, used by the frontend RoleGuard/AdminLayout to
-# decide which nav items to show.
 ROLE_PERMISSIONS: Dict[Role, Set[str]] = {
     Role.SALES: {
         "view_products",
@@ -88,10 +86,6 @@ def check_role(user: Dict[str, Any], allowed: Sequence[Role]) -> Dict[str, Any]:
 def require_role(*allowed: Role):
 
 
-    # Lazy import here: routers call ``require_role`` AFTER ``core.security``
-    # has been fully imported, which is when ``core.rbac`` is itself being
-    # imported from inside ``core.security``.  Pulling in ``get_current_user``
-    # lazily breaks the cycle.
     from core.security import get_current_user
 
     async def _checker(

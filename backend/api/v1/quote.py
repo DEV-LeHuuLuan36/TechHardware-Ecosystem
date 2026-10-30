@@ -39,9 +39,6 @@ from services.rule_engine.pricing import compute_pricing
 router = APIRouter(prefix="/sales-tools", tags=["sales-tools (quote)"])
 
 
-# ---------------------------------------------------------------------------
-# Schemas — /quote/compute
-# ---------------------------------------------------------------------------
 
 class QuoteVariantOut(BaseModel):
     sku: str
@@ -85,9 +82,6 @@ class QuoteResponse(BaseModel):
     elapsed_ms: int
 
 
-# ---------------------------------------------------------------------------
-# Schemas — /quote/answer
-# ---------------------------------------------------------------------------
 
 class QuoteAIRequest(BaseModel):
     query: str = Field(..., min_length=1, max_length=500)
@@ -117,9 +111,6 @@ class QuoteAIResponse(BaseModel):
     warnings: List[str] = Field(default_factory=list)
 
 
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
 
 async def _search_products(query: str, limit: int = 5) -> List[Dict[str, Any]]:
     """Text-based product search used by the quote endpoint.
@@ -214,9 +205,6 @@ def _tier_to_dict(pricing) -> Optional[Dict[str, Any]]:
     }
 
 
-# ---------------------------------------------------------------------------
-# /quote/compute — Rule Engine only
-# ---------------------------------------------------------------------------
 
 @router.post(
     "/quote/compute",
@@ -296,9 +284,6 @@ async def quote_compute(
     )
 
 
-# ---------------------------------------------------------------------------
-# /quote/answer — deterministic body + AI intro/outro + post-validator
-# ---------------------------------------------------------------------------
 
 _LLM_TIMEOUT_SECONDS = 300
 
@@ -454,9 +439,6 @@ async def quote_ai_answer(
     )
 
 
-# ---------------------------------------------------------------------------
-# Schemas — /quote/compute-bulk  (multi-line bulk quote, mục 2)
-# ---------------------------------------------------------------------------
 
 MAX_BULK_LINES = 20
 
@@ -490,7 +472,7 @@ class BulkQuoteLineOut(BaseModel):
     total_price: float
     combo_applied: bool = False
     combo_percent: Optional[float] = None
-    applied_rule: Optional[str] = None  # "quantity_tier" | "combo" | "highest_wins"
+    applied_rule: Optional[str] = None
 
 
 class BulkQuoteResponse(BaseModel):
@@ -501,9 +483,6 @@ class BulkQuoteResponse(BaseModel):
     elapsed_ms: int
 
 
-# ---------------------------------------------------------------------------
-# Helpers — combo matching (mục 2: combo on accessory line, highest wins)
-# ---------------------------------------------------------------------------
 
 def _norm_lower(s: Any) -> str:
     return str(s or "").strip().lower()
@@ -577,16 +556,12 @@ def _match_combo_for_accessory(
         for other in other_lines:
             other_doc = other.get("product") or {}
             if other_doc.get("id") == accessory_doc.get("id"):
-                # Don't match against itself
                 continue
             if _product_matches_main_token(other_doc, rule.get("main")):
                 return rule
     return None
 
 
-# ---------------------------------------------------------------------------
-# /quote/compute-bulk — multi-line Rule Engine quote, combo-aware
-# ---------------------------------------------------------------------------
 
 @router.post(
     "/quote/compute-bulk",
@@ -617,7 +592,6 @@ async def quote_compute_bulk(
     multi-line pass.
     """
     t0 = time.perf_counter()
-    # ---- 1. Resolve every product + variant row ----
     docs_by_id: Dict[str, Dict[str, Any]] = {}
     for line in payload.lines:
         pid = line.product_id
@@ -629,7 +603,6 @@ async def quote_compute_bulk(
                 status_code=404,
                 detail={"reason": "product_not_found", "product_id": pid},
             )
-        # pick variant
         variant: Optional[Dict[str, Any]] = None
         if line.variant_sku:
             for v in (prod.get("variants") or []):
@@ -655,9 +628,6 @@ async def quote_compute_bulk(
                     except (TypeError, ValueError):
                         continue
         if variant is None:
-            # fall back to the product itself; compute_pricing will
-            # surface a data_error which we treat as a 422 so the
-            # FE can render a useful message.
             raise HTTPException(
                 status_code=422,
                 detail={"reason": "no_listed_variant", "product_id": pid},
@@ -666,12 +636,11 @@ async def quote_compute_bulk(
         prod["_resolved_variant"] = variant
         docs_by_id[pid] = prod
 
-    # ---- 2. Per-line pricing (tier pass) ----
     from repositories.combo_rules import combo_rule_repo
     combo_rules = await combo_rule_repo.list_active()
 
     line_outputs: List[BulkQuoteLineOut] = []
-    line_products: List[Dict[str, Any]] = []  # parallel to line_outputs
+    line_products: List[Dict[str, Any]] = []
     for idx, line in enumerate(payload.lines):
         prod = docs_by_id[line.product_id]
         variant = prod["_resolved_variant"]
@@ -703,13 +672,9 @@ async def quote_compute_bulk(
         ))
         line_products.append({"product": prod, "variant": variant, "line": line})
 
-    # ---- 3. Combo pass ----
     total_after_combo = 0.0
     for i, out in enumerate(line_outputs):
         prod = line_products[i]["product"]
-        # Combo only ever applies to accessory-shaped lines. We try
-        # to match the current line as the accessory of an active
-        # rule whose ``main`` is present in some OTHER line.
         rule = _match_combo_for_accessory(
             prod,
             [lp for j, lp in enumerate(line_products) if j != i],
@@ -720,7 +685,6 @@ async def quote_compute_bulk(
             continue
         combo_pct = float(rule.get("percent") or 0.0)
         if combo_pct > out.discount_percent:
-            # combo strictly higher — apply it, drop the tier
             unit_after = round(out.unit_price_before_discount * (1 - combo_pct / 100), 2)
             total_after = round(unit_after * out.qty, 2)
             out.discount_percent = combo_pct
@@ -730,11 +694,9 @@ async def quote_compute_bulk(
             out.combo_percent = combo_pct
             out.applied_rule = "combo"
         elif combo_pct > 0:
-            # both apply, keep the higher (tier already applied)
             out.applied_rule = "highest_wins"
             out.combo_percent = combo_pct
         else:
-            # combo percent is 0 — record but don't override
             out.applied_rule = out.applied_rule or "highest_wins"
             out.combo_percent = combo_pct
         total_after_combo += out.total_price

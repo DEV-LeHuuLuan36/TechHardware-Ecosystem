@@ -29,9 +29,6 @@ class GeneratedContentsRepo:
             raise RuntimeError("database not available")
         return db["generated_contents"]
 
-    # ------------------------------------------------------------------
-    # Create
-    # ------------------------------------------------------------------
     async def create(self, doc: dict[str, Any]) -> dict[str, Any]:
         """Insert one generated-content record.
 
@@ -52,9 +49,6 @@ class GeneratedContentsRepo:
         doc["id"] = str(result.inserted_id)
         return doc
 
-    # ------------------------------------------------------------------
-    # Read
-    # ------------------------------------------------------------------
     async def get_by_id(self, doc_id: str) -> dict[str, Any] | None:
         try:
             oid = ObjectId(doc_id)
@@ -86,9 +80,6 @@ class GeneratedContentsRepo:
             items.append(row)
         return items, total
 
-    # ------------------------------------------------------------------
-    # Update
-    # ------------------------------------------------------------------
     async def patch_content(
         self,
         doc_id: str,
@@ -114,9 +105,6 @@ class GeneratedContentsRepo:
         )
         return result.matched_count > 0
 
-    # ------------------------------------------------------------------
-    # Feedback
-    # ------------------------------------------------------------------
     async def set_feedback(
         self,
         doc_id: str,
@@ -156,9 +144,6 @@ class GeneratedContentsRepo:
             )
         return await self.get_by_id(doc_id)
 
-    # ------------------------------------------------------------------
-    # Delete
-    # ------------------------------------------------------------------
     async def delete(self, doc_id: str) -> bool:
         try:
             oid = ObjectId(doc_id)
@@ -168,5 +153,4 @@ class GeneratedContentsRepo:
         return result.deleted_count > 0
 
 
-# Singleton for import convenience.
 generated_contents_repo = GeneratedContentsRepo()

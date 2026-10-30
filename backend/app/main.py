@@ -12,7 +12,6 @@ from core.config import settings
 from core.database import connect_to_mongo, close_mongo_connection
 from core.runtime_guard import install_runtime_guards, install_error_envelope_guard
 
-# Import all API routers
 from api.v1.auth import router as auth_router
 from api.v1.users import router as users_router
 from api.v1.products import router as products_router
@@ -78,28 +77,13 @@ _configure_app_logging()
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Startup
     await connect_to_mongo()
-    # refuse to start when ENV=prod and any user still uses a
-    # plaintext password from ``scripts/seed_users.py``. We VERIFY
-    # against the hash (bcrypt-verbatim), not the hash string itself,
-    # because bcrypt salts the hash so the same password yields a
-    # different hash every time.
     if settings.ENV == "prod":
         await _verify_no_demo_passwords()
-    # removed auto-seed of ``admin/admin123`` on startup.
-    # The four demo users (SALES, PRODUCT_ADMIN, SALES_MANAGER, SYSTEM_ADMIN)
-    # are seeded via ``scripts/seed_data.py`` instead, which gives explicit
-    # control and avoids the legacy default password being silently inserted.
     yield
-    # Shutdown
     await close_mongo_connection()
 
 
-#: Plaintext passwords that seed ``scripts/seed_users.py`` writes into
-#: the four RBAC demo accounts. The list lives here (not in the seed
-#: script) because the prod guard MUST be able to verify the same set
-#: even when the seed script is not in the production image.
 DEMO_SEED_PASSWORDS: tuple[str, ...] = (
     "Sales@2026",
     "ProdAdm@2026",
@@ -110,12 +94,6 @@ DEMO_SEED_PASSWORDS: tuple[str, ...] = (
 
                                                                    
                                                                   
-#: bootstrap account (removed from the seed script but still worth
-#: catching if someone restores the legacy account manually or
-#: imports a database dump). They live in their own tuple — distinct
-#: from :data:`DEMO_SEED_PASSWORDS` — so the two lists stay easy to
-#: audit separately and the seed-password drift test only checks the
-#: four demo entries.
 LEGACY_DEFAULT_PASSWORDS: tuple[str, ...] = (
     "admin123",
 )
@@ -131,20 +109,12 @@ async def _verify_no_demo_passwords() -> None:
     _pwd = CryptContext(schemes=["bcrypt"], deprecated="auto")
     db = get_database()
     if db is None:
-        # No DB at startup (tests can construct Settings without
-        # Mongo); skip the check rather than crash before app boots.
         return
 
     users = await db["users"].find(
         {}, {"username": 1, "hashed_password": 1}
     ).to_list(length=None)
 
-    # combine the demo seed passwords with the legacy default
-    # list (``admin123`` and friends). The legacy list catches
-    # accounts someone may have re-created by hand or restored from
-    # a database dump. Both lists are checked in a single pass so a
-    # bcrypt-verify failure on one does not leak timing information
-    # about which list matched.
     forbidden_passwords = DEMO_SEED_PASSWORDS + LEGACY_DEFAULT_PASSWORDS
 
     offenders: list[str] = []
@@ -158,9 +128,6 @@ async def _verify_no_demo_passwords() -> None:
                     offenders.append(str(u.get("username") or "<no-username>"))
                     break
             except Exception:
-                # Malformed hash (e.g. legacy plaintext) — treat as a
-                # verification failure. The next passlib call would
-                # also fail, so we continue rather than crash the loop.
                 continue
 
     if offenders:
@@ -180,33 +147,9 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# Runtime guards (loopback bind + tunnel allowlist). Must be
-# installed BEFORE any router so they can short-circuit before routing
-# cost is paid.
 install_runtime_guards(app)
-# Catch uncaught exceptions INSIDE CORSMiddleware so a 500 always
-# reaches the FE with the Access-Control-Allow-Origin header the
-# browser needs. ``install_error_envelope_guard`` is called here
-# (before ``app.add_middleware(CORSMiddleware, ...)`` below) so
-# Starlette's middleware stack wraps it on the OUTSIDE — i.e. it
-# runs *inside* CORS, exactly where the request body's response
-# gets the right headers.
 install_error_envelope_guard(app)
 
-# ---------------------------------------------------------------------------
-# global error format.
-#
-# All error responses — whether raised by FastAPI (HTTPException, body
-# validation) or by an uncaught exception inside a handler — are rewritten
-# to a single shape::
-#
-#     { "error": { "code": str, "message": str, "detail": <any|None> } }
-#
-# Each handler keeps the HTTP status code intact (e.g. 401 still returns
-# 401). Tests that asserted on the old ``{"detail": "..."}`` shape must
-# be updated to read ``response.json()["error"]["message"]`` (or
-# ``...["code"]`` / ``...["detail"]``).
-# ---------------------------------------------------------------------------
 _log = logging.getLogger("ipksa.errors")
 
 
@@ -233,7 +176,6 @@ async def _http_exc_handler(_request: Request, exc: StarletteHTTPException) -> J
     raw = exc.detail
     headers = getattr(exc, "headers", None)
 
-    # Case 1: dependency already produced the envelope.
     if (
         isinstance(raw, dict)
         and isinstance(raw.get("error"), dict)
@@ -246,7 +188,6 @@ async def _http_exc_handler(_request: Request, exc: StarletteHTTPException) -> J
             headers=headers,
         )
 
-    # Case 2: plain string detail.
     if isinstance(raw, str):
         message = raw
         detail = None
@@ -303,7 +244,6 @@ async def _generic_handler(_request: Request, exc: Exception) -> JSONResponse:
         },
     )
 
-# CORS Configuration
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -312,7 +252,6 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Include API v1 Routers
 api_v1_prefix = settings.API_V1_STR
 app.include_router(auth_router, prefix=api_v1_prefix)
 app.include_router(users_router, prefix=api_v1_prefix)
@@ -338,7 +277,6 @@ app.include_router(dashboard_router, prefix=api_v1_prefix)
 app.include_router(quote_router, prefix=api_v1_prefix)
 app.include_router(health_router, prefix=api_v1_prefix)
 
-# Direct health endpoint for root monitoring
 app.include_router(health_router)
 
 
@@ -352,20 +290,9 @@ async def root():
     }
 
 
-# Public, unauthenticated static mount for product images so the admin
-# table <img> tags (and the embedded thumbnails) can be fetched without
-# injecting an Authorization header. The mount is restricted to files
-# under uploads/products/<sku>/<hash>.<ext> — anything else returns the
-# Normalina 404 fallback instead of leaking the directory listing.
 _UPLOAD_DIR = settings.UPLOAD_DIR
 _PRODUCT_IMAGES_DIR = os.path.join(_UPLOAD_DIR, "products")
 os.makedirs(_PRODUCT_IMAGES_DIR, exist_ok=True)
-# Legacy image directory: pre-fix apply path wrote to
-# ``<UPLOAD_DIR>/images/<md5>.<ext>``. We keep a read-only mount so
-# any in-flight row that still points at the old path keeps
-# rendering until the next apply re-emits the product with the
-# new content-addressable layout. New rows MUST use the
-# ``products/<sku>/<sha16>.<ext>`` shape.
 _LEGACY_IMAGES_DIR = os.path.join(_UPLOAD_DIR, "images")
 os.makedirs(_LEGACY_IMAGES_DIR, exist_ok=True)
 
@@ -392,8 +319,6 @@ async def public_product_image(sku: str, filename: str):
     import re as _re
     from urllib.parse import unquote
 
-    # Reject any percent-encoded slashes/backslashes BEFORE the regex
-    # check (the regex would let ``%2F`` through otherwise).
     if "%" in (sku + filename):
         return JSONResponse(
             {"error": {"code": "NOT_FOUND", "message": "Image not found"}},
@@ -408,10 +333,6 @@ async def public_product_image(sku: str, filename: str):
     ext = os.path.splitext(filename)[1].lower()
     if ext not in allowed_ext:
         return JSONResponse({"error": {"code": "NOT_FOUND", "message": "Image not found"}}, status_code=404)
-    # Defensive: even after the regex, refuse anything that still
-    # contains a directory separator once normalised (catches a
-    # null-byte edge case on Windows when ``os.path.normpath``
-    # doesn't strip it on its own).
     if ".." in (sku, filename):
         return JSONResponse({"error": {"code": "NOT_FOUND", "message": "Image not found"}}, status_code=404)
     path = os.path.join(_PRODUCT_IMAGES_DIR, sku, filename)
@@ -428,19 +349,6 @@ async def public_product_image(sku: str, filename: str):
     return FileResponse(path, media_type=media_type_map.get(ext, "application/octet-stream"))
 
 
-# ---------------------------------------------------------------------------
-# Legacy image mount: serves files under <UPLOAD_DIR>/images/<name>.<ext>
-# ---------------------------------------------------------------------------
-# The DOCX apply path writes images to
-# ``<UPLOAD_DIR>/images/<md5>.<ext>`` and stamps the URL
-# ``/uploads/images/<md5>.<ext>`` on the product. We serve that directory
-# at ``/api/v1/uploads/images/<filename>`` so the admin-web
-# catalogue keeps rendering the picture while the operator decides
-# to upload a new session. Files are matched against the same
-# ``[A-Za-z0-9_.-]{1,128}`` whitelist and the
-# ``png|jpg|jpeg|gif|webp|bmp`` extension list as the products
-# mount so the legacy mount is not a generic directory reader.
-# ---------------------------------------------------------------------------
 @app.get("/api/v1/uploads/images/{filename}")
 async def public_legacy_image(filename: str):
     import re as _re

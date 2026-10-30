@@ -1,5 +1,3 @@
-// switched from PC components to finished consumer electronics.
-// Old fields (socket, memory, tdp_watts, wattage, form_factor, scalar price/stock,
                                                                               
 
 export interface Variant {

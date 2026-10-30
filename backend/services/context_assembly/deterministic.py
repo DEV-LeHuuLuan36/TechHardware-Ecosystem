@@ -62,9 +62,6 @@ from services.rule_engine.effective_price import effective_price_for_variant
 logger = logging.getLogger(__name__)
 
 
-# ---------------------------------------------------------------------------
-# Output envelope
-# ---------------------------------------------------------------------------
 
 @dataclass
 class DeterministicAnswer:
@@ -75,26 +72,22 @@ class DeterministicAnswer:
     brand: Optional[str] = None
     matched_products: List[Dict[str, Any]] = None
     used_deterministic: bool = True
-    #: Set when the question cannot be answered for one product yet and
-    #: the caller must ask which variant the user means.
     needs_clarification: Optional[Dict[str, Any]] = None
-    #: The exact catalogue variant row a single-item answer came from.
-    #: Lets the caller bind the follow-up context ("con này bao nhiêu
-    #: GB?") to the SKU that was actually quoted.
     picked_variant: Optional[Dict[str, Any]] = None
+    quoted_sku: Optional[str] = None
+    price_source: Optional[str] = None
+    price_list_id: Optional[str] = None
+    price_list_version_no: Optional[int] = None
+    discount_policy_id: Optional[str] = None
+    discount_policy_version_no: Optional[int] = None
+    discount_percent: Optional[float] = None
 
     def __post_init__(self) -> None:
         if self.matched_products is None:
             self.matched_products = []
 
 
-# ---------------------------------------------------------------------------
-# Session + price-list join (single source of truth for effective price)
-# ---------------------------------------------------------------------------
 
-# Cache: { session_id -> { variant_sku -> price_dict } } populated
-# lazily by ``_price_index``. We rebuild it when the current
-# session changes, not on every call.
 _PRICE_INDEX: Dict[str, Dict[str, Dict[str, Any]]] = {}
 _PRICE_INDEX_SESSION: Optional[str] = None
 
@@ -169,9 +162,6 @@ def _invalidate_price_index() -> None:
     _PRICE_INDEX = {}
 
 
-# ---------------------------------------------------------------------------
-# Formatting helpers
-# ---------------------------------------------------------------------------
 
 def _vnd(amount: Optional[float]) -> str:
     """Format a VND amount the way the user expects.
@@ -189,7 +179,6 @@ def _vnd(amount: Optional[float]) -> str:
         return "giá chưa rõ"
     if n <= 0:
         return "giá chưa rõ"
-    # Vietnamese convention: dot every 3 digits from the right.
     s = f"{n:,}".replace(",", ".")
     return f"{s}đ"
 
@@ -229,16 +218,7 @@ def _variant_price_label(v: Dict[str, Any], price: Optional[float]) -> str:
     return f"{head} giá {priced}/chiếc"
 
 
-# ---------------------------------------------------------------------------
-# Category filter — only products in the current session reach R-block.
-# ---------------------------------------------------------------------------
 
-#: Map Vietnamese / English category hints to both the ObjectId
-#: (for full-doc products) and the literal "accessory" string
-#: (for the older accessory products). The DB is inconsistent:
-#: phones use the ObjectId of the "Điện thoại" category, but
-#: accessories use the literal string "accessory". We OR the
-#: two so the deterministic answer covers both shapes.
 _CATEGORY_HINT_MAP: Dict[str, Tuple[str, ...]] = {
     "phone": ("phone", "điện thoại", "dien thoai"),
     "accessory": ("accessory", "phụ kiện", "phu kien"),
@@ -287,12 +267,9 @@ async def _resolve_category_values(category_hint: str) -> List[str]:
                 out.append(str(c.get("_id")))
         except Exception as exc:
             logger.warning("deterministic._resolve_category_values: phone-exclude scan: %s", exc)
-    return list(dict.fromkeys(out))  # dedupe, preserve order
+    return list(dict.fromkeys(out))
 
 
-# ---------------------------------------------------------------------------
-# Public API
-# ---------------------------------------------------------------------------
 
 async def list_models_of_brand(
     *,
@@ -372,9 +349,6 @@ async def list_models_of_brand(
             brand=brand,
             matched_products=matches_in_range,
         )
-    # User gave a budget that excludes everything in the
-    # brand's catalog. Do NOT list out-of-budget variants the
-    # user did not ask for.
     lo = _vnd(budget_min) if budget_min else "—"
     hi = _vnd(budget_max) if budget_max else "—"
     return DeterministicAnswer(
@@ -405,15 +379,26 @@ async def list_models_for_accessory_query(
     listing to accessories whose ``model_family``/``name`` mentions
     the requested model. When the filter matches nothing in
     session we say so explicitly rather than substitute a
-    different model's accessory.
+    different model's accessory. Without a Current session id
+    there is no allowed scope, so report missing data instead
+    of scanning the global catalogue.
     """
     sid = await _current_session_id()
     db = get_database()
+    if not sid:
+        return DeterministicAnswer(
+            answer=(
+                f"Hiện chưa có phụ kiện{' ' + brand if brand else ''} "
+                "trong dữ liệu hiện tại."
+            ),
+            brand=brand,
+        )
     price_idx = await _price_index_for_current_session()
     cat_values = await _resolve_category_values("accessory")
-    q: Dict[str, Any] = {"category_id": {"$in": cat_values}}
-    if sid:
-        q["current_session_id"] = sid
+    q: Dict[str, Any] = {
+        "category_id": {"$in": cat_values},
+        "current_session_id": sid,
+    }
     if brand:
         q["brand"] = brand
     if model_filter:
@@ -448,8 +433,6 @@ async def list_models_for_accessory_query(
             brand=brand,
         )
     if budget_min or budget_max:
-        # Show the in-range matches; mention the rest are out of
-        # range so the user can adjust.
         in_range: List[Dict[str, Any]] = []
         async for p in db["products"].find({**q, "variants": {"$elemMatch": {"price": {"$gte": budget_min or 0, "$lte": budget_max or 1_000_000_000}}}}).sort("name", 1):
             in_range.append(p)
@@ -463,7 +446,6 @@ async def list_models_for_accessory_query(
                 brand=brand,
                 matched_products=in_range,
             )
-        # All accessories outside the budget. Be explicit.
         listed = ", ".join(p.get("name", "") for p in matches[:8])
         lo = _vnd(budget_min) if budget_min else "—"
         hi = _vnd(budget_max) if budget_max else "—"
@@ -526,9 +508,6 @@ async def brand_question(brand: str) -> DeterministicAnswer:
             brand=brand,
         )
     if brand.strip().lower() == "apple":
-        # Apple is the iPhone / Mac / accessory maker — answer
-        # the relationship, not a category census. The catalog
-        # data proves that relationship.
         return DeterministicAnswer(
             answer=(
                 "Apple là hãng sản xuất các dòng iPhone, iPad, máy tính "
@@ -537,8 +516,6 @@ async def brand_question(brand: str) -> DeterministicAnswer:
             ),
             brand=brand,
         )
-    # Generic brands: short sentence that lists the categories
-    # the brand appears in.
     parts: List[str] = []
     for cat, count in sorted(lines.items()):
         if "điện thoại" in cat.lower() or "dien thoai" in cat.lower():
@@ -580,9 +557,6 @@ async def product_warranty(product_id: str) -> DeterministicAnswer:
 
     sid = await _current_session_id()
     db = get_database()
-    # The caller hands us the string id; convert to ObjectId for
-    # the DB lookup. If the id is not a valid ObjectId, treat it
-    # as "not in current data".
     oid: Any
     try:
         oid = ObjectId(product_id)
@@ -651,8 +625,6 @@ async def product_price(product: Dict[str, Any]) -> DeterministicAnswer:
         )
     pick_v, pick_price, pick_src = min(priced, key=lambda t: t[1])
     line = _variant_price_label(pick_v, pick_price)
-    # ``line`` already spells out the quoted row's storage/colour, so the
-    # head is the base name — the raw name would repeat the storage.
     base = base_product_name(name) or name
     return DeterministicAnswer(
         answer=f"{base}: {line}.",
@@ -663,6 +635,7 @@ async def product_price(product: Dict[str, Any]) -> DeterministicAnswer:
 
 async def variant_price(
     product: Dict[str, Any], variant: Dict[str, Any],
+    qty: int = 1,
 ) -> Optional[DeterministicAnswer]:
     """Quote ONE confirmed variant.
 
@@ -670,38 +643,126 @@ async def variant_price(
     single row. Same price source as ``product_price`` (in-effect
     price_list first, variant price as fallback) so the two paths can
     never disagree; returns ``None`` when no price can be grounded.
+    When ``qty`` reaches a discount tier, the answer quotes the
+    engine-computed unit/total instead of the single-unit price.
     """
     if not product or not variant:
         return None
     sku = str(variant.get("variant_sku") or "").strip()
     if not sku:
         return None
+    try:
+        qty = int(qty or 1)
+    except (TypeError, ValueError):
+        qty = 1
+    if qty < 1:
+        qty = 1
     price_idx = await _price_index_for_current_session()
-    eff, _src = _effective_price_for_variant(variant, price_idx)
+    eff, src = _effective_price_for_variant(variant, price_idx)
     if eff is None or eff <= 0:
         return None
+    try:
+        from services.rule_engine.pricing import compute_pricing
+        priced = await compute_pricing(
+            product=product, qty=qty, selected_variant=variant,
+        )
+    except Exception:
+        priced = None
     name = product.get("name") or "Sản phẩm"
     storage = (variant.get("storage") or "").strip()
     color = (variant.get("color") or "").strip()
-    # The catalogue name bakes in one variant's storage ("iPhone 18 Pro
-    # 256GB"); quoting it for a 1TB row would contradict the SKU.
     display = variant_display_name(product, variant) or name
     lines = [
         f"{display}.",
         f"Mã sản phẩm: {sku}.",
-        f"Giá: {_vnd(eff)}/chiếc.",
     ]
+    pct = float(getattr(priced, "discount_percent", 0.0) or 0.0) if priced else 0.0
+    unit_after = getattr(priced, "unit_price_after_discount", None) if priced else None
+    total = getattr(priced, "total_price", None) if priced else None
+    base_label = "Giá khuyến mãi đang áp dụng" if src == "promo" else "Giá gốc"
+    if (
+        priced is not None
+        and qty > 1
+        and pct > 0
+        and unit_after
+        and total
+    ):
+        tier_min = getattr(priced, "tier_min_qty", None)
+        tier_max = getattr(priced, "tier_max_qty", None)
+        tier = f"{tier_min}–{tier_max}" if tier_max else f"từ {tier_min}"
+        lines.append(f"{base_label}: {_vnd(eff)}/chiếc.")
+        lines.append(
+            f"Chiết khấu {pct:g}% (bậc {tier} chiếc): "
+            f"{_vnd(unit_after)}/chiếc."
+        )
+        lines.append(f"Tổng {qty} chiếc: {_vnd(total)}.")
+    else:
+        lines.append(f"Giá: {_vnd(eff)}/chiếc.")
     stock = variant.get("stock_qty")
-    if isinstance(stock, (int, float)) and int(stock) > 0:
-        lines.append(f"Tồn kho: {int(stock)} chiếc.")
+    try:
+        stock_n = int(stock) if stock is not None else None
+    except (TypeError, ValueError):
+        stock_n = None
+    if stock_n is None:
+        pass
+    elif stock_n <= 0:
+        lines.append(f"Tồn kho: 0 chiếc.")
+        if qty > 1:
+            lines.append(
+                f"Kho hiện chỉ còn 0 chiếc nên chưa đủ giao "
+                f"ngay {qty} chiếc; em báo giá trên để anh/chị chốt số lượng nhé."
+            )
+            return DeterministicAnswer(
+                answer="\n".join(lines),
+                product_id=str(product.get("_id") or product.get("id") or ""),
+                product_name=name,
+                picked_variant=dict(variant),
+                quoted_sku=sku,
+                price_source=src,
+                price_list_id=getattr(priced, "price_list_id", None),
+                price_list_version_no=getattr(priced, "price_list_version_no", None),
+                discount_policy_id=getattr(priced, "discount_policy_id", None),
+                discount_policy_version_no=getattr(priced, "discount_policy_version_no", None),
+                discount_percent=float(pct or 0.0),
+            )
+    else:
+        lines.append(f"Tồn kho: {stock_n} chiếc.")
+        if qty > 1 and stock_n < qty:
+            lines.append(
+                f"Kho hiện chỉ còn {stock_n} chiếc nên chưa đủ giao "
+                f"ngay {qty} chiếc; em báo giá trên để anh/chị chốt số lượng nhé."
+            )
+            return DeterministicAnswer(
+                answer="\n".join(lines),
+                product_id=str(product.get("_id") or product.get("id") or ""),
+                product_name=name,
+                picked_variant=dict(variant),
+                quoted_sku=sku,
+                price_source=src,
+                price_list_id=getattr(priced, "price_list_id", None),
+                price_list_version_no=getattr(priced, "price_list_version_no", None),
+                discount_policy_id=getattr(priced, "discount_policy_id", None),
+                discount_policy_version_no=getattr(priced, "discount_policy_version_no", None),
+                discount_percent=float(pct or 0.0),
+            )
     lines.append(
         "Từ 10 chiếc trở lên áp dụng chiết khấu theo số lượng — "
         "anh/chị cho em biết số lượng cần để em báo giá chi tiết nhé."
+        if qty <= 1 else
+        "Anh/chị cho em biết số lượng chốt để em giữ hàng nhé."
     )
     return DeterministicAnswer(
         answer="\n".join(lines),
         product_id=str(product.get("_id") or product.get("id") or ""),
         product_name=name,
+        picked_variant=dict(variant),
+        quoted_sku=sku,
+        price_source=src,
+        price_list_id=getattr(priced, "price_list_id", None),
+        price_list_version_no=getattr(priced, "price_list_version_no", None),
+        discount_policy_id=getattr(priced, "discount_policy_id", None),
+        discount_policy_version_no=getattr(priced, "discount_policy_version_no", None),
+        discount_percent=float(pct or 0.0),
     )
 
 
@@ -780,15 +841,8 @@ async def variant_capacity(
     if not label:
         return None
     ram, storage = split_storage_label(label)
-    # The catalogue name bakes in the storage of one representative
-    # variant ("iPhone 18 Pro 256GB"), so quoting it for another row
-    # contradicts the SKU. Dropping the storage token keeps the name
-    # free of any storage claim; the capacity below comes from the
-    # variant being answered about.
     display = base_product_name(name) or name
     if asks_memory:
-        # The catalogue stores RAM in the variant's specs; a label that
-        # carries no RAM part means the value is not on record.
         spec_ram = str((chosen.get("specs") or {}).get("ram") or "").strip()
         ram_value = ram or spec_ram
         if not ram_value or not re.search(r"\d", ram_value):
@@ -927,8 +981,6 @@ async def variant_capacity_and_price(
     price = await variant_price(product, variant or {})
     if price is None:
         return cap
-    # Keep the capacity lines (name / storage / SKU) and append the
-    # money line, dropping the price answer's repeated header.
     price_lines = [
         line for line in price.answer.split("\n")
         if line.startswith(("Giá:", "Tồn kho:"))
@@ -938,6 +990,14 @@ async def variant_capacity_and_price(
         answer=answer,
         product_id=cap.product_id,
         product_name=cap.product_name,
+        picked_variant=price.picked_variant,
+        quoted_sku=price.quoted_sku,
+        price_source=price.price_source,
+        price_list_id=price.price_list_id,
+        price_list_version_no=price.price_list_version_no,
+        discount_policy_id=price.discount_policy_id,
+        discount_policy_version_no=price.discount_policy_version_no,
+        discount_percent=price.discount_percent,
     )
 
 
@@ -1086,23 +1146,29 @@ async def specific_accessory_for_model(
     say so explicitly rather than substitute the closest
     available match (e.g. ốp iPhone 17 for an iPhone 18 Pro
     request). The user asked for a specific model — we MUST
-    not rename the product.
+    not rename the product. The lookup never leaves the Current
+    session: without a Current session id the answer reports missing
+    data instead of scanning the global catalogue.
     """
     sid = await _current_session_id()
     db = get_database()
+    if not sid:
+        if accessory_type:
+            head = f"Hiện chưa có {accessory_type} dành cho {model} "
+        else:
+            head = f"Hiện chưa có phụ kiện cho {model} "
+        return DeterministicAnswer(answer=f"{head}trong danh mục.", brand=brand)
     price_idx = await _price_index_for_current_session()
     cat_values = await _resolve_category_values("accessory")
     q: Dict[str, Any] = {
         "category_id": {"$in": cat_values},
         "name": {"$regex": re.escape(model), "$options": "i"},
+        "current_session_id": sid,
     }
-    if sid:
-        q["current_session_id"] = sid
     if brand:
         q["brand"] = brand
     matches: List[Dict[str, Any]] = []
     async for p in db["products"].find(q).sort("name", 1):
-        # Filter by accessory_type when given ("ốp", "sạc", ...).
         if accessory_type and accessory_type.lower() not in p.get("name", "").lower():
             continue
         if budget_min or budget_max:
@@ -1121,10 +1187,6 @@ async def specific_accessory_for_model(
                 continue
         matches.append(p)
     if not matches:
-        # Canonical phrasing requested by the product owner:
-        # "Hiện chưa có ốp dành cho iPhone 18 Pro trong danh mục."
-        # The accessory_type keyword is always present
-        # (caller already extracted it from the query).
         if accessory_type:
             head = f"Hiện chưa có {accessory_type} dành cho {model} "
         else:
@@ -1140,7 +1202,6 @@ async def specific_accessory_for_model(
             answer=f"{head}trong danh mục.",
             brand=brand,
         )
-    # At least one match — show its effective price.
     lines: List[str] = []
     for p in matches[:5]:
         v = (p.get("variants") or [{}])[0]

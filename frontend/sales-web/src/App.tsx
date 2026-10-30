@@ -6,20 +6,12 @@ import { I18nProvider } from './context/I18nContext';
 import { ProtectedRoute } from './components/ProtectedRoute';
 import { ErrorBoundary } from './components/ErrorBoundary';
 
-// Pages
 import { Assistant } from './pages/Assistant';
 import { Login } from './pages/Login';
-// ContentStudio, MarketingStudio, History and TraceView remain in the
-// source tree (the drafts they produce are still served by the
-// backend) but have no route in the Sales Portal — they were folded
-// into the Assistant page.
 
 
 const Shell: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   return (
-    /* The chat surface owns the whole viewport: header (auto) + main (1fr).
-       There is no page footer, so the document itself never scrolls —
-       only .assistant-messages does, via the mouse wheel over it. */
     <div className="shell-viewport">
       <div className="shell-header-row">
         <Header />
@@ -41,10 +33,10 @@ export const App: React.FC = () => {
       <AuthProvider>
         <Router>
           <Routes>
-          {/* Public: only the login screen. */}
+          {}
           <Route path="/login" element={<Login />} />
 
-          {/* Authenticated root: land on the AI assistant dashboard. */}
+          {}
           <Route
             path="/"
             element={
@@ -56,7 +48,7 @@ export const App: React.FC = () => {
             }
           />
 
-          {/* Protected: internal staff tools. */}
+          {}
           <Route
             path="/assistant"
             element={
@@ -68,13 +60,7 @@ export const App: React.FC = () => {
             }
           />
 
-          {/*
-            /content, /marketing, /history have been folded into the
-            assistant page (mode selector). Old URLs are preserved as
-            redirects to the matching mode so saved links do not 404.
-            Content Studio & Marketing drafts still live under the
-            same backend collections; only the entry page moved.
-          */}
+          {}
           <Route
             path="/content"
             element={
@@ -119,9 +105,7 @@ export const App: React.FC = () => {
             }
           />
 
-          {/* Catch-all: bounce unknown URLs to /login (unauthenticated) or
-              /assistant (authenticated). ProtectedRoute handles the auth
-              check; the Navigate inside handles the post-auth target. */}
+          {}
           <Route
             path="*"
             element={

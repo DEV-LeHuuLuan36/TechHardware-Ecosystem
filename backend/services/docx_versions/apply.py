@@ -64,28 +64,6 @@ def _safe(value: Any, default: str = "") -> str:
     return default if value is None else str(value)
 
 
-# ---------------------------------------------------------------------------
-# Image persistence
-# ---------------------------------------------------------------------------
-#
-# Each image attached to a SKU is written to
-# ``<UPLOAD_DIR>/products/<sku>/<sha16>.<ext>`` — the same layout the
-# manual ``image_handler.save_image`` uses for the ingestion endpoint
-# so DOCX-derived and operator-uploaded images share one public mount
-# and one file-format contract. The path stored on the product is
-# RELATIVE to ``UPLOAD_DIR`` (e.g. ``products/IP18P/94f2d0...jpg``)
-# so the same row works in dev and prod regardless of the API host.
-# The public mount ``/api/v1/uploads/products/<sku>/<filename>``
-# serves those files without authentication.
-#
-# Re-running the apply on the same session is idempotent: identical
-# bytes map to the same content-addressable filename so no duplicate
-# file lands on disk and the product row carries exactly one
-# representative picture. The variant-level ``image_url`` is
-# intentionally NOT set here: the spec says each product carries
-# ONE representative picture, surfaced through the product-level
-# ``thumbnail`` field.
-# ---------------------------------------------------------------------------
 
 import hashlib
 import os
@@ -163,16 +141,6 @@ def _images_by_sku(images: List[ImageAssignment]) -> Dict[str, List[ImageAssignm
     return out
 
 
-# ---------------------------------------------------------------------------
-# Idempotent helpers — categories + knowledge groups
-#
-# Apply must run on an EMPTY database as well as a populated one
-# (mục 1). Both side-effecting upserts are idempotent on slug / name.
-# ---------------------------------------------------------------------------
-# Canonical knowledge group. Every guide / policy / other document
-# is attached to this single group so the snapshot pipeline doesn't
-# fragment (one group per scope was an early mistake — the spec
-# explicitly says "knowledge is a single domain").
 KNOWLEDGE_GROUP_ID = "hardware-sales-knowledge"
 
 
@@ -197,11 +165,9 @@ def _resolve_category_id(reference: str) -> Optional[str]:
         return None
     db = get_database()
     norm = _norm(reference)
-    # Exact slug match (canonical path).
     hit = db["categories"].find_one({"slug": reference})
     if hit:
         return str(hit["_id"])
-    # Fall back to name lookup (case- and diacritic-insensitive).
     cursor = db["categories"].find({}, {"name": 1, "slug": 1})
     for cat in cursor:
         if _norm(cat.get("name")) == norm or _norm(cat.get("slug")) == norm:
@@ -228,8 +194,6 @@ async def ensure_category(reference: str, *, display_name: Optional[str] = None)
     if not reference:
         return None
     db = get_database()
-    # Try resolving by slug first, then by name (with accent/case
-    # insensitive comparison).
     existing = await db["categories"].find_one({"slug": reference})
     if existing is None:
         norm = _norm(reference)
@@ -241,17 +205,12 @@ async def ensure_category(reference: str, *, display_name: Optional[str] = None)
 
     now = _utcnow()
     if existing is not None:
-        # Touch the display name + updated_at only when the operator
-        # actually changed the label (don't churn timestamps on every
-        # apply).
         updates: Dict[str, Any] = {"updated_at": now}
         if display_name and display_name != existing.get("name"):
             updates["name"] = display_name
         await db["categories"].update_one({"_id": existing["_id"]}, {"$set": updates})
         return str(existing["_id"])
 
-    # No match — insert with the reference as both slug AND name so
-    # the next apply can resolve it via the slug branch.
     await db["categories"].insert_one({
         "slug": reference,
         "name": display_name or reference,
@@ -261,7 +220,6 @@ async def ensure_category(reference: str, *, display_name: Optional[str] = None)
         "created_at": now,
         "updated_at": now,
     })
-    # Return the freshly-inserted id.
     fresh = await db["categories"].find_one({"slug": reference})
     return str(fresh["_id"]) if fresh else None
 
@@ -294,9 +252,6 @@ async def ensure_knowledge_group() -> None:
     )
 
 
-# ---------------------------------------------------------------------------
-# Products
-# ---------------------------------------------------------------------------
 async def apply_products(
     products: List[ProductRow], *, session_id: str,
     images: Optional[List[ImageAssignment]] = None,
@@ -326,10 +281,6 @@ async def apply_products(
     db = get_database()
     products_col = db["products"]
 
-    # Build the per-SKU image map up front. ``_persist_image`` writes
-    # each file to disk and returns the RELATIVE path we will stamp
-    # on the product row. We do this in a separate pass so a single
-    # malformed image does not break the entire apply.
     images_index = _images_by_sku(images or [])
     persisted_paths: Dict[str, str] = {}
     for sku, items in images_index.items():
@@ -337,7 +288,7 @@ async def apply_products(
             path = await _persist_image(img)
             if path:
                 persisted_paths.setdefault(sku, path)
-                break  # first image per SKU is the one we expose
+                break
     images_persisted = len(persisted_paths)
     if not products:
         return {"upserted": 0, "variants": 0}
@@ -345,12 +296,7 @@ async def apply_products(
     db = get_database()
     products_col = db["products"]
 
-    # Idempotent category creation: every variant carries a category
-    # label (slug or display name) and the apply path must create
-    # those that don't exist yet on an empty DB. The resolver matches
-    # by slug OR by accent-insensitive name so the same category is not
-    # recreated under a new id when the operator renamed it.
-    referenced_categories: Dict[str, str] = {}  # original_label -> resolved_id
+    referenced_categories: Dict[str, str] = {}
     for p in products:
         for v in p.variants:
             ref = _safe(v.category)
@@ -360,14 +306,6 @@ async def apply_products(
             if resolved:
                 referenced_categories[ref] = resolved
 
-    # Mark all products currently attached to any session as
-    # "out of current version" BEFORE the upsert. Products that
-    # the new session re-asserts will be flipped back to
-    # current_session_id == session_id below. Note: this is a
-    # blanket clear so the supersede step can run after the
-    # apply without needing per-row bookkeeping. Re-applying the
-    # same session still works because the same product rows get
-    # their ``current_session_id`` set to the same value again.
     await products_col.update_many(
         {"current_session_id": {"$ne": None}},
         {"$set": {"current_session_id": None}},
@@ -378,15 +316,6 @@ async def apply_products(
     now = _utcnow()
 
     for product in products:
-        # ONE product document per ProductRow (one per product group).
-        # All variants of the same group share the product doc, with
-        # each variant kept as an entry in the ``variants`` array.
-        # The root SKU must be the product-group key (typically the
-        # Mã sản phẩm column) so the same product isn't duplicated
-        # when only the variants change between sessions. When the
-        # catalogue omits Mã sản phẩm we fall back to ANY variant's
-        # SKU as the product-group key (mục 1.b: "khớp theo SKU biến
-        # thể đã có trong DB").
         if not product.variants:
             continue
         canonical_variant = product.variants[0]
@@ -397,11 +326,6 @@ async def apply_products(
         )
         if not canonical_sku:
             continue
-        # SKU-based fallback (mục 1.b): if the catalogue omitted
-        # Mã sản phẩm AND we have no row yet under the canonical SKU,
-        # search for any existing product that already owns one of
-        # this group's variant SKUs — that product IS this product's
-        # row, just with a different canonical_sku.
         existing = await products_col.find_one({"sku": canonical_sku})
         if existing is None:
             incoming_skus = {
@@ -411,18 +335,7 @@ async def apply_products(
                 "variants.variant_sku": {"$in": list(incoming_skus)}
             })
         warranty_type = _warranty_type_from_market(canonical_variant.region)
-        # The product-level picture is the canonical SKU's image.
-        # Variants of the same product group share that picture
-        # through the product-level ``thumbnail`` / ``images[0]``
-        # fields — no per-variant ``image_url`` is written, which
-        # is what the spec asks for and is what stops the admin-web
-        # from rendering three identical tiles per row.
         product_thumbnail = persisted_paths.get(canonical_sku)
-        # Keep a stable, schema-shaped ``images`` array so the FE
-        # never falls back to "no image" for a product that
-        # actually has a thumbnail. We only put the canonical
-        # picture here; per-storage-variant pictures are NOT
-        # duplicated (that was the source of the three-tile bug).
         product_images: List[str] = (
             [product_thumbnail] if product_thumbnail else []
         )
@@ -441,20 +354,8 @@ async def apply_products(
             ),
             "warranty": {
                 "months": int(canonical_variant.warranty_months or 0) or None,
-                # Derived from the variant's market / region column
-                # (Thị trường). Nhập khẩu / xách tay → NhapKhau,
-                # else ChinhHang. Previously this was hard-coded
-                # ChinhHang which mis-flagged imported SKUs.
                 "type": warranty_type,
             },
-            # Variants carry NO ``image_url`` here on purpose — the
-            # product's picture is the canonical SKU's image and is
-            # exposed via the product-level fields below. The
-            # VariantSpec.image_url field exists for the manual
-            # product-edit flow only; populating it on every variant
-            # caused the admin-web to render three identical tiles
-            # when the DOCX bound the same picture to every storage
-            # variant of the same product.
             "variants": [
                 _variant_to_dict(v, image_url=None)
                 for v in product.variants
@@ -463,11 +364,6 @@ async def apply_products(
             "images": product_images,
             "extra_attrs": dict(canonical_variant.extra_attrs or {}),
             "current_session_id": session_id,
-            # The product was uploaded as part of a DOCX session and
-            # approved in the same approval step. Storing the people
-            # lets downstream schemas (and audit reports) read the
-            # who behind every product row instead of having to join
-            # through the docx_sessions collection.
             "created_by": uploaded_by or "docx_session",
             "updated_by": approved_by or "docx_session",
             "approved_by": approved_by or "docx_session",
@@ -475,13 +371,6 @@ async def apply_products(
             "updated_at": now,
         }
         if existing:
-            # Preserve the original _id; drop any existing variants
-            # whose variant_sku matches one of the new variants so
-            # a re-apply with the same catalogue (idempotent re-run
-            # or the next approved session) doesn't double the row.
-            # Any variants we DON'T overwrite stay in the array —
-            # the spec says we never delete products, only ever
-            # mark them out-of-session.
             new_variant_skus = {
                 _safe(v.sku) for v in product.variants if _safe(v.sku)
             }
@@ -572,9 +461,6 @@ def _slugify(value: str) -> str:
     return value or "product"
 
 
-# ---------------------------------------------------------------------------
-# Image cleanup
-# ---------------------------------------------------------------------------
 async def _gather_referenced_image_paths(db) -> set:
     """Return the set of image paths currently referenced by any product.
 
@@ -635,9 +521,6 @@ async def purge_unreferenced_product_images() -> Dict[str, int]:
         sub = base / entry
         if not sub.is_dir():
             continue
-        # Sanitise the directory name to the same shape the apply
-        # path uses; if it doesn't match the safe pattern we skip
-        # so we never delete an arbitrary operator-uploaded folder.
         if not re.match(r"^[A-Za-z0-9_.-]{1,64}$", entry):
             continue
         for fname in os.listdir(sub):
@@ -659,9 +542,6 @@ async def purge_unreferenced_product_images() -> Dict[str, int]:
     return {"removed": removed, "kept": kept}
 
 
-# ---------------------------------------------------------------------------
-# Price lists (promo prices for variants in the session)
-# ---------------------------------------------------------------------------
 async def apply_price_lists(
     products: List[ProductRow], *, session_id: str,
     uploaded_by: str = "", approved_by: str = "",
@@ -692,11 +572,6 @@ async def apply_price_lists(
             sku = _safe(variant.sku)
             if not sku:
                 continue
-            # Resolve the product by the variant_sku path. The root
-            # ``sku`` is the product-group key, while ``variants`` is
-            # the array of variant SKUs; ``find_one({"sku": variant_sku})``
-            # never matches in practice. Fall back to the same
-            # product_code key as ``apply_products`` for safety.
             product_doc = await products_col.find_one(
                 {"variants.variant_sku": sku}
             )
@@ -716,8 +591,6 @@ async def apply_price_lists(
                 str(product_doc.get("name") or variant.product_name or "")
                 if product_doc else _safe(variant.product_name)
             )
-            # Prefer the variant's storage from the live product doc;
-            # fall back to whatever the row itself carries.
             storage_part = ""
             if product_doc is not None:
                 for v in product_doc.get("variants") or []:
@@ -738,9 +611,6 @@ async def apply_price_lists(
                     to_value = datetime.fromisoformat(to_value)
                 except Exception:
                     to_value = None
-            # Skip the storage suffix when the product name already
-            # ends with the same GB token (e.g. "iPhone 17 Pro 256GB"
-            # → don't repeat "256GB").
             if storage_part and product_name.upper().endswith(storage_part.upper()):
                 title = f"Khuy\u1ebfn m\u00e3i \u2013 {product_name}".strip()
             elif storage_part:
@@ -758,10 +628,6 @@ async def apply_price_lists(
                 "effective_to": to_value,
                 "status": "Approved",
                 "version_no": 1,
-                # Every PriceList the DOCX session creates is born
-                # Approved (the session itself was approved). Storing
-                # both actors keeps the manual CRUD flow and the DOCX
-                # flow indistinguishable from the API's point of view.
                 "created_by": uploaded_by or "docx_session",
                 "created_at": now,
                 "submitted_at": now,
@@ -778,9 +644,6 @@ async def apply_price_lists(
     return {"written": written}
 
 
-# ---------------------------------------------------------------------------
-# Discount policy (single, session-scoped, idempotent on title)
-# ---------------------------------------------------------------------------
 async def apply_discount_policy(
     tiers: List[DiscountTier], *, session_id: str,
     uploaded_by: str = "", approved_by: str = "",
@@ -818,11 +681,6 @@ async def apply_discount_policy(
         "approved_at": now,
         "created_at": now,
         "submitted_at": now,
-        # Embed tiers on the policy doc too — the Rule Engine reads
-        # them from this field (``policy.get("tiers", [])``), while
-        # the ``discount_tiers`` collection is the source-of-truth for
-        # analytics / lifecycle queries. Keeping both avoids a join on
-        # every quote.
         "tiers": [
             {
                 "min_qty": int(t.min_qty),
@@ -866,9 +724,6 @@ async def apply_discount_policy(
     return {"policy_id": str(policy_id), "tiers": len(tiers)}
 
 
-# ---------------------------------------------------------------------------
-# Combos
-# ---------------------------------------------------------------------------
 async def apply_combos(
     combos: List[ComboRow], *, session_id: str,
     uploaded_by: str = "", approved_by: str = "",
@@ -895,9 +750,6 @@ async def apply_combos(
                     "effective_from": c.effective_from,
                     "effective_to": c.effective_to,
                     "session_id": session_id,
-                    # Combo rules belong to the DOCX session that
-                    # produced them; storing both actors keeps the row
-                    # readable without joining through the session.
                     "status": "Approved",
                     "created_by": uploaded_by or "docx_session",
                     "approved_by": approved_by or "docx_session",
@@ -912,9 +764,6 @@ async def apply_combos(
     return {"written": written}
 
 
-# ---------------------------------------------------------------------------
-# Knowledge (guides / policies / others -> documents + document_versions)
-# ---------------------------------------------------------------------------
 async def apply_knowledge(
     guides: List[GuideRow],
     policies: List[PolicyRow],
@@ -935,26 +784,14 @@ async def apply_knowledge(
     versions_col = db["document_versions"]
     now = _utcnow()
     written = 0
-    # created_by / approved_by stamped on every version row so the
-    # lifecycle schemas (DocumentVersionResponse) can render without
-    # a join. Previously only ``created_by`` was set; the approval
-    # trail lived only on the session row.
     actor_created_by = uploaded_by or "docx_session"
     actor_approved_by = approved_by or "docx_session"
 
-    # Single canonical knowledge group — owned at the database level (one
-    # / knowledge_targets row with id == KNOWLEDGE_GROUP_ID). Every doc
-    # below gets attached to that same group so the operator's "Knowledge
-    # base" view doesn't show dozens of stray ``guide:Chung`` /
-    # ``policy:Toàn hệ thống`` / ``synthetic_dos_rag_12.md`` rows.
     await ensure_knowledge_group()
 
     async def _ensure_doc(*, title: str, kind: str) -> str:
         existing = await documents_col.find_one({"title": title})
         if existing:
-            # Re-attach to the canonical group even if a previous apply
-            # accidentally landed this document on a stray group (the
-            # old per-scope scheme).
             if existing.get("group_id") != KNOWLEDGE_GROUP_ID:
                 await documents_col.update_one(
                     {"_id": existing["_id"]},
@@ -1032,11 +869,6 @@ async def apply_knowledge(
         body = "\n".join(
             f"{k}: {v}" for k, v in (g.sections or {}).items()
         )
-        # An entry whose title exists but whose body is also missing is
-        # flagged for the preview banner and skipped from the export. We
-        # intentionally keep the doc row in documents/ so a follow-up
-        # editor can populate it; only the docx_versions write below is
-        # gated on `body`.
         if not body.strip():
             empty_warnings.append(
                 f"Cẩm nang '{title}' không có nội dung — bỏ qua khi xuất."

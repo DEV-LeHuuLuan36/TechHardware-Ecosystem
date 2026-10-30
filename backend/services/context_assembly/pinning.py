@@ -29,14 +29,7 @@ class ContextBuild:
     P_size: int
     D_size: int
                                                              
-    #:
                                                                      
-    #: the system message and ``user_prompt`` as the user message, and
-    #: Ollama counts their SUM (``prompt_eval_count``). Storing both
-    #: makes the stored record match the wire, so the transparency
-    #: tool shows what was really sent instead of a joined blob that
-    #: never existed on the wire.
-    #:
                                                                     
                                                  
     system_prompt: str = ""
@@ -44,15 +37,9 @@ class ContextBuild:
     system_tokens: int = 0
     user_tokens: int = 0
                                                                 
-    #: rows that were rendered into the P-block. Stored alongside
-    #: ``segments`` so the trace endpoint can answer "what tier did
-    #: the model see?" without re-reading ``discount_policies``.
     policy_snapshots: List[Dict[str, Any]] = field(default_factory=list)
                                                                 
                                                                
-    #: uses these for VND/% matching so a format change in the
-    #: F-block text cannot silently disable the guard. Stored as
-    #: plain dicts so they survive MongoDB round-trips.
     F_pricing_results: List[Dict[str, Any]] = field(default_factory=list)
     budget_no_match: bool = False
     created_at: datetime = field(default_factory=datetime.utcnow)
@@ -115,20 +102,9 @@ def build_metadata(
 ) -> ContextBuild:
     """Construct a ContextBuild in memory without writing to the DB."""
 
-    # ``tokens_used`` is the sum of tokens on the wire,
-    # not a tokenisation of the joiner string ``C``.
-    #
-    # Old behaviour: ``tokens_used = count(C)``. That was an
                                                                     
-    # the joiner text between the system half and the user half,
-    # which the gateway never sends. The difference was within
                                                               
                                                          
-    # measurement must be over the wire too.
-    #
-    # ``split_and_count`` runs the same BPE on the system half and
-    # the user half separately, then sums. The result is exactly
-    # the number of tokens the model will load into its KV cache.
     system_prompt, user_prompt, sys_tokens, user_tokens, total = split_and_count(C)
 
     return ContextBuild(

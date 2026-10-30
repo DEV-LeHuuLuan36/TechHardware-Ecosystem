@@ -11,9 +11,6 @@ from __future__ import annotations
 import re
 from typing import Any, Dict, Optional
 
-#: Trailing storage token of a product name (" 256GB", " 12GB/256GB").
-#: Only a trailing GB/TB token is stripped, so model numbers such as
-#: "Reno16 F 5G" or "Galaxy S25 Ultra" stay intact.
 _STORAGE_TAIL_RE = re.compile(
     r"[\s,;:\-–]*\d+\s*(?:GB|TB)(?:\s*/\s*\d+\s*(?:GB|TB))?\s*$",
     re.IGNORECASE,

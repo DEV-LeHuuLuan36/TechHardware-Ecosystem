@@ -45,10 +45,6 @@ class DocumentVersionRepository(BaseRepository):
         super().__init__("document_versions")
 
     async def list_for_document(self, doc_id: str) -> List[Dict[str, Any]]:
-        # lifecycle stores ``document_id`` as a STRING (schema is
-        # ``str``). Earlier versions queried by ObjectId and silently
-        # returned empty lists, which made ``create_new_version``
-        # produce ``version_no=1`` instead of incrementing.
         return await self.get_all(
             query={"document_id": doc_id},
             limit=500,
@@ -66,7 +62,6 @@ class DocumentVersionRepository(BaseRepository):
         )
 
     async def count_versions(self, doc_id: str) -> int:
-        # Stored as string; query by string.
         return await self.collection.count_documents({"document_id": doc_id})
 
     async def supersede_previous_approved(
@@ -108,14 +103,11 @@ class ApprovalRecordRepository(BaseRepository):
         super().__init__("approval_records")
 
     async def list_for_document(self, doc_id: str) -> List[Dict[str, Any]]:
-        # ``document_id`` is stored as a string in this collection
-        # (matches the ApprovalRecordResponse schema).
         return await self.get_all(
             query={"document_id": doc_id}, limit=500, sort_by="created_at", descending=True
         )
 
     async def list_for_version(self, version_id: str) -> List[Dict[str, Any]]:
-        # ``version_id`` is stored as a string in this collection.
         return await self.get_all(
             query={"version_id": version_id}, limit=100, sort_by="created_at", descending=True
         )

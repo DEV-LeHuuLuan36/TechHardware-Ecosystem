@@ -14,10 +14,6 @@ from dataclasses import dataclass
 logger = logging.getLogger(__name__)
 
 
-# ---------------------------------------------------------------------------
-# Configuration — values resolved at runtime, never hardcoded here.
-# See backend/core/config.py for the canonical settings object.
-# ---------------------------------------------------------------------------
 
 @dataclass(frozen=True)
 class _TokenCounterConfig:
@@ -42,10 +38,6 @@ def _resolve_config() -> _TokenCounterConfig:
         model = settings.OLLAMA_MODEL
         num_ctx = int(settings.OLLAMA_NUM_CTX)
     except (ImportError, AttributeError, ValueError):
-        # ImportError  : backend.core.config not importable (running outside backend/)
-        # AttributeError: settings missing one of the OLLAMA_* attributes
-        # ValueError   : OLLAMA_NUM_CTX not coercible to int
-        # Anything else is a real bug and must surface, not be swallowed.
         base_url = os.environ.get("OLLAMA_BASE_URL", "http://127.0.0.1:11434").rstrip("/")
         model = os.environ.get("OLLAMA_MODEL", "llama3.1:8b")
         num_ctx = int(os.environ.get("OLLAMA_NUM_CTX", "16384"))
@@ -56,11 +48,9 @@ def _resolve_config() -> _TokenCounterConfig:
     )
 
 
-# ---------------------------------------------------------------------------
                                                                         
-# ---------------------------------------------------------------------------
 
-_BASELINE_PROMPT = "x"  # single ASCII char that tokenizes to one token
+_BASELINE_PROMPT = "x"
 
 
 def _measure_once(prompt: str, cfg: _TokenCounterConfig) -> int | None:
@@ -106,9 +96,6 @@ def _resolve_baseline(cfg: _TokenCounterConfig) -> int:
     )
 
 
-# ---------------------------------------------------------------------------
-# Public API
-# ---------------------------------------------------------------------------
 
 
 class LlamaTokenizer:
@@ -121,17 +108,7 @@ class LlamaTokenizer:
     _init_lock = threading.Lock()
     _cfg: _TokenCounterConfig | None = None
     _baseline: int | None = None
-    # Process-local LRU cache: same text -> same token count, so we
                                                                    
-    # build_context floods Ollama with one /api/generate per Approved
-    # document (~22 calls per build), each costing ~32s of cold model
-    # load on a 4 GB VRAM GPU. Cache makes the second-and-subsequent
-    # builds within the process effectively free.
-    #
-    # The cache is intentionally process-local and small (256 entries).
-    # Long-lived rebuild loops benefit; one-shot scripts do not pay a
-    # memory cost. Entries are hashed (sha256) so a 10-MB document does
-    # not bloat the key.
     _cache_lock = threading.Lock()
     _CACHE_MAX = 256
     _cache: dict[str, int] = {}
@@ -147,7 +124,7 @@ class LlamaTokenizer:
             return
         with cls._init_lock:
             if cls._cfg is not None and cls._baseline is not None:
-                return  # double-check after lock
+                return
             cfg = _resolve_config()
             baseline = _resolve_baseline(cfg)
             cls._cfg = cfg
@@ -169,8 +146,6 @@ class LlamaTokenizer:
         exceed ``num_ctx - safety_margin`` — measuring a truncated prompt
         would silently return a wrong count.
         """
-        # LRU-style cache lookup. ``text`` is the only thing that
-        # determines the token count for a given model + tokenizer
                                                    
         if text:
             import hashlib
@@ -185,8 +160,6 @@ class LlamaTokenizer:
         cfg = cls._cfg
         baseline = cls._baseline
 
-        # Defeat prefix cache: every measurement gets a unique prefix.
-        # We accept any string but recommend 8+ chars of randomness.
         nonce_str = nonce if nonce is not None else _make_nonce()
         full_prompt = f"{nonce_str}\n{text}"
 
@@ -195,17 +168,12 @@ class LlamaTokenizer:
             raise RuntimeError(
                 "LlamaTokenizer.count: Ollama call failed; check daemon logs"
             )
-        # Subtract the baseline (chat template overhead) and the nonce cost.
-        # nonce_cost is measured separately to avoid drift if nonce format changes.
         nonce_cost = cls._measure_nonce_cost(nonce_str)
         measured = int(n) - baseline - nonce_cost
         result = max(measured, 0)
         if text:
             with cls._cache_lock:
                 if len(cls._cache) >= cls._CACHE_MAX:
-                    # FIFO eviction: drop the oldest half. Simplest
-                    # correct strategy for a bounded cache that needs no
-                    # auxiliary index.
                     keys_to_drop = list(cls._cache.keys())[: cls._CACHE_MAX // 2]
                     for k in keys_to_drop:
                         cls._cache.pop(k, None)
@@ -217,7 +185,6 @@ class LlamaTokenizer:
         """Count tokens for each text in ``texts``. Same caveats as ``count``."""
         return [cls.count(t) for t in texts]
 
-    # -- internal helpers ------------------------------------------------
 
     @classmethod
     def _measure_nonce_cost(cls, nonce: str) -> int:
@@ -226,14 +193,10 @@ class LlamaTokenizer:
         assert cls._cfg is not None and cls._baseline is not None
         cfg = cls._cfg
         baseline = cls._baseline
-        # Send nonce wrapped in the same newline-delimited framing we use for real
-        # prompts so the framing overhead is identical.
         wrapped = f"{nonce}\n"
         n = _measure_once(wrapped, cfg)
         if n is None:
             raise RuntimeError("LlamaTokenizer: nonce cost probe failed")
-        # The wrapped string includes baseline + nonce_cost, so:
-        # nonce_cost = n - baseline
         return max(int(n) - baseline, 0)
 
 
@@ -245,9 +208,6 @@ def _make_nonce() -> str:
     return "NC_" + base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
 
 
-# ---------------------------------------------------------------------------
-# Convenience: estimate character-count heuristic (kept only for comparison)
-# ---------------------------------------------------------------------------
 
 def chars_to_token_estimate(text: str, divisor: float = 3.5) -> int:
 

@@ -47,7 +47,6 @@ export const ModalShell: React.FC<ModalShellProps> = ({
   }, [dismissable, onClose]);
 
   useEffect(() => {
-    // Lock background scroll while open.
     const prev = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
     return () => {
@@ -56,14 +55,12 @@ export const ModalShell: React.FC<ModalShellProps> = ({
   }, []);
 
   useEffect(() => {
-    // Auto-focus first input (or selector-provided target).
     const root = dialogRef.current;
     if (!root) return;
     const target = initialFocusSelector
       ? (root.querySelector(initialFocusSelector) as HTMLElement | null)
       : (root.querySelector('input, select, textarea, button') as HTMLElement | null);
     if (target) {
-      // Defer one frame so React commits the form before focus runs.
       requestAnimationFrame(() => target.focus());
     }
   }, [initialFocusSelector]);

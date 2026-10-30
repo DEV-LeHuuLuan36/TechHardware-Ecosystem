@@ -47,9 +47,6 @@ class MessagesRepository(BaseRepository):
         except Exception:
             return None
         if rating is None:
-            # Clear: drop the field entirely. We use $unset (not a
-            # $set of null) so the dashboard query (`feedback.rating`
-            # exists) treats it as un-rated.
             await self.collection.update_one(
                 {"_id": oid},
                 {"$unset": {"feedback": ""}},

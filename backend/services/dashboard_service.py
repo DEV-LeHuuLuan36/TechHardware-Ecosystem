@@ -22,9 +22,6 @@ def _dt(days_ago: int) -> datetime:
     return datetime.now(timezone.utc) - timedelta(days=days_ago)
 
 
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
 
 async def _count(coll_name: str, match: dict[str, Any]) -> int:
     client = _client()
@@ -46,9 +43,6 @@ async def _distinct_count(coll_name: str, field: str, match: dict[str, Any]) -> 
     return len([v for v in vals if v is not None])
 
 
-# ---------------------------------------------------------------------------
-# Group 1 — Usage
-# ---------------------------------------------------------------------------
 
 async def usage_metrics(
     from_date: datetime,
@@ -66,7 +60,6 @@ async def usage_metrics(
 
     active_users = await _distinct_count("messages", "user_id", match)
 
-    # Queries per day — group by calendar day
     pipeline = [
         {"$match": match},
         {
@@ -89,9 +82,6 @@ async def usage_metrics(
     }
 
 
-# ---------------------------------------------------------------------------
-# Group 2 — Quality
-# ---------------------------------------------------------------------------
 
 async def quality_metrics(
     from_date: datetime,
@@ -105,11 +95,9 @@ async def quality_metrics(
     if not include_test:
         base_match["source"] = {"$ne": "test"}
 
-    # Total non-NO_DATA messages (denominator for citation rate)
     non_no_data_match = {**base_match, "outcome": {"$ne": "NO_DATA"}}
     non_no_data_total = await _count("messages", non_no_data_match)
 
-    # Citation rate: messages with at least one citation / non-NO_DATA total
     if non_no_data_total > 0:
         cited_match = {
             **non_no_data_match,
@@ -120,7 +108,6 @@ async def quality_metrics(
     else:
         citation_rate = 0.0
 
-    # Feedback rate: messages with up/down rating / total with feedback
     has_feedback_match = {**base_match, "feedback": {"$exists": True, "$ne": None}}
     total_with_feedback = await _count("messages", has_feedback_match)
     if total_with_feedback > 0:
@@ -130,7 +117,6 @@ async def quality_metrics(
     else:
         positive_feedback_rate = 0.0
 
-    # NO_DATA rate / CORRECTED rate (denominator = base_match total)
     total_base = await _count("messages", base_match)
     if total_base > 0:
         no_data_count = await _count(
@@ -154,9 +140,6 @@ async def quality_metrics(
     }
 
 
-# ---------------------------------------------------------------------------
-# Group 3 — Performance
-# ---------------------------------------------------------------------------
 
 async def performance_metrics(
     from_date: datetime,
@@ -172,7 +155,6 @@ async def performance_metrics(
     if not include_test:
         match["source"] = {"$ne": "test"}
 
-    # Latency percentiles — MongoDB 5.0+ $percentile or approximation via sort
     pipeline = [
         {"$match": match},
         {"$group": {"_id": None, "latencies": {"$push": "$latency_ms"}}},
@@ -210,12 +192,10 @@ async def performance_metrics(
         ttft_p95 = None
         ttft_available = False
 
-    # Context utilisation: avg(tokens_used / b_eff) from context_builds
     ctx_match: dict[str, Any] = {
         "created_at": {"$gte": from_date, "$lte": to_date},
     }
     if not include_test:
-        # context_builds created by test scripts have a _test_marker field
         ctx_match["_test_marker"] = {"$exists": False}
 
     ctx_pipeline = [
@@ -246,16 +226,12 @@ async def performance_metrics(
     }
 
 
-# ---------------------------------------------------------------------------
-# Group 4 — Data Quality
-# ---------------------------------------------------------------------------
 
 async def data_quality_metrics(
     from_date: datetime,
     to_date: datetime,
     include_test: bool,
 ) -> dict[str, Any]:
-    # Pending approval documents
     pending_match: dict[str, Any] = {
         "status": "PendingApproval",
     }
@@ -263,7 +239,6 @@ async def data_quality_metrics(
         pending_match["is_synthetic"] = {"$ne": True}
     pending_docs = await _count("document_versions", pending_match)
 
-    # Expired + Superseded documents
     expired_match: dict[str, Any] = {
         "status": {"$in": ["Expired", "Superseded"]},
     }
@@ -271,7 +246,6 @@ async def data_quality_metrics(
         expired_match["is_synthetic"] = {"$ne": True}
     expired_docs = await _count("document_versions", expired_match)
 
-    # Top-10 queries that returned NO_DATA
     no_data_match: dict[str, Any] = {
         "role": "assistant",
         "outcome": "NO_DATA",
@@ -301,9 +275,7 @@ async def data_quality_metrics(
     }
 
 
-# ---------------------------------------------------------------------------
                                                         
-# ---------------------------------------------------------------------------
 
 async def ai_edit_metrics(
     from_date: datetime,
@@ -318,12 +290,10 @@ async def ai_edit_metrics(
 
     total = await _count("generated_contents", match)
 
-    # Rate of edited (edited_at != null)
     edited_match = {**match, "edited_at": {"$ne": None}}
     edited_count = await _count("generated_contents", edited_match)
     edit_rate = round(edited_count / total, 4) if total > 0 else 0.0
 
-    # Per content_type breakdown
     type_pipeline = [
         {"$match": match},
         {
@@ -361,9 +331,6 @@ async def ai_edit_metrics(
     }
 
 
-# ---------------------------------------------------------------------------
-# Group 5 — Sales feedback (replaces the old "AI edit rate" card).
-# ---------------------------------------------------------------------------
 
 async def sales_feedback_metrics(
     from_date: datetime,
@@ -389,7 +356,6 @@ async def sales_feedback_metrics(
     if not include_test:
         base_match["source"] = {"$ne": "test"}
 
-    # Assistant message bubble ratings.
     msg_match = {
         **base_match,
         "role": "assistant",
@@ -402,8 +368,6 @@ async def sales_feedback_metrics(
     msg_up = await _count("messages", {**msg_has_feedback, "feedback.rating": "up"})
     msg_down = await _count("messages", {**msg_has_feedback, "feedback.rating": "down"})
 
-    # Generated content drafts (customer_reply / quote_email /
-    # cskh_script / marketing_post / marketing_description).
     draft_has_feedback = {
         **base_match,
         "feedback.rating": {"$in": ["up", "down"]},
@@ -419,9 +383,6 @@ async def sales_feedback_metrics(
     if total_ratings > 0:
         useful_rate = round(up_count / total_ratings, 4)
     else:
-        # The FE renders "Chưa có đánh giá" in this case. Keep the
-        # numeric value at 0 so any client expecting a number does
-        # not crash.
         useful_rate = 0.0
 
     return {
@@ -432,9 +393,6 @@ async def sales_feedback_metrics(
     }
 
 
-# ---------------------------------------------------------------------------
-# Top-level aggregator
-# ---------------------------------------------------------------------------
 
 async def get_quality_dashboard(
     from_date: datetime | None = None,
@@ -459,10 +417,6 @@ async def get_quality_dashboard(
     quality = await quality_metrics(from_date, to_date, include_test)
     perf = await performance_metrics(from_date, to_date, include_test, b_eff)
     data_q = await data_quality_metrics(from_date, to_date, include_test)
-    # Group 5 in the Admin Quality Dashboard. The old `ai_edit`
-    # field is still returned (in case any external report still
-    # references it) but the Admin Quality page now renders
-    # `sales_feedback` instead.
     ai_edit = await ai_edit_metrics(from_date, to_date, include_test)
     sales_feedback = await sales_feedback_metrics(from_date, to_date, include_test)
 

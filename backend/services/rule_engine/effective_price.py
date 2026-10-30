@@ -37,9 +37,6 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 logger = logging.getLogger(__name__)
 
 
-# ---------------------------------------------------------------------------
-# Price row → effective amount
-# ---------------------------------------------------------------------------
 
 @dataclass(frozen=True)
 class EffectivePrice:
@@ -167,9 +164,6 @@ def effective_price_for_variant(
     return EffectivePrice(amount=None, source="fallback")
 
 
-# ---------------------------------------------------------------------------
-# Loading the approved, in-window rows for a session
-# ---------------------------------------------------------------------------
 
 async def load_effective_price_rows(
     *,

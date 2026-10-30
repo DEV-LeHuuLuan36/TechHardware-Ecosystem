@@ -30,8 +30,6 @@ class CompatibilityService:
 
         issues: List[CompatibilityIssue] = []
         total_price = 0.0
-        # Order matters: discontinued first so post-validator sees blocker
-        # before any compatibility or pricing line.
         for item in items:
             prod = product_map.get(item.product_id)
             if not prod:
@@ -40,8 +38,6 @@ class CompatibilityService:
             if blocker:
                 issues.append(blocker)
 
-        # Compatibility checks — operate on (accessory, device), (band, watch),
-        # (charger, device), (cable, device). ``facts.py`` knows how to pair
                                                           
         accessory = self._pick(items, product_map, ("accessory", "phu_kien"))
         device = self._pick(
@@ -70,8 +66,6 @@ class CompatibilityService:
             if issue:
                 issues.append(issue)
 
-        # Total price — sum of min variant price across items (we don't
-        # have qty in BuildItem; that lives in pricing.compute_pricing).
         for item in items:
             prod = product_map.get(item.product_id)
             if not prod:
@@ -89,7 +83,7 @@ class CompatibilityService:
 
         return CompatibilityCheckResponse(
             is_compatible=not (has_blockers or has_errors),
-            total_wattage=0,  # Not used in the new domain
+            total_wattage=0,
             recommended_psu_wattage=0,
             issues=issues,
             total_price=round(total_price, 2),

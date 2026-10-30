@@ -42,11 +42,6 @@ from .reader import (
 
 logger = logging.getLogger(__name__)
 
-# Column order used both for the catalogue and for the optional columns
-# in the template. Matches the canonical alias map. The optional "Ảnh"
-# column is the 24th column — when present in the template, images
-# placed in that cell of a row are bound to that row's SKU. When the
-# column is absent, the writer falls back to the "after table" path.
 _CATALOGUE_HEADERS: list[str] = [
     "SKU",
     "Mã sản phẩm",
@@ -74,36 +69,31 @@ _CATALOGUE_HEADERS: list[str] = [
     "Ảnh",
 ]
 
-# Column widths (cm) for the 24-column catalogue table on A3
-# landscape. The total is ~42cm so the table fits inside the
-# A3 long edge minus 2cm of margin on each side. The longer
-# prose columns (Tên sản phẩm, Mô tả specs) get the most room
-# while short codes (SKU, Mã sản phẩm) stay compact.
 _COLUMN_WIDTHS_CM: list[float] = [
-    1.6,   # SKU
-    1.6,   # Mã sản phẩm
-    3.2,   # Tên sản phẩm
-    1.4,   # Hãng
-    2.0,   # Danh mục
-    1.6,   # Series
-    1.3,   # Dung lượng
-    1.6,   # Màu
-    1.2,   # Thị trường
-    1.8,   # Giá niêm yết (VND)
-    1.8,   # Giá khuyến mãi (VND)
-    1.4,   # KM từ ngày
-    1.4,   # KM đến ngày
-    1.0,   # Tồn kho
-    1.5,   # Trạng thái bán
-    1.4,   # Bảo hành (tháng)
-    2.0,   # Màn hình
-    1.6,   # Chip
-    1.0,   # RAM
-    1.8,   # Camera sau
-    1.4,   # Pin
-    1.4,   # Sạc nhanh
-    1.6,   # Hệ điều hành
-    2.5,   # Ảnh
+    1.6,
+    1.6,
+    3.2,
+    1.4,
+    2.0,
+    1.6,
+    1.3,
+    1.6,
+    1.2,
+    1.8,
+    1.8,
+    1.4,
+    1.4,
+    1.0,
+    1.5,
+    1.4,
+    2.0,
+    1.6,
+    1.0,
+    1.8,
+    1.4,
+    1.4,
+    1.6,
+    2.5,
 ]
 
 _DISCOUNT_HEADERS: list[str] = ["Từ (SL)", "Đến (SL)", "Chiết khấu (%)"]
@@ -126,13 +116,10 @@ class LegacyDocInfo:
     so the report can show what we sorted where.
     """
     title: str
-    classification: str  # "guide" | "policy" | "other"
+    classification: str
     reason: str
 
 
-# ---------------------------------------------------------------------------
-# Legacy title heuristics
-# ---------------------------------------------------------------------------
 
 _POLICY_KEYWORDS = (
     "bảo hành", "đổi trả", "thanh toán", "vận chuyển", "bảo mật",
@@ -165,9 +152,6 @@ def classify_legacy_doc(title: str, content: str = "") -> LegacyDocInfo:
                          reason="Không khớp từ khoá → Phần 4")
 
 
-# ---------------------------------------------------------------------------
-# Exporter
-# ---------------------------------------------------------------------------
 
 class ExporterDocCatalogue:
     """Build a .docx byte stream from a :class:`CatalogueData`.
@@ -187,9 +171,6 @@ class ExporterDocCatalogue:
         doc.save(buf)
         return buf.getvalue()
 
-    # ------------------------------------------------------------------
-    # Page-orientation helpers
-    # ------------------------------------------------------------------
     def _begin_a3_landscape_section(self, doc: Document) -> None:
         """Switch the current section to A3 landscape.
 
@@ -202,7 +183,6 @@ class ExporterDocCatalogue:
         """
         try:
             section = doc.add_section(WD_SECTION.NEW_PAGE)
-            # A3 long edge = 42cm, short edge = 29.7cm.
             section.page_width = Cm(42)
             section.page_height = Cm(29.7)
             section.orientation = WD_ORIENT.LANDSCAPE
@@ -236,9 +216,6 @@ class ExporterDocCatalogue:
                 "exporter: could not restore A4 portrait (%s)", exc
             )
 
-    # ------------------------------------------------------------------
-    # Section: optional session header
-    # ------------------------------------------------------------------
     def _write_session_meta(self, doc: Document, data: CatalogueData) -> None:
         if not any([data.session_name, data.session_date, data.session_author, data.session_notes]):
             return
@@ -247,44 +224,22 @@ class ExporterDocCatalogue:
         headers = ["Tên phiên", "Ngày lập", "Người lập", "Ghi chú"]
         for i, h in enumerate(headers):
             table.rows[0].cells[i].text = h
-        # Fill the cells. Date is dd/mm/yyyy for round-trip stability.
         row = table.rows[1]
         row.cells[0].text = data.session_name or ""
         row.cells[1].text = fmt_date(data.session_date) if data.session_date else ""
         row.cells[2].text = data.session_author or ""
         row.cells[3].text = data.session_notes or ""
-        # Pad the row to 6 columns to match the template example.
         for j in range(4, 6):
             row.cells[j].text = ""
         doc.add_paragraph("")
 
-    # ------------------------------------------------------------------
-    # Section: PHẦN 1 — CATALOGUE
-    # ------------------------------------------------------------------
     def _write_catalogue(self, doc: Document, data: CatalogueData) -> None:
         doc.add_heading("PHẦN 1 – CATALOGUE", level=1)
-        # The 24-column catalogue table is too wide for an A4
-        # portrait page (mục 5: "Bảng 24 cột bị ép vào trang dọc,
-        # khiến chữ xuống dòng gần như từng ký tự"). We switch
-        # the section that carries the table to A3 landscape and
-        # set the cell width to a fraction of the page width so
-        # the columns stay readable. The section is restored
-        # to A4 portrait for the prose parts that follow.
         self._begin_a3_landscape_section(doc)
-        # Always render the 24-column header row, even when the
-        # catalogue is empty. The template's whole point is to
-        # show the operator which columns to fill in, so a
-        # "no products" paragraph alone would not be enough —
-        # we still surface the header, then a single empty
-        # example row with placeholder labels so the operator
-        # sees the exact column shape they need to populate.
         table = doc.add_table(rows=1, cols=len(_CATALOGUE_HEADERS))
         table.style = "Table Grid"
-        # Distribute the available width across the columns so
-        # the longer text columns (Tên sản phẩm, Thông số kỹ
-        # thuật) get a reasonable share.
         try:
-            page_width = Cm(42)  # A3 long edge minus 2cm margin
+            page_width = Cm(42)
             col_widths = _COLUMN_WIDTHS_CM
             for i, w in enumerate(col_widths):
                 table.columns[i].width = Cm(w)
@@ -301,13 +256,8 @@ class ExporterDocCatalogue:
             )
             self._end_section(doc)
             return
-        # Sort products by product_code for deterministic round-trip.
         products_sorted = sorted(data.products, key=lambda p: p.product_code or "")
 
-        # Build a per-SKU image lookup so we can attach them right after
-        # the catalogue rows. Images are appended at the end of PHẦN 1
-        # in product_code order so the reader sees them in the same
-        # order it scans inline shapes.
         images_by_sku: dict[str, list[ImageAssignment]] = {}
         unassigned: list[ImageAssignment] = []
         for img in data.images:
@@ -316,14 +266,6 @@ class ExporterDocCatalogue:
             else:
                 unassigned.append(img)
 
-        # The header row has already been written at the top of
-        # this method (so the empty-catalog branch could also
-        # render it). Reuse the same table when the catalogue has
-        # data — the header is part of the table object.
-        # Build a per-SKU image lookup so we can attach them right after
-        # the catalogue rows. Images are appended at the end of PHẦN 1
-        # in product_code order so the reader sees them in the same
-        # order it scans inline shapes.
         images_by_sku: dict[str, list[ImageAssignment]] = {}
         unassigned: list[ImageAssignment] = []
         for img in data.images:
@@ -340,12 +282,6 @@ class ExporterDocCatalogue:
                 cells[1].text = variant.product_code or ""
                 cells[2].text = variant.product_name
                 cells[3].text = variant.brand
-                # ``variant.category`` may be an ObjectId string,
-                # a slug, or the raw display name. The DB loader
-                # attaches a private ``_category_label`` attribute
-                # that holds the Vietnamese display name when it
-                # could be resolved — use that, otherwise fall
-                # back to the raw value.
                 cells[4].text = getattr(variant, "_category_label", None) or variant.category
                 cells[5].text = variant.series or ""
                 cells[6].text = variant.storage or ""
@@ -365,34 +301,20 @@ class ExporterDocCatalogue:
                 cells[20].text = variant.battery or ""
                 cells[21].text = variant.fast_charging or ""
                 cells[22].text = variant.os or ""
-                # Ảnh cell (index 23) — embed the variant's first image
-                # inline, alt = SKU. Multiple images in the same cell
-                # would silently overwrite; the spec says one image per
-                # cell, so we keep the first.
                 imgs = images_by_sku.get(variant.sku, [])
                 if imgs:
                     self._insert_picture_into_cell(cells[23], imgs[0])
 
-        # Fallback: if a SKU was never in a row (legacy data, or the
-        # template omitted the Ảnh column), still emit them after the
-        # table so the next read-back does not lose the byte content.
-        # These are unassigned and trigger a warning on the FE.
         for product in products_sorted:
             for variant in product.variants:
                 for img in images_by_sku.get(variant.sku, []):
                     if not images_by_sku.get(variant.sku):
                         continue
-                    # If image was already embedded in the cell, skip.
                     if img is images_by_sku.get(variant.sku, [None])[0]:
                         continue
                     self._append_inline_image(doc, img)
-        # Anything that did not match a SKU at all (legacy uploads
-        # whose alt text is a human label, not a SKU) is emitted
-        # verbatim after the table.
         for img in unassigned:
             self._append_inline_image(doc, img)
-        # Close the A3-landscape section so the prose parts that
-        # follow (guides / policies / others) print on A4 portrait.
         self._end_section(doc)
 
     def _insert_picture_into_cell(self, cell, img: "ImageAssignment") -> None:
@@ -424,7 +346,6 @@ class ExporterDocCatalogue:
         run = p.add_run()
         try:
             run.add_picture(io.BytesIO(img.image_bytes), width=Inches(2))
-            # Alt text lives on the docPr element.
             inline = run.element.findall(".//{http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing}inline")
             if inline:
                 docPr = inline[0].find("{http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing}docPr")
@@ -435,13 +356,7 @@ class ExporterDocCatalogue:
         except Exception as exc:
             logger.warning("exporter: could not embed image (%s)", exc)
 
-    # ------------------------------------------------------------------
-    # Section: PHẦN 2 — CẨM NANG
-    # ------------------------------------------------------------------
     def _write_guides(self, doc: Document, data: CatalogueData) -> None:
-        # Only emit non-empty entries — the reader flags empties so the
-        # operator can fix them upstream; the export must not embed an
-        # empty section that would break the round-trip.
         emit = [g for g in (data.guides or []) if any(
             (v or "").strip() for v in (g.sections or {}).values()
         )]
@@ -457,14 +372,10 @@ class ExporterDocCatalogue:
                         doc.add_paragraph(line)
             doc.add_paragraph("")
 
-    # ------------------------------------------------------------------
-    # Section: PHẦN 3 — CHÍNH SÁCH
-    # ------------------------------------------------------------------
     def _write_policies(self, doc: Document, data: CatalogueData) -> None:
         if not data.policies and not data.discount_tiers and not data.combos:
             return
         doc.add_heading("PHẦN 3 – CHÍNH SÁCH", level=1)
-        # Plain policies first.
         plain_policies = [p for p in data.policies if not p.is_discount and (p.content or "").strip()]
         for p in sorted(plain_policies, key=lambda x: x.title):
             doc.add_paragraph(f"Chính sách: {p.title} | Phạm vi: {p.scope}")
@@ -473,13 +384,6 @@ class ExporterDocCatalogue:
                     if line.strip():
                         doc.add_paragraph(line)
             doc.add_paragraph("")
-        # Discount tiers section. Emit the header line whenever
-        # ``data.discount_tiers`` is non-empty so the reader can
-        # discover the table even when the operator-supplied catalogue
-        # does not carry a synthetic ``is_discount`` PolicyRow (the
-        # DB exporter, for example, surfaces the tiers directly from
-        # the live ``discount_policies.tiers`` array without inventing
-        # a wrapper policy).
         if data.discount_tiers:
             scope = "Toàn hệ thống"
             for p in data.policies:
@@ -497,7 +401,6 @@ class ExporterDocCatalogue:
                 row.cells[1].text = str(t.max_qty) if t.max_qty is not None else ""
                 row.cells[2].text = fmt_percent(t.percent)
             doc.add_paragraph("")
-        # Combos.
         if data.combos:
             doc.add_paragraph("Chiết khấu combo")
             tbl = doc.add_table(rows=1, cols=len(_COMBO_HEADERS))
@@ -513,9 +416,6 @@ class ExporterDocCatalogue:
                 row.cells[4].text = fmt_date(c.effective_to) if c.effective_to else ""
             doc.add_paragraph("")
 
-    # ------------------------------------------------------------------
-    # Section: PHẦN 4 — TÀI LIỆU KHÁC
-    # ------------------------------------------------------------------
     def _write_others(self, doc: Document, data: CatalogueData) -> None:
         emit = [o for o in (data.others or []) if (o.content or "").strip()]
         if not emit:

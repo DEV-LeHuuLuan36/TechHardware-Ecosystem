@@ -31,7 +31,6 @@ import {
   Square as SquareIconNode,
 } from 'lucide';
 
-// MorphIcon needs icon *data* (IconNode), not lucide-react components.
 const SendIcon = SendIconNode;
 const SquareIcon = SquareIconNode;
 const CopyIcon = ClipboardCopyNode;
@@ -273,7 +272,6 @@ function readMarketingProductBlock(
 function markdownToPlainText(input: string): string {
   if (!input) return '';
   let s = input;
-  // Inline code: `code` -> code
   s = s.replace(/`([^`]+)`/g, '$1');
   // Bold/italic markers (keep text content, drop the markers)
   s = s.replace(/\*\*([^*]+)\*\*/g, '$1');
@@ -655,11 +653,12 @@ export const Assistant: React.FC = () => {
     forceScrollRef.current = true;
     setTurns((prev) => [...prev, { kind: 'qa', role: 'user', content: query }]);
     try {
-      const res = await assistantAPI.ask(
-        { query, qty: 1, mode: 'assistant', conversation_id: conversationId },
+      // SSE shares the pipeline with REST, so live progress (HTTP error
+      // statuses) and the AbortSignal stop button work identically.
+      const data = (await assistantAPI.askStream(
+        { query, qty: 1, mode: 'assistant', tone: contentTone, conversation_id: conversationId },
         { signal: started.abortController.signal },
-      );
-      const data = res.data as AssistantAskResponse;
+      )) as AssistantAskResponse;
       if (data.conversation_id) {
         setConversationId(data.conversation_id);
         try {
@@ -700,7 +699,15 @@ export const Assistant: React.FC = () => {
         ];
       });
     } catch (e: any) {
-      if (e?.code === 'ERR_CANCELED' || e?.name === 'CanceledError') {
+      if (e?.code === 'ERR_CANCELED' || e?.name === 'CanceledError' || e?.name === 'AbortError') {
+        setTurns((prev) => prev.slice(0, -1));
+        return;
+      }
+      // A queued slot means the previous turn is still running.
+      if (e?.code === 'ALREADY_RUNNING') {
+        const msg = t('assistant.busyRetry', 'Trợ lý đang bận, bạn gửi lại sau 2 giây nhé.');
+        setError(msg);
+        actions.fail(RUN_SLOT_KEYS.assistant, msg);
         setTurns((prev) => prev.slice(0, -1));
         return;
       }

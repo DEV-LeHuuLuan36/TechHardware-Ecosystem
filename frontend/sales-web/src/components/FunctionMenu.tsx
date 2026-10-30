@@ -141,8 +141,7 @@ export const FunctionMenu: React.FC<FunctionMenuProps> = ({
         );
       })}
 
-      {/* Giọng văn chỉ có ý nghĩa với chế độ soạn thảo. */}
-      {value !== 'qa' && (
+      {}
         <>
           <div className="my-1.5 h-px bg-th-border" role="separator" />
 
@@ -179,7 +178,6 @@ export const FunctionMenu: React.FC<FunctionMenuProps> = ({
             )}
           </div>
         </>
-      )}
     </div>
   );
 };

@@ -1,9 +1,4 @@
                                          
-#
-# GET  /api/v1/dashboard/quality
-# GET  /api/v1/dashboard/quality/export.csv
-#
-# Allowed roles: SALES_MANAGER, SYSTEM_ADMIN.
 from __future__ import annotations
 
 from datetime import datetime
@@ -17,9 +12,6 @@ from api.v1.auth import get_current_user
 from config.llm import B_EFF
 from services.dashboard_service import get_quality_dashboard
 
-# ---------------------------------------------------------------------------
-# Request / Response models
-# ---------------------------------------------------------------------------
 
 class DashboardQuery(BaseModel):
     from_date: datetime | None = None
@@ -37,9 +29,6 @@ class QualityDashboardResponse(BaseModel):
     sales_feedback: dict[str, Any]
 
 
-# ---------------------------------------------------------------------------
-# Dependencies
-# ---------------------------------------------------------------------------
 
 ALLOWED_ROLES = ["SALES_MANAGER", "SYSTEM_ADMIN"]
 
@@ -57,9 +46,6 @@ async def require_manager_or_admin(
     return current_user
 
 
-# ---------------------------------------------------------------------------
-# GET /dashboard/quality
-# ---------------------------------------------------------------------------
 
 @router.get("/quality", response_model=QualityDashboardResponse)
 async def get_quality_dashboard_endpoint(
@@ -98,9 +84,6 @@ async def get_quality_dashboard_endpoint(
     return data
 
 
-# ---------------------------------------------------------------------------
-# GET /dashboard/quality/export.xlsx
-# ---------------------------------------------------------------------------
 
 
 @router.get("/quality/export.xlsx")
@@ -126,7 +109,6 @@ async def export_quality_xlsx(
         b_eff=B_EFF,
     )
 
-    # Late imports — openpyxl is heavy and not needed for the JSON path.
     import io
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
@@ -134,7 +116,6 @@ async def export_quality_xlsx(
 
     wb = Workbook()
 
-    # ---- shared styles ----
     header_fill = PatternFill(start_color="0F172A", end_color="0F172A", fill_type="solid")
     header_font = Font(bold=True, color="F1F5F9")
     title_font = Font(bold=True, size=13, color="0F172A")
@@ -142,17 +123,14 @@ async def export_quality_xlsx(
     border = Border(left=thin, right=thin, top=thin, bottom=thin)
     center = Alignment(horizontal="center", vertical="center")
 
-    # ---- Sheet 1: Tổng hợp ----
     ws = wb.active
     ws.title = "Tổng hợp"
 
     period_from = data["period"]["from"]
     period_to = data["period"]["to"]
     inc_test = data["period"]["include_test"]
-    # Localised timestamp for the header.
     export_ts = datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S %z")
 
-    # Period header.
     ws["A1"] = "Báo cáo Dashboard chất lượng"
     ws["A1"].font = title_font
     ws.merge_cells("A1:E1")
@@ -172,11 +150,8 @@ async def export_quality_xlsx(
         cell.alignment = center
         cell.border = border
 
-    # Friendly metric labels (Vietnamese) keyed by (group, key).
-    # Order matches the original CSV so the rows are predictable.
     metrics_rows: list[tuple[str, str, object, str, str]] = []
 
-    # ----- Usage group -----
     u = data["usage"]
     metrics_rows.append(("Sử dụng", "Tổng số truy vấn", u["total_queries"], "truy vấn", "Số lượt người dùng đã hỏi trong kỳ"))
     metrics_rows.append(("Sử dụng", "Người dùng hoạt động", u["active_users"], "người", "Số tài khoản khác nhau đã gửi truy vấn"))
@@ -185,7 +160,6 @@ async def export_quality_xlsx(
                          "truy vấn/ngày",
                          "Tổng truy vấn chia cho số ngày có dữ liệu trong kỳ"))
 
-    # ----- Quality group -----
     q = data["quality"]
     metrics_rows.append(("Chất lượng", "Tỷ lệ có trích dẫn", q["citation_rate"], "%",
                          "Tỷ lệ câu trả lời có trích dẫn trên tổng số câu trả lời không phải NO_DATA"))
@@ -198,7 +172,6 @@ async def export_quality_xlsx(
     metrics_rows.append(("Chất lượng", "Tỷ lệ CORRECTED", q["corrected_rate"], "%",
                          "Tỷ lệ câu trả lời đã được sửa số liệu cho khớp"))
 
-    # ----- Performance group -----
     p = data["performance"]
     metrics_rows.append(("Vận hành", "Độ trễ p50", p["latency_p50_ms"], "ms",
                          "Thời gian phản hồi trung vị (50% câu trả)"))
@@ -219,14 +192,12 @@ async def export_quality_xlsx(
     metrics_rows.append(("Vận hành", "Ngân sách ngữ cảnh (b_eff)", p["b_eff"], "token",
                          "Ngân sách token cho mỗi lượt gọi"))
 
-    # ----- Data quality group -----
     dq = data["data_quality"]
     metrics_rows.append(("Chất lượng dữ liệu", "Tài liệu chờ duyệt", dq["pending_approval_docs"], "phiên bản",
                          "Phiên bản tài liệu đang chờ duyệt"))
     metrics_rows.append(("Chất lượng dữ liệu", "Tài liệu hết hạn / lỗi thời", dq["expired_superseded_docs"], "phiên bản",
                          "Phiên bản tài liệu đã hết hạn hoặc bị thay thế"))
 
-    # ----- AI edit group -----
     ae = data["ai_edit"]
     metrics_rows.append(("Chỉnh sửa AI", "Tổng nội dung AI đã tạo", ae["total_contents"], "nội dung",
                          "Số nội dung do AI tạo trong kỳ"))
@@ -235,7 +206,6 @@ async def export_quality_xlsx(
     metrics_rows.append(("Chỉnh sửa AI", "Tỷ lệ chỉnh sửa", ae["edit_rate"], "%",
                          "Tỷ lệ nội dung AI bị nhân viên sửa lại"))
 
-    # Sub-breakdown by content_type — localise the labels.
     type_labels = {
         "customer_reply": "Thư trả lời khách",
         "quote_email": "Báo giá sỉ",
@@ -253,7 +223,6 @@ async def export_quality_xlsx(
         metrics_rows.append((f"Chỉnh sửa AI – {label}", "Tỷ lệ sửa", row["edit_rate"], "%",
                              f"Tỷ lệ sửa của loại nội dung '{label}'"))
 
-    # Write the metric rows.
     pct_keys = {
         "Tỷ lệ có trích dẫn", "Tỷ lệ phản hồi tích cực", "Tỷ lệ NO_DATA",
         "Tỷ lệ CORRECTED", "Sử dụng ngữ cảnh", "Tỷ lệ sửa", "Tỷ lệ chỉnh sửa",
@@ -271,12 +240,10 @@ async def export_quality_xlsx(
         ws.cell(row=r_idx, column=4, value=unit).border = border
         ws.cell(row=r_idx, column=5, value=desc).border = border
 
-    # Auto-width each column.
     widths = [22, 30, 14, 14, 60]
     for i, w in enumerate(widths, start=1):
         ws.column_dimensions[get_column_letter(i)].width = w
 
-    # ---- Sheet 2: Theo ngày ----
     ws2 = wb.create_sheet("Theo ngày")
     headers2 = ["Ngày", "Số truy vấn", "Người dùng hoạt động"]
     for col, name in enumerate(headers2, start=1):
@@ -286,7 +253,6 @@ async def export_quality_xlsx(
         cell.alignment = center
         cell.border = border
 
-    # Materialise every day in the period so empty days still appear.
     from datetime import date, timedelta as _td
     try:
         start_day = date.fromisoformat(period_from[:10])
@@ -299,9 +265,6 @@ async def export_quality_xlsx(
 
     by_day_queries = {row["date"]: row["count"] for row in (u.get("queries_per_day") or [])}
 
-    # Active users per day need a separate aggregation. We use the
-    # existing service data via the helper below so we don't change the
-    # metric definitions.
     from services.dashboard_service import _aggregate
     users_match = {
         "created_at": {"$gte": datetime.fromisoformat(period_from), "$lte": datetime.fromisoformat(period_to)},
@@ -336,7 +299,6 @@ async def export_quality_xlsx(
     for i, w in enumerate([14, 16, 22], start=1):
         ws2.column_dimensions[get_column_letter(i)].width = w
 
-    # ---- Sheet 3: Câu hỏi chưa có dữ liệu ----
     ws3 = wb.create_sheet("Câu hỏi chưa có dữ liệu")
     headers3 = ["Câu hỏi", "Số lần"]
     for col, name in enumerate(headers3, start=1):
@@ -351,7 +313,6 @@ async def export_quality_xlsx(
     for i, w in enumerate([80, 12], start=1):
         ws3.column_dimensions[get_column_letter(i)].width = w
 
-    # Serialise.
     output = io.BytesIO()
     wb.save(output)
     output.seek(0)
@@ -395,7 +356,6 @@ async def export_quality_csv(
     def add_row(group: str, metric: str, value: Any) -> None:
         rows.append([period_from, period_to, str(inc_test), group, metric, str(value)])
 
-    # Usage
     u = data["usage"]
     add_row("usage", "total_queries", u["total_queries"])
     add_row("usage", "active_users", u["active_users"])
@@ -406,7 +366,6 @@ async def export_quality_csv(
             day_row["count"],
         )
 
-    # Quality
     q = data["quality"]
     add_row("quality", "citation_rate", q["citation_rate"])
     add_row("quality", "positive_feedback_rate", q["positive_feedback_rate"])
@@ -414,7 +373,6 @@ async def export_quality_csv(
     add_row("quality", "no_data_rate", q["no_data_rate"])
     add_row("quality", "corrected_rate", q["corrected_rate"])
 
-    # Performance
     p = data["performance"]
     add_row("performance", "latency_p50_ms", p["latency_p50_ms"])
     add_row("performance", "latency_p95_ms", p["latency_p95_ms"])
@@ -424,7 +382,6 @@ async def export_quality_csv(
     add_row("performance", "context_utilisation", p["context_utilisation"])
     add_row("performance", "b_eff", p["b_eff"])
 
-    # Data quality
     dq = data["data_quality"]
     add_row("data_quality", "pending_approval_docs", dq["pending_approval_docs"])
     add_row("data_quality", "expired_superseded_docs", dq["expired_superseded_docs"])
@@ -435,7 +392,6 @@ async def export_quality_csv(
             f"{q_item['query']} ({q_item['count']})",
         )
 
-    # AI Edit
     ae = data["ai_edit"]
     add_row("ai_edit", "total_contents", ae["total_contents"])
     add_row("ai_edit", "edited_count", ae["edited_count"])

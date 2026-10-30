@@ -10,9 +10,6 @@ from schemas import CompatibilityIssue
 BLOCKER = "blocker"
 
 
-# ---------------------------------------------------------------------------
-# Field helpers
-# ---------------------------------------------------------------------------
 
 def _accessory_fits_of(product: Optional[Dict[str, Any]]) -> List[str]:
     if not product:
@@ -42,7 +39,6 @@ def _spec_value(product: Optional[Dict[str, Any]], key: str) -> Optional[str]:
             v = s.get("value")
             if v is not None:
                 return str(v).strip()
-    # Tolerate the old free-form ``specifications`` dict too.
     legacy = product.get("specifications") or {}
     v = legacy.get(key)
     if v is not None:
@@ -60,9 +56,6 @@ def _parse_watt(value: Optional[str]) -> Optional[int]:
         return None
 
 
-# ---------------------------------------------------------------------------
-# Public checks
-# ---------------------------------------------------------------------------
 
 def check_discontinued(
     product: Optional[Dict[str, Any]],

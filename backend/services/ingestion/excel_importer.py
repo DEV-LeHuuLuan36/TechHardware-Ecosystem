@@ -32,7 +32,7 @@ class ExcelParseError(ValueError):
 @dataclass
 class RowError:
     """A single row-level error — never raised, only collected."""
-    row: int            # 1-indexed, header is row 1
+    row: int
     column: str
     message: str
 
@@ -66,16 +66,13 @@ class ExcelParseResult:
     products: List[ProductRow]
     row_errors: List[RowError]
     detected_columns: List[str]
-    row_count: int  # data rows excluding header
+    row_count: int
 
     @property
     def is_clean(self) -> bool:
         return not self.row_errors
 
 
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
 
 def _read_dataframe(path_or_bytes):
     """Load an .xlsx/.csv file into a DataFrame.
@@ -88,12 +85,10 @@ def _read_dataframe(path_or_bytes):
     import pandas as pd  # type: ignore - heavy dep, lazy-load
     is_path_str = isinstance(path_or_bytes, (str, bytes))
     has_fspath = isinstance(path_or_bytes, str) or (
-        isinstance(path_or_bytes, bytes) and False  # bytes never has __fspath__
+        isinstance(path_or_bytes, bytes) and False
     )
-    # Treat bytes-or-str path as path; everything else as raw payload.
     is_path_like = isinstance(path_or_bytes, (str, os.PathLike))
     if is_path_like and not (isinstance(path_or_bytes, bytes) and len(path_or_bytes) > 256):
-        # Heuristic: short bytes are unlikely paths; long strings are paths.
         if isinstance(path_or_bytes, str) and len(path_or_bytes) < 4096:
             path_str = path_or_bytes
             lower = path_str.lower()
@@ -107,14 +102,12 @@ def _read_dataframe(path_or_bytes):
                 f"(got {lower!r})"
             )
 
-    # Bytes payload — sniff Excel first via openpyxl, then CSV.
     if path_or_bytes[:2] == b"PK":
         return pd.read_excel(
             io.BytesIO(path_or_bytes),
             keep_default_na=False,
             dtype=str,
         )
-    # Treat anything else as CSV (utf-8-sig).
     try:
         text = path_or_bytes.decode("utf-8-sig")
     except UnicodeDecodeError:
@@ -174,9 +167,6 @@ def _validate_row(
     category_slug = _coerce_str(raw.get("category_slug"))
     brand = _coerce_str(raw.get("brand"))
 
-    # Required-column check — if the column header itself is missing
-    # from the upload, the upstream _read_dataframe already produced a
-    # KeyError caught by parse_excel(). Here we only flag missing values.
     for col, val in (
         ("sku", sku), ("name", name),
         ("model_family", model_family),
@@ -206,12 +196,6 @@ def _validate_row(
     except ValueError as exc:
         errors.append(RowError(row_idx, "stock_qty", str(exc)))
 
-    # Variant consistency:
-    # - variant_sku present ⇒ require price AND stock_qty
-    # - neither present ⇒ no variant on this row (product may have
-    #   variants on other rows, or may have none at all)
-    # - variant_sku missing but price/stock_qty given ⇒ soft error
-    #   (we'll save the row without a variant — flagged for review)
     if (variant_sku is None) and (price is not None or stock_qty is not None):
         errors.append(RowError(
             row_idx, "variant_sku",
@@ -243,10 +227,6 @@ def _validate_row(
             f"must be one of {sorted(STATUSES)}",
         ))
 
-    # Treat *required* failures as a hard reject: skip building a
-    # ProductRow for those, but still report the errors so the operator
-    # sees exactly what's wrong. Soft failures (bad optional values) let
-    # the row through with defaults.
     has_required_failure = any(
         e.column in REQUIRED_COLUMNS for e in errors
     )
@@ -281,7 +261,6 @@ def parse_excel(source) -> ExcelParseResult:
     try:
         df = _read_dataframe(source)
     except Exception as exc:
-        # An unreadable Excel is operator-visible, not a 500.
         logger.warning("excel_importer: parse failed (%s)", exc)
         raise ExcelParseError(f"Could not parse file: {exc}") from exc
 
@@ -297,20 +276,17 @@ def parse_excel(source) -> ExcelParseResult:
         )
 
     unknown = [c for c in detected if c not in KNOWN_COLUMNS]
-    # Unknown columns are *warnings*, not errors — the importer silently
-    # ignores extras. Tests check this.
 
     products: List[ProductRow] = []
     row_errors: List[RowError] = []
 
-    for i, (_, series) in enumerate(df.iterrows(), start=2):  # row 2 = first data row
+    for i, (_, series) in enumerate(df.iterrows(), start=2):
         raw = series.to_dict()
         row, errors = _validate_row(i, raw)
         if row is not None:
             products.append(row)
         row_errors.extend(errors)
 
-    # Detect intra-file duplicate SKUs (separate from DB-level dedup).
     sku_first_row: Dict[str, int] = {}
     for idx, p in enumerate(products, start=2):
         if p.sku in sku_first_row:

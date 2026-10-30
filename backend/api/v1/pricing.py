@@ -26,9 +26,9 @@ def _to_legacy(policy: Dict[str, Any], lowest_tier: Dict[str, Any] | None) -> Di
     return {
         "_id": str(policy.get("_id")),
         "name": policy.get("title") or policy.get("name") or "",
-        "code": policy.get("code"),  # new model has no code → None
+        "code": policy.get("code"),
         "discount_percentage": float(lowest_tier["percent"]) if lowest_tier else 0.0,
-        "min_order_amount": 0,  # new model has no order-floor
+        "min_order_amount": 0,
         "min_qty": int(lowest_tier["min_qty"]) if lowest_tier else 1,
         "is_active": policy.get("status") == "Approved",
         "description": policy.get("description") or "",
@@ -56,8 +56,6 @@ async def _collect_legacy() -> List[Dict[str, Any]]:
     policies_repo = BaseRepository("discount_policies")
     tiers_repo = BaseRepository("discount_tiers")
 
-    # as_of = now; treat policies with effective_from <= now and
-    # (effective_to is null OR effective_to > now) as "active".
     as_of = datetime.utcnow()
     cursor = policies_repo.collection.find({
         "status": "Approved",

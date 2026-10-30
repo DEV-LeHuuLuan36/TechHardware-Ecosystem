@@ -23,16 +23,10 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-# The complete Vietnamese diacritics table. ``services.assistant_turn.intents``
-# is a leaf module (re + dataclasses only) and its table covers every
-# vowel tone, including "ắ" (as in "mắc nhất").
 from services.assistant_turn.intents import strip_diacritics as _strip_diacritics_full
 from services.assistant_turn.intents import _SKU_RE
 
 
-# ---------------------------------------------------------------------------
-# Output shape
-# ---------------------------------------------------------------------------
 
 
 @dataclass
@@ -47,13 +41,11 @@ class NormalizedRequest:
     raw_query: str
     intents: List[str] = field(default_factory=list)
 
-    # Product / variant identification
     brand: Optional[str] = None
     product_name: Optional[str] = None
     sku: Optional[str] = None
     model_family: Optional[str] = None
 
-    # Filters (None means "not specified")
     category_name: Optional[str] = None
     storage: Optional[str] = None
     color: Optional[str] = None
@@ -62,51 +54,35 @@ class NormalizedRequest:
     exclude_color: Optional[str] = None
     exclude_brand: Optional[str] = None
 
-    # Budget — always VND
     budget_min: Optional[int] = None
     budget_max: Optional[int] = None
     budget_approx: bool = False
 
-    # Quantity / discount
     quantity: Optional[int] = None
 
-    # Ranking
-    rank_by: Optional[str] = None      # "price" | "storage" | "ram" | "stock" | "released_at" | "sales"
-    rank_direction: Optional[str] = None  # "asc" | "desc"
-    rank_limit: Optional[int] = None  # top-N; None means 1 unless expanded
+    rank_by: Optional[str] = None
+    rank_direction: Optional[str] = None
+    rank_limit: Optional[int] = None
 
-    # Clarity / decision support
     references_active: bool = False
     pending_question: Optional[str] = None
     missing_fields: List[str] = field(default_factory=list)
     is_pricing_confirmation: bool = False
 
-    # Lower-confidence raw signal — kept so callers can choose
-    # to fall back to LLM but the normalizer still gave best-effort.
     detected_comparison: bool = False
 
 
-# ---------------------------------------------------------------------------
-# Phrase tables (intentionally small and Vietnamese-canonical)
-# ---------------------------------------------------------------------------
 
 
 _INTENT_PHRASES: Dict[str, Tuple[str, ...]] = {
-    # The ranking tables are matched on the diacritics-stripped text, so
-    # "mắc nhất" and "mac nhat" are the same entry. The variants below
-    # cover the phrasings a customer actually uses; a bare "dat nhat"
-    # is enough on its own — the earlier "nao dat nhat" entries missed
-    # "con nao dat nhat cua hang" because the trailing "cua hang"
-    # never matched the phrase list.
     "ranking_max": (
         "mac nhat", "dat nhat", "cao nhat", "lon nhat",
         "cao gia nhat", "gia cao nhat", "nhieu tien nhat",
         "gia dat nhat", "gia mac nhat", "gia lon nhat",
-        # rhetorical "nào đắt/mắc nhất"
         "nao dat nhat", "nao mac nhat", "nao nhieu tien nhat",
+        "highest price", "most expensive", "expensive",
+        "price the highest", "cost the most",
     ),
-    # "OPPO dòng nào ok nhất" — a superlative that is NOT about price, so it
-    # must not fall into the price ranking.
     "best_model": (
         "tot nhat", "manh nhat", "ok nhat", "ngon nhat",
         "nao tot nhat", "nao manh nhat", "nao ok nhat",
@@ -155,6 +131,8 @@ _INTENT_PHRASES: Dict[str, Tuple[str, ...]] = {
     "comparison": (
         "so sanh", "khac nhau", "tot hon", "manh hon", "nen chon",
         "vs", "hay ",
+        "compare", "comparison", "which one",
+        "cheaper", "difference",
     ),
     "memory_question": (
         "bao nhieu gb", "may gb", "dung luong bao nhieu",
@@ -162,7 +140,6 @@ _INTENT_PHRASES: Dict[str, Tuple[str, ...]] = {
     ),
 }
 
-# Brand aliases — only the brands our DB actually carries.
 _KNOWN_BRANDS: Dict[str, str] = {
     "apple": "Apple", "iphone": "Apple",
     "samsung": "Samsung", "galaxy": "Samsung",
@@ -186,18 +163,10 @@ _CATEGORY_PHRASES: Dict[str, Tuple[str, ...]] = {
     "case": ("ốp", "op", "bao da"),
 }
 
-#: Generic count nouns that can carry a top-N count whatever the
-#: category is: "3 máy", "3 chiếc", "3 sản phẩm", "3 mẫu". Kept apart
-#: from the category vocabulary so a new category phrase added above is
-#: countable on its own.
 _GENERIC_COUNT_NOUNS: Tuple[str, ...] = (
     "may", "chiec", "san pham", "con", "cai", "mau",
 )
 
-#: Nouns that can carry a top-N count: "3 máy", "3 điện thoại",
-#: "3 sản phẩm", "3 mẫu". Built from the category vocabulary (plus the
-#: generic count nouns) so a category phrase added above is automatically
-#: countable — "3 tai nghe đắt nhất" needs no extra regex.
 _TOP_N_NOUNS: Tuple[str, ...] = tuple(sorted(
     {
         _strip_diacritics_full(p)
@@ -215,9 +184,6 @@ _TOP_N_RE = re.compile(
 )
 
 
-# ---------------------------------------------------------------------------
-# Number / unit parsing
-# ---------------------------------------------------------------------------
 
 
 _TRIEU = "triệu"
@@ -266,7 +232,6 @@ def _parse_vnd_token(num: str, unit: Optional[str]) -> Optional[int]:
     if u in ("k", "nghìn", "nghin"):
         return int(round(n * 1_000))
     if u in ("đ", "đồng", "dong", "vnd", "vnđ", ""):
-        # bare number with no unit — disambiguate below.
         return int(round(n))
     return int(round(n))
 
@@ -290,9 +255,6 @@ def _detect_amount(text: str) -> Optional[int]:
             v = _parse_vnd_token(m.group("n"), unit)
             if v is not None and v > 0:
                 return v
-    # Plain: a bare integer/digit — refuse anything below 200_000 VND
-    # so a model-number token like "256" or a SKU fragment like "16"
-    # never reads as money. A bare "256000" or "256.000" is VND.
     m = _PLAIN_RE.search(text)
     if m:
         v = _parse_vnd_token(m.group("n"), "đ")
@@ -322,9 +284,6 @@ def _detect_range(text: str) -> Tuple[Optional[int], Optional[int], bool]:
     return a, b, False
 
 
-# ---------------------------------------------------------------------------
-# Phrase-level helpers
-# ---------------------------------------------------------------------------
 
 
 def _norm(text: str) -> str:
@@ -351,7 +310,7 @@ def _canon_norm(text: str) -> str:
 
 
 _BUDGET_SCOPE_RE = re.compile(
-    r"(?<![a-zả-ỹ])"  # word boundary — keeps "đăng ký" out of the run
+    r"(?<![a-zả-ỹ])"
     r"(?:khoảng|dưới|trên|tầm|tầm\s*dưới|tầm\s*trên|dưới\s*chỉ|"
     r"max|min|tối\s*đa|tối\s*thiểu|trong\s*vòng)\s+",
     re.IGNORECASE,
@@ -362,28 +321,17 @@ _UNDER_QUESTION_RE = re.compile(
     re.IGNORECASE,
 )
 
-#: Trailing tag question. The tag word may be followed by extra
-#: punctuation ("8 triệu à?") — without the optional punctuation
-#: group the end anchor failed and the confirmation fell through to
-#: the budget filter.
 _CONFIRM_TAG = r"(?:\?{1,3}|a|à|ạ|hả|đúng(?:\s*không)?|nhi|vậy|vay)\s*[?!.]*"
 
-#: Canonical (diacritics-stripped) amount + unit. Written as one
-#: fragment so both confirmation patterns share the same shape.
 _CONFIRM_AMOUNT = (
     r"\d[\d.,]*(?:\s*(?:trieu|tr|dong|d|nghin|ty|vnd))"
 )
 
 _CONFIRM_PRICE_RE = re.compile(
-    # The number and its unit must be adjacent apart from spaces, and the
-    # tag characters may only appear after the unit.
     r"^(?:gia\s*)?" + _CONFIRM_AMOUNT + r"\s*" + _CONFIRM_TAG + r"$",
     re.IGNORECASE,
 )
 
-#: "Con này 8 triệu à?" — an object reference plus an amount and a tag
-#: question. The tag characters only appear at the end, which is what
-#: separates a confirmation from a budget statement ("dưới 8 triệu").
 _CONFIRM_PRICE_REF_RE = re.compile(
     r"^(?:con\s*nay|con\s*ni|cai\s*nay|may\s*nay|san\s*pham\s*nay|"
     r"gia\s+cua\s*con\s*nay|con\s+do|hang\s*nay)\s*"
@@ -408,9 +356,6 @@ def _strip_diacritics_simple(s: str) -> str:
     return _strip_diacritics_full(s or "")
 
 
-#: Intent precedence for ``intents[0]``. A superlative query ("rẻ
-#: nhất") is a ranking request even when it also mentions a category
-#: or brand; a price confirmation beats a generic pricing label.
 _INTENT_PRIORITY: Tuple[str, ...] = (
     "ranking_max",
     "ranking_min",
@@ -471,9 +416,6 @@ def _has_any_norm(norm: str, phrases: Sequence[str]) -> bool:
     return False
 
 
-# ---------------------------------------------------------------------------
-# Public entry
-# ---------------------------------------------------------------------------
 
 
 def normalize(query: str, *, active_state: Optional[Dict[str, Any]] = None) -> NormalizedRequest:
@@ -490,20 +432,12 @@ def normalize(query: str, *, active_state: Optional[Dict[str, Any]] = None) -> N
     norm = _norm(raw)
     short = _strip_diacritics_simple(norm)
 
-    # --- brand (run BEFORE intents so brand tokens like "OPPO" don't
-    # leak into the accessory phrase table) ---------------------------
     brand_match = _BRANDS_RE.search(short)
     if brand_match:
         canonical = _KNOWN_BRANDS.get(brand_match.group(1).lower())
         if canonical:
             req.brand = canonical
 
-    # --- intents -----------------------------------------------------------
-    # Ranking is the decisive signal for "OPPO rẻ nhất" / "điện thoại
-    # mắc nhất": those queries carry a superlative and must not be
-    # re-interpreted as an accessory or consult request. Collect every
-    # label, then order them by precedence so ``intents[0]`` is the one
-    # the deterministic answer path acts on.
     matched_intents = [
         label for label, phrases in _INTENT_PHRASES.items()
         if _has_any_norm(norm, phrases)
@@ -512,15 +446,7 @@ def normalize(query: str, *, active_state: Optional[Dict[str, Any]] = None) -> N
         matched_intents.append("unknown")
     req.intents = _order_intents(matched_intents)
 
-    # --- category ---------------------------------------------------------
-    # Brand tokens must never satisfy a category phrase: "OPPO" contains
-    # the stripped form of the accessory noun "ốp", so a substring test
-    # classified "OPPO rẻ nhất" as an accessory query. Match on whole
-    # tokens instead, and drop the brand's own tokens from the haystack.
     category_match: Optional[str] = None
-    # Drop only the brand's own tokens from the haystack. "OPPO" must not
-    # satisfy the accessory noun "ốp", but the rest of the sentence still
-    # counts, so "OPPO có ốp nào" keeps category=case.
     brand_token_set = set(_tokenize_canon(req.brand or "")) if req.brand else set()
     haystack_tokens = [t for t in _tokenize_canon(raw) if t not in brand_token_set]
     for cat_name, phrases in sorted(
@@ -549,10 +475,6 @@ def normalize(query: str, *, active_state: Optional[Dict[str, Any]] = None) -> N
             break
     req.category_name = category_match
 
-    # --- storage / colour / SKU -------------------------------------------
-    # Reuse the canonical SKU pattern so the normalizer recognises the
-    # catalogue's real codes ("IP18P-1TB-DEN-VN"), not only the
-    # "SKU-" prefixed spelling the old local regex required.
     sku = _SKU_RE.search(raw)
     if sku:
         req.sku = sku.group(0).upper()
@@ -570,7 +492,6 @@ def normalize(query: str, *, active_state: Optional[Dict[str, Any]] = None) -> N
     if color_m:
         req.color = color_m.group(0).strip()
 
-    # --- quantity ----------------------------------------------------------
     qty_m = re.search(r"\b(\d{1,4})\s*(?:chiếc|bộ|cái|sp|sản\s*phẩm|máy|đôi|đơn|đơn\s*vị)\b", raw, re.IGNORECASE)
     if qty_m:
         try:
@@ -578,13 +499,11 @@ def normalize(query: str, *, active_state: Optional[Dict[str, Any]] = None) -> N
         except ValueError:
             pass
 
-    # --- budget ------------------------------------------------------------
     range_min, range_max, _ = _detect_range(raw)
     if range_min is not None:
         req.budget_min = range_min
         req.budget_max = range_max
     else:
-        # Single-bound patterns.
         prefix_match = _BUDGET_SCOPE_RE.search(raw)
         if prefix_match:
             tail = raw[prefix_match.end():]
@@ -598,38 +517,23 @@ def normalize(query: str, *, active_state: Optional[Dict[str, Any]] = None) -> N
                 elif scope.startswith(("trên", "tối thiểu", "min")):
                     req.budget_min = amt
                 else:
-                    # "khoảng X" / "tầm X" ⇒ soft +/-10%
                     req.budget_min = int(amt * 0.9)
                     req.budget_max = int(amt * 1.1)
                     req.budget_approx = True
         else:
             amt = _detect_amount(raw)
             if amt is not None and "ranking" not in req.intents[0]:
-                # X triệu alone without a quantifier is treated as "max
-                # X" by Vietnamese sales idiom. Bare "X triệu à?"
-                # is confirmed-price below; that path overrides this
-                # branch.
                 req.budget_max = amt
 
-    # --- pricing-confirmation ("8 triệu à?") ---------------------------------
-    # A price confirmation may be phrased as a bare amount with a
-    # trailing tag question ("Con này 8 triệu à?"), or as a reference
-    # plus a tag ("Con này giá 8 triệu à?"). The bare-amount regex only
-    # matched the second form, so the first fell through and turned into
-    # a "under 8tr" filter that silently dropped the active product.
-    # The patterns are written against the diacritics-stripped text so
-    # "con này" matches the canonical "con nay".
     _confirm_text = _canon_norm(raw.strip())
     if _CONFIRM_PRICE_RE.match(_confirm_text) or _CONFIRM_PRICE_REF_RE.match(
         _confirm_text
     ):
         req.is_pricing_confirmation = True
-        req.missing_fields = []  # nothing more to ask
-        # A confirmation describes one object, not a budget filter.
+        req.missing_fields = []
         req.budget_min = None
         req.budget_max = None
 
-    # --- references to active conversation --------------------------------
     lowered = norm
     if any(t in lowered for t in (
         "con này", "con ni", "cái này", "sản phẩm này", "máy này",
@@ -642,14 +546,9 @@ def normalize(query: str, *, active_state: Optional[Dict[str, Any]] = None) -> N
     ):
         req.references_active = True
 
-    # --- ranking -----------------------------------------------------------
     if req.intents and req.intents[0] in ("ranking_max", "ranking_min"):
         req.rank_by = "price"
         req.rank_direction = "desc" if req.intents[0] == "ranking_max" else "asc"
-        # Top-N: "3 máy giá cao nhất", "3 điện thoại đắt nhất",
-        # "3 sản phẩm rẻ nhất". The counted noun is matched against the
-        # category vocabulary instead of a fixed short list, so a new
-        # category phrase never needs its own regex here.
         top_n = _TOP_N_RE.search(_canon_norm(raw))
         if top_n:
             try:
@@ -659,21 +558,12 @@ def normalize(query: str, *, active_state: Optional[Dict[str, Any]] = None) -> N
         if req.rank_limit is None:
             req.rank_limit = 1
 
-    # --- missing fields ----------------------------------------------------
     if "consult" in req.intents or "best_model" in req.intents:
-        # "OPPO dòng nào ok nhất?" / "con nào tốt nhất?" without
-        # criteria → ask which criteria instead of guessing a model.
         req.missing_fields.extend(("budget", "need"))
     if req.brand and req.rank_by is None and not req.category_name:
-        # "hỏi hãng điện thoại lại trả cả phụ kiện"
         req.category_name = "phone"
 
-    # --- exclude -----------------------------------------------------------
     if _REJECT_TOKEN_RE.search(raw):
-        # Heuristic: the next noun phrase after "không lấy" / "bỏ"
-        # is excluded. We do not know the part-of-speech but the
-        # branch is intentionally narrow so it can only suppress
-        # the obvious color/storage add-ons.
         tail = raw.split(_REJECT_TOKEN_RE.search(raw).group(0), 1)[-1]
         reject_storage = re.search(r"\b(\d{1,4})\s*(?:gb|tb|mb)\b", tail, re.IGNORECASE)
         if reject_storage:
@@ -698,16 +588,11 @@ def normalize(query: str, *, active_state: Optional[Dict[str, Any]] = None) -> N
             and not req.category_name and not req.sku and req.rank_by is None \
             and req.budget_min is None and req.budget_max is None \
             and req.quantity is None:
-        # Truly empty — keep the intent as "unknown" so the caller
-        # can decide between greeting / overview / smalltalk.
         pass
 
     return req
 
 
-# ---------------------------------------------------------------------------
-# Convenience: pretty-print for tests / logging
-# ---------------------------------------------------------------------------
 
 
 def to_dict(req: NormalizedRequest) -> Dict[str, Any]:

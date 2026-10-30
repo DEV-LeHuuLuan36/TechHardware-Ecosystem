@@ -13,19 +13,14 @@ from typing import Optional
 
 logger = logging.getLogger(__name__)
 
-# Maximum single-file size (16 MB) — generous for high-quality product
-# shots but tight enough to keep the disk honest.
 MAX_IMAGE_BYTES = 16 * 1024 * 1024
 
-# File signatures for the formats we accept. Each entry is (magic
-# bytes, allowed extension, MIME type). Order matters for diagnostics
-# only.
 _MAGIC_TABLE: list[tuple[bytes, str, str]] = [
     (b"\x89PNG\r\n\x1a\n", "png", "image/png"),
     (b"\xff\xd8\xff", "jpg", "image/jpeg"),
     (b"GIF87a", "gif", "image/gif"),
     (b"GIF89a", "gif", "image/gif"),
-    (b"RIFF", "webp", "image/webp"),  # check 'WEBP' specifically below
+    (b"RIFF", "webp", "image/webp"),
     (b"BM", "bmp", "image/bmp"),
 ]
 
@@ -43,9 +38,6 @@ class ImageMeta:
     thumbnail_path: Optional[str] = None
 
 
-# Disallow SKU values that would let the path escape uploads/. SKU
-# becomes part of the file path, so anything outside ``[A-Za-z0-9_.-]``
-# is rejected at the API boundary regardless.
 _SKU_SAFE_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
 
 
@@ -60,7 +52,6 @@ def _detect_format(head: bytes) -> tuple[str, str]:
     """
     for magic, ext, mime in _MAGIC_TABLE:
         if head.startswith(magic):
-            # RIFF/WEBP: "RIFF....WEBP"
             if ext == "webp" and not head[8:12] == b"WEBP":
                 continue
             return ext, mime
@@ -113,9 +104,6 @@ def save_image(
         )
 
     with open(file_path, "rb") as f:
-        # Read header + complete file separately so we can hash without
-        # burning an unbounded amount of memory if a malicious upload
-        # lands a 2-GB zero-byte header on disk.
         head = f.read(16)
         f.seek(0, os.SEEK_END)
         size = f.tell()
@@ -138,14 +126,13 @@ def save_image(
         )
 
     if upload_root is None:
-        from core.config import settings  # lazy import
+        from core.config import settings
         upload_root = settings.UPLOAD_DIR
 
     target_dir = os.path.join(upload_root, "products", sku)
     os.makedirs(target_dir, exist_ok=True)
     target_path = os.path.join(target_dir, f"{sha[:16]}.{ext}")
 
-    # Idempotency: if the exact byte content already exists under the
                                                                       
                                  
     if os.path.exists(target_path):
@@ -157,7 +144,7 @@ def save_image(
             mime_type=mime,
             extension=ext,
             sku=sku,
-            thumbnail_path=None,  # we don't recompute on idempotent hit
+            thumbnail_path=None,
         )
 
     with open(target_path, "wb") as out:

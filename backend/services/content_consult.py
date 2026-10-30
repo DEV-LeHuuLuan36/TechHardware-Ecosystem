@@ -27,16 +27,12 @@ from repositories.generated_contents import generated_contents_repo
 
 logger = logging.getLogger("uvicorn.error")
 
-# ---------------------------------------------------------------------------
-# Prompt templates — one per content_type
-# ---------------------------------------------------------------------------
 
 _TONE_LABEL = {
     "friendly": "thân thiện, gần gũi",
     "formal": "trang trọng, lịch sự",
     "concise": "ngắn gọn, đi thẳng vào vấn đề",
                                                                
-    # typo still produces something sensible.
     "persuasive": "thuyết phục",
     "informative": "thông tin, rõ ràng",
     "playful": "vui nhộn, gần gũi",
@@ -50,11 +46,6 @@ _CHANNEL_LABEL = {
 }
 
 def _build_system_prompt(tone: str, content_type: str = "") -> str:
-    # A customer reply answers a support/policy question, not a
-    # marketing brief. Framing every task as "nội dung bán hàng" made
-    # the model treat a return request as out of scope and decline it
-    # ("không thể giúp bạn viết nội dung bán hàng"). The reply role is
-    # named explicitly so the model knows the task IS allowed.
     if content_type == "customer_reply":
         role = (
             "Bạn là trợ lý trả lời khách hàng của cửa hàng bán thiết bị "
@@ -127,6 +118,10 @@ Nội dung — chỉ trả lời đúng những gì khách hỏi:
   phải là từ chối.
 
 Với câu hỏi về CHÍNH SÁCH ĐỔI TRẢ / BẢO HÀNH / LỖI SẢN PHẨM:
+- CHỈ áp dụng mục này khi khách hỏi rõ về đổi trả, lỗi máy, hoàn tiền
+  do lỗi. Với mọi câu hỏi khác (giá, tồn kho, cấu hình, pin, sạc, màu,
+  trả góp, bảo hành định kỳ, chào hỏi), TUYỆT ĐỐI KHÔNG nhắc chính sách
+  đổi trả, KHÔNG mở đầu bằng "Theo chính sách đổi trả của cửa hàng".
 - Trả lời đúng CÁI KHÁCH HỎI. Khách hỏi "đổi máy mới ngay được không"
   thì đó là câu hỏi về CHÍNH SÁCH ĐỔI TRẢ: phải nêu điều kiện đổi trả,
   KHÔNG chỉ nói số tháng bảo hành.
@@ -142,11 +137,16 @@ Với câu hỏi về CHÍNH SÁCH ĐỔI TRẢ / BẢO HÀNH / LỖI SẢN PH�
   và những gì còn phải xác minh.
 
 Bắt đầu câu đầu tiên bằng đúng cụm "Theo chính sách đổi trả của cửa hàng, "
-rồi nói điều kiện. Câu đầu tiên KHÔNG được bắt đầu bằng lời xin lỗi, lời
-cảm ơn, lời chào hay câu giới thiệu.
+rồi nói điều kiện — NHƯNG chỉ khi khách hỏi rõ về đổi trả / lỗi máy
+như mục trên. Với mọi yêu cầu khác, mở đầu bằng nội dung khách hỏi
+(giá, tồn kho, cấu hình) và KHÔNG dùng cụm này. Câu đầu tiên KHÔNG được
+bắt đầu bằng lời xin lỗi, lời cảm ơn, lời chào hay câu giới thiệu.
 
-KHI KHÁCH HỎI ĐỔI MÁY MỚI NHƯNG THIẾU THÔNG TIN — dựng đúng 3 câu theo
-KHUÔNG DƯỚI, giữ nguyên thứ tự, không thêm câu nào:
+KHI KHÁCH HỎI ĐỔI MÁY MỚI NHƯNG THIẾU THÔNG TIN — CHỈ áp dụng khuôn
+3 câu dưới khi khách hỏi rõ về đổi trả / lỗi máy. Với mọi yêu cầu khác,
+KHÔNG dùng khuôn này, KHÔNG tự chèn điều kiện đổi trả vào câu trả lời.
+Khi áp dụng, dựng đúng 3 câu theo KHUÔNG DƯỚI, giữ nguyên thứ tự,
+không thêm câu nào:
 - Câu 1 (điều kiện): "Theo chính sách đổi trả của cửa hàng, nếu <điều kiện
   lỗi> trong <mốc thời gian> kể từ ngày mua thì <kết quả đổi mới>."
   Lấp từ mục đổi trả trong [NGỮ CẢNH ĐÃ DUYỆT]. Câu 1 PHẢI nói ra đủ ba
@@ -221,16 +221,8 @@ Hướng dẫn:
 CHỉ dùng thông tin từ [NGỮ CẢNH ĐÃ DUYỆT]. Không bịa thêm thông số.
 """
 
-# ---------------------------------------------------------------------------
-# Marketing instructions.
-#
-# Critical: both templates EXPLICITLY bind the LLM to the
                                                                        
                                                                        
-# marker instead of inventing a value. This is the prompt half of the
-# contract — the validator half lives in
-# ``services.answer_validator`` (``RULE_HALLUCINATED_SPEC``).
-# ---------------------------------------------------------------------------
 
 MARKETING_POST_INSTRUCTION = """\
 Viết một BÀI ĐĂNG SẢN PHẨM bằng tiếng Việt dùng cho Fanpage, Website hoặc Zalo OA.
@@ -304,22 +296,8 @@ _INSTRUCTIONS = {
                                                              
 _MARKETING_TYPES = {"marketing_post", "marketing_description"}
 
-#: Types whose follow-up turn REVISES the draft already produced instead
-#: of writing a new one. The revision block is keyed on this set, not on
-#: ``_MARKETING_TYPES``: "Trả lời khách hàng" needs the same
-#: previous-article plumbing, otherwise a tone change or a "rút gọn còn
-#: 2 câu" reaches the model with no prior text and the model answers
-#: "chưa có thông tin nào được cung cấp trước đó". Membership is by
-#: content type, so the base article always comes from the caller's own
-#: conversation turn — never from another thread.
 _REVISION_TYPES = _MARKETING_TYPES | {"customer_reply"}
 
-#: Editorial guidance appended to the revision block of a marketing
-#: follow-up. A bare tone name ("trang trọng, lịch sự") was not enough
-#: for an 8B model that is mostly reading the prior article, so the
-#: tone is spelled out as what to remove as well as what to write. This
-#: describes the register to edit towards; it is not a find/replace
-#: table, because substituting words is not what changes a tone.
 _TONE_EDIT_GUIDANCE = {
     "formal": (
         "- Lịch sự, trung tính, đi thẳng vào thông tin; không hùng biện, "
@@ -356,24 +334,7 @@ def _tone_edit_guidance(tone: str) -> str:
     return _TONE_EDIT_GUIDANCE.get(tone, _DEFAULT_TONE_EDIT_GUIDANCE)
 
 
-# ---------------------------------------------------------------------------
-# Refusal detection
-# ---------------------------------------------------------------------------
 
-#: The model sometimes declines the WRITING TASK itself instead of
-#: writing. Such an answer carries no product fact, no policy condition
-#: and no request for the missing details, so it can never be a usable
-#: draft — it must not be stored as a successful one.
-#:
-#: The patterns are matched against a diacritic-stripped, lower-cased
-#: copy of the text, so they are written in plain ASCII. Vietnamese also
-#: writes the object right after the modal with no space ("không thểtrả
-#: lời"), which is why the object group allows an optional space.
-#:
-#: Every pattern here names the TASK the model refused (writing,
-#: drafting, answering the question itself). Declining to PROMISE an
-#: outcome ("không thể hứa đổi mới ngay") is not a refusal — that is a
-#: valid customer reply and must survive.
 _TASK_REFUSAL_PATTERNS: tuple[tuple[str, str], ...] = (
     (r"khong the\s*(?:giup|viet|soan|lam|thuc|tao ra|tra loi|giai dap)", "cannot do the task"),
     (r"toi la mo hinh ai", "ai disclaimer"),
@@ -381,24 +342,14 @@ _TASK_REFUSAL_PATTERNS: tuple[tuple[str, str], ...] = (
     (r"toi la tro ly", "ai disclaimer"),
 )
 
-#: "không thể cung cấp ..." is AMBIGUOUS: it can be a refusal of the
-#: task, or a correct answer saying the data is not in the system yet.
-#: The second reading must not be discarded, so this group is only a
-#: refusal when the draft leaves the customer nothing to act on.
 _SUPPLY_REFUSAL_PATTERNS: tuple[tuple[str, str], ...] = (
     (r"khong the\s*cung cap", "cannot provide"),
 )
 
-#: Signs that the draft still ASKS for something or states a condition,
-#: so it is a usable customer reply even when it uses "không thể".
-#: "Chưa thể xác nhận đổi mới ngay, cần kiểm tra ngày mua" asks for
-#: the missing facts; that must not be read as a refusal. Matched
-#: against the diacritic-stripped text, so plain ASCII only.
 _ACTIONABLE_MARKERS: tuple[str, ...] = (
     "?", "cho em xin", "cho khach", "anh chi", "ban vui long", "vui long",
     "kiem tra", "xac nhan", "xac minh", "dieu kien", "theo chinh sach",
     "trong ", "ngay mua", "bieu hien", "mua may", "de em", "giup em",
-    # Saying the source has no data is a CORRECT answer, not a refusal.
     "khong co thong tin", "chua co thong tin", "khong co du lieu",
     "chua co du lieu", "he thong chua", "chua duoc xac nhan",
 )
@@ -426,20 +377,12 @@ def _is_refusal(text: str) -> bool:
         return False
     low = _fold_vi(body)
     actionable = any(m in low for m in _ACTIONABLE_MARKERS)
-    # An explicit refusal of the TASK is a refusal at any length: the
-    # model may explain itself in several sentences before giving up.
     for pat, _label in _TASK_REFUSAL_PATTERNS:
         if re.search(pat, low):
             return True
-    # "không thể cung cấp" only refuses the task when the draft leaves
-    # the customer nothing to act on. A reply that says the data is not
-    # in the system yet and asks for the missing facts is a CORRECT
-    # answer and must survive.
     for pat, _label in _SUPPLY_REFUSAL_PATTERNS:
         if re.search(pat, low) and not actionable:
             return True
-    # A generic "không thể" only counts when the draft is short AND
-    # offers the customer nothing to act on.
     if len(body) > 240:
         return False
     if re.search(r"khong the", low) and not actionable:
@@ -447,15 +390,7 @@ def _is_refusal(text: str) -> bool:
     return False
 
 
-# ---------------------------------------------------------------------------
-# Customer-reply output normalisation
-# ---------------------------------------------------------------------------
 
-#: A Vietnamese sentence ends on . ! ? … followed by whitespace. The
-#: terminator must not sit inside a number ("9.990.000đ", "6.83\"",
-#: "6580mAh") nor inside a decimal or a dotted acronym, so the split only
-#: accepts a terminator that is followed by a capital/space/end-of-string
-#: and whose preceding character is not a digit.
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?…])\s+(?=[^\s])")
 
 
@@ -492,7 +427,6 @@ def _dedupe_paragraphs(paragraphs: list[str]) -> list[str]:
         words = set(_fingerprint(para))
         if not words:
             continue
-        # New facts this block would add.
         novelty = set(words)
         for seen_words in kept_words:
             novelty -= seen_words
@@ -545,12 +479,6 @@ def _drop_leading_greeting(paragraphs: list[str]) -> list[str]:
     return [stripped] + paragraphs[1:]
 
 
-#: A customer reply opens with the policy condition, not with an
-#: apology or a remark about the request itself: "Xin lỗi vì sự bất tiện."
-#: and "Tôi xin lỗi vì chưa hiểu rõ yêu cầu của bạn." carry no
-#: information and, in a three-sentence reply, cost the slot the customer
-#: condition needs. Only a whole sentence that is nothing but filler is
-#: dropped — an optional greeting in front of it does not make it content.
 _FILLER_OPENER_RE = re.compile(
     r"^(?:(?:chào|xin\s+chào)\s*(?:bạn|anh|chị|quý\s+khách)?[!,.\s]*)?"
     r"(?:(?:em|mình|chúng\s+tôi|tôi)\s+)?"
@@ -586,65 +514,30 @@ def _enforce_sentence_cap(paragraphs: list[str], cap: int) -> list[str]:
     return kept
 
 
-#: A customer reply is a chat message: the reply instruction caps it at
-#: three sentences. The model still overruns (a policy clause per
-#: sentence), and the trailing sentences are exactly the ones the
-#: instruction forbids — the procedure, the refund, the payment method.
-#: So the cap is enforced in code, and it keeps the CLOSING QUESTION:
-#: dropping it would leave the Sales without the follow-up question the
-#: customer must answer.
-#:
-#: A closing request does not always carry a question mark ("vui lòng
-#: cung cấp ngày mua và biểu hiện lỗi"), so a sentence that ASKS THE
-#: CUSTOMER FOR THE MISSING DETAILS counts as a question too. The wording
-#: is narrow on purpose: a procedure line ("vui lòng mang máy và hóa đơn
-#: đến cửa hàng") asks for nothing and must not be treated as one.
 _CLOSING_REQUEST_RE = re.compile(
     r"(cung\s*cấp|cho\s+em\s*xin|cho\s+em\s*biết|gửi\s+em|cho\s+bạn\s*biết)\b",
     re.IGNORECASE,
 )
 
-#: Commentary addressed to the reader, not to the customer. It never
-#: belongs in the message: the customer would receive it verbatim.
 _META_SENTENCE_RE = re.compile(
     r"^dưới\s*đây\s*là\s+(?:một\s+)?(?:câu\s+trả\s+lời|lời\s*nhắn|tin\s+nhắn"
     r"|thông\s+báo|đoạn\s+trò\s+chuyện)"
     r"|^đây\s+là\s+(?:một\s+)?(?:câu\s+trả\s+lời|lời\s*nhắn|tin\s+nhắn)"
     r"|^(?:lời\s*nhắn\s*trả\s*lời\s*khách\s*hàng|câu\s+trả\s+lời(?:\s*khách\s*hàng)?)\s*[:\-]?$"
     r"|^tôi\s+xin\s+lỗi\s+vì\s+chưa\s+hiểu\s+rõ"
-    # The model sometimes addresses the requester instead of the
-    # customer ("Bạn cần tôi trả lời câu hỏi của khách hàng về...").
-    # That line talks about the message, not to the customer. It ends
-    # with a question mark as often as with a period, so both count.
     r"|^(?:bạn\s+cần\s+tôi|bạn\s+muốn\s+tôi|tôi\s+sẽ\s+trả\s+lời"
     r"|tôi\s+trả\s+lời\s+câu\s+hỏi\s+của\s+khách)"
     r"[^.?!]*[.?!]"
-    # An instruction echoed back as content: the model repeats a rule
-    # from the prompt ("Nêu rõ giá đang áp dụng theo [SỰ KIỆN ĐÃ XÁC
-    # MINH]."). It names a prompt section, so it is never a message to
-    # the customer.
     r"|^[^.?!]*\[(?:sự\s+kiện\s+đã\s+xác\s+minh|ngữ\s+cảnh\s+đã\s+duyệt)"
     r"[^]]*\][^.?!]*[.?!]?$",
     re.IGNORECASE,
 )
 
-#: A closing line that merely STATES what the customer must send. The
-#: reply must be a question, so the line is turned into one instead of
-#: being dropped: it carries the two missing details the Sales needs.
-#: Only the punctuation is added — rewording the model's sentence
-#: produced broken Vietnamese ("Bạn cho em xin để kiểm tra...").
 _CLOSING_STATEMENT_RE = re.compile(
     r"^(?:bạn\s+)?(?:cần\s+)?(?:cung\s*cấp|cho\s+em\s*xin|gửi\s+em)\b",
     re.IGNORECASE,
 )
 
-#: Procedure the reply instruction forbids until the customer asks for
-#: it: bringing the device and the invoice in, signing out of the
-#: account, the refund timeline, the payment method. The instruction
-#: alone did not hold — the model kept adding one procedure line — so
-#: the line is dropped here when the customer has not asked for it.
-#: It only counts when the sentence is ABOUT that procedure, not when it
-#: merely mentions the device.
 _FORBIDDEN_PROCEDURE_RE = re.compile(
     r"(mang\s+(?:máy|sản\s+phẩm|thiết\s+bị).{0,40}(?:hóa\s*đơn|cửa\s*hàng)"
     r"|(?:hóa\s*đơn|phiếu\s+bảo\s+hành).{0,30}cửa\s*hàng"
@@ -665,52 +558,45 @@ def _as_question(sentence: str) -> str:
     text = sentence.rstrip()
     if text.endswith("?"):
         return text
-    # A trailing period would read as "máy.?" — drop it first.
     return f"{text.rstrip('.!,;: ')}?"
 
 
-#: The exchange condition the customer reply must quote. The policy
-#: document states it as "Lỗi do nhà sản xuất trong 30 ngày đầu kể từ
-#: ngày mua: đổi sản phẩm mới cùng mẫu, cùng màu và dung lượng, miễn
-#: phí." — the condition, the window and the outcome in one sentence.
-#:
-#: The sentence is found by its SHAPE, not by its wording: it names a
-#: defect, a number of days and the exchange outcome. The pattern is
-#: matched against the diacritic-stripped text, so it stays plain
-#: ASCII. Nothing here hardcodes a product, a brand or a number of
-#: days, so a policy revision changes the reply without touching code.
 _RETURN_CONDITION_RE = re.compile(
     r"^loi\b.*?\bdo\b\s+\S+.*?\b\d+\s+ngay\b[^:]*:",
     re.IGNORECASE,
 )
 
-#: The exchange condition only belongs in a reply about the EXCHANGE
-#: policy. A price or warranty question reaches the same policy
-#: document in the D-block — the collector pulls it in for any
-#: warranty intent — so the clause must be gated on the customer's
-#: own question, not on the context. The gate is the customer's
-#: wording, matched as topics against the diacritic-stripped text;
-#: no product, brand or day count is hardcoded.
 _EXCHANGE_TOPIC_RE = re.compile(
-    r"(doi\s*tra|tra\s*doi|doi\s*mau\s*moi|doi\s*may\s*moi|doi\s*mau\s*hang|"
+    r"\b(doi\s*tra|tra\s*doi|doi\s*mau\s*moi|doi\s*may\s*moi|doi\s*mau\s*hang|"
     r"thu\s*cu|may\s*bi\s*loi|bi\s*loi|loi\s*may|loi\s*san\s*pham|"
-    r"loi\s+cua\s*may)",
+    r"loi\s+cua\s*may)\b",
     re.IGNORECASE,
 )
 
-#: The customer already named the purchase date. Only a DATE that sits
-#: next to the purchase counts ("mua ngày 5/10"); "vừa mua" is not a
-#: date, so the purchase date is still asked for.
 _DATE_GIVEN_RE = re.compile(
     r"mua[^\d]{0,20}\d{1,2}\s*[/.\-]\s*\d{1,2}"
     r"|\d{1,2}\s*[/.\-]\s*\d{1,2}[^\d]{0,20}mua",
     re.IGNORECASE,
 )
 
-#: The reply instruction's three-sentence shape for an exchange
-#: question. Only the condition is taken from the policy document;
-#: the other two ask for the details the Sales needs, because the
-#: model reliably asks for one of them and drops the other.
+_EXCHANGE_EXPLICIT_RE = re.compile(
+    r"(doi\s*mau\s*moi|doi\s*may\s*moi|doi\s*mau\s*hang|thu\s*cu)",
+    re.IGNORECASE,
+)
+
+_DEFECT_MENTION_RE = re.compile(
+    r"(may\s*bi\s*loi|bi\s*loi|loi\s*may|loi\s*san\s*pham|"
+    r"loi\s*cua\s*may|loi\s*nha\s*san\s*xuat|chai\s*pin|sut\s*pin|"
+    r"khong\s*len\s*nguon|khong\s*sac\s*duoc|"
+    r"man\s*hinh\s*(den|trang|soc|liet|hong|vo)|"
+    r"vo\s*man|hong\s*man|nut\s*(liet|hong))",
+    re.IGNORECASE,
+)
+
+
+def _mentions_defect(folded_query: str) -> bool:
+    return bool(_DEFECT_MENTION_RE.search(folded_query or ""))
+
 _NEED_BOTH_SENTENCE = (
     "Em cần ngày mua và biểu hiện lỗi để kiểm tra điều kiện này ạ."
 )
@@ -736,7 +622,12 @@ def _asks_about_exchange(source_query: str) -> bool:
     text = (source_query or "").strip()
     if not text:
         return False
-    return bool(_EXCHANGE_TOPIC_RE.search(_fold_vi(text)))
+    folded = _fold_vi(text)
+    if _EXCHANGE_EXPLICIT_RE.search(folded):
+        return True
+    if not _EXCHANGE_TOPIC_RE.search(folded):
+        return False
+    return "doi tra" in folded or "tra doi" in folded or _mentions_defect(folded)
 
 
 def _date_already_given(source_query: str) -> bool:
@@ -781,8 +672,6 @@ def _exchange_condition_sentence(clause: str) -> str:
     body = clause.strip()
     if not body:
         return ""
-    # Split the policy sentence at its colon: the part before it is the
-    # condition, the part after it is the outcome the policy grants.
     head, sep, tail = body.partition(":")
     if not sep:
         head, tail = "", body
@@ -792,10 +681,6 @@ def _exchange_condition_sentence(clause: str) -> str:
         return ""
     if not tail:
         return f"Theo chính sách đổi trả của cửa hàng, {head}."
-    # The policy outcome is written as an action ("đổi sản phẩm mới
-    # cùng mẫu, cùng màu và dung lượng, miễn phí"). Turning it into
-    # "được đổi…" keeps it a property of the policy instead of a promise
-    # to this customer.
     outcome = tail if tail.startswith("được") else f"được {tail}"
     return (
         "Theo chính sách đổi trả của cửa hàng, nếu "
@@ -803,20 +688,14 @@ def _exchange_condition_sentence(clause: str) -> str:
     )
 
 
-#: A sentence that carries the POLICY CONDITION or names the MISSING
-#: INFORMATION is worth one of the three slots; a sentence that merely
-#: restates the customer's own situation ("Bạn vừa mua máy này, nhưng
-#: máy bị lỗi.") is not. When the reply is too long, the informative
-#: sentences win and the narrative one is dropped.
 _CONTENT_MARKERS: tuple[str, ...] = (
     "điều kiện", "chính sách", "trong vòng", "ngày mua", "biểu hiện",
     "thông tin", "cần", "bảo hành", "giá", "đổi mới", "đổi trả",
 )
 
-#: Sentences the customer explicitly asked for. They are never dropped:
-#: a question about the price must still get the price.
 _ANSWER_MARKERS: tuple[str, ...] = (
     "giá", "bảo hành", "khuyến mãi", "niêm yết", "tháng",
+    "tồn kho", "còn hàng", "còn máy", "sẵn hàng",
 )
 
 
@@ -830,9 +709,6 @@ def _content_score(sentence: str) -> int:
     return 0
 
 
-#: Words that make a line a SENTENCE rather than a bare product name.
-#: "Xiaomi Redmi Note 15 Pro 5G 256GB có giá 9.990.000đ" is a sentence;
-#: "Xiaomi Redmi Note 15 Pro 5G 256GB" on its own is only a heading.
 _SENTENCE_WORD_RE = re.compile(
     r"\b(có|là|được|sẽ|với|giá|bảo\s*hành|tháng|của|cho|rồi|"
     r"nhưng|nếu|để|khi|vì|đã|đang|đây|máy\s+này|sản\s+phẩm)\b",
@@ -852,7 +728,6 @@ def _is_product_name_only(sentence: str) -> bool:
         return False
     if not re.search(r"\d+\s*(GB|TB)", text):
         return False
-    # Any predicate or qualifier turns the line into a real sentence.
     return not _SENTENCE_WORD_RE.search(text)
 
 
@@ -863,17 +738,10 @@ def _cap_customer_reply(
     sentences: list[str] = []
     for para in paragraphs:
         sentences.extend(_split_sentences(para))
-    # The opener is dropped at sentence level: a filler apology often
-    # shares a paragraph with the condition that follows it.
     while sentences and _FILLER_OPENER_RE.match(sentences[0].strip()):
         sentences.pop(0)
-    # Commentary addressed to the reader ("Dưới đây là câu trả lời:")
-    # is not part of the message to the customer.
     sentences = [s for s in sentences if not _META_SENTENCE_RE.match(s.strip())]
-    # A bare product name is a heading, not a sentence.
     sentences = [s for s in sentences if not _is_product_name_only(s)]
-    # Procedure the customer did not ask for. A customer who DID ask
-    # about the refund or the payment keeps the answer.
     if not keep_procedure:
         sentences = [
             s for s in sentences if not _FORBIDDEN_PROCEDURE_RE.search(s)
@@ -889,7 +757,6 @@ def _cap_customer_reply(
 
     body = [s for s in sentences if s is not question]
     room = cap - 1
-    # Prefer the informative sentences, but keep their original order.
     ranked = sorted(
         range(len(body)), key=lambda i: (-_content_score(body[i]), i),
     )
@@ -912,8 +779,6 @@ def _requested_sentence_cap(source_query: str) -> int | None:
     return int(m.group(1)) if m else None
 
 
-#: The customer asked about the procedure itself, so the procedure
-#: belongs in the reply: dropping it would leave the question unanswered.
 _ASKED_PROCEDURE_RE = re.compile(
     r"(hoàn\s*tiền|tiền\s+hoàn|thời\s+gian\s+hoàn|thanh\s*toán\s+lại|"
     r"đăng\s*xuất|tài\s*khoản\s+(?:Google|iCloud|Samsung)|"
@@ -940,8 +805,6 @@ def _strip_refusal_preamble(paragraphs: list[str]) -> list[str]:
     first = paragraphs[0]
     if not _is_refusal(first):
         return paragraphs
-    # A refusal paragraph that also carries the answer (a quoted
-    # script after it) must not be dropped entirely.
     rest = "\n".join(paragraphs[1:])
     if rest.strip():
         return paragraphs[1:]
@@ -985,11 +848,6 @@ def _normalize_customer_reply(
         return text
 
     paragraphs = [p.strip() for p in re.split(r"\n{2,}", text) if p.strip()]
-    # A header sitting alone on its line would split one message into two
-    # fragments; drop it before de-duplication so the block it labelled
-    # merges back into a single copy. The variants the model reaches for
-    # ("Dưới đây là một lời nhắn trả lời khách hàng:") label the block
-    # just as well and must not reach the customer.
     paragraphs = [
         p for p in paragraphs
         if not re.match(
@@ -1006,11 +864,6 @@ def _normalize_customer_reply(
     paragraphs = _drop_leading_greeting(paragraphs)
     paragraphs = _drop_trailing_greeting(paragraphs)
 
-    # An explicit "tối đa N câu" in the request wins over the standing
-    # three-sentence cap of a customer reply. The standing cap applies to
-    # a FRESH reply only: a revision must keep the prior article's scope
-    # ("giữ nguyên thông tin"), so trimming it to three sentences would
-    # silently drop facts the Sales already approved.
     cap = _requested_sentence_cap(source_query)
     if cap:
         paragraphs = _enforce_sentence_cap(paragraphs, cap)
@@ -1029,12 +882,6 @@ def _normalize_customer_reply(
     return out or text.strip()
 
 
-#: A reply to an exchange question must state the POLICY CONDITION. The
-#: instruction asks for it, but the 8B model often answers with only the
-#: missing-information question ("Bạn cho em biết ngày mua nhé?") and
-#: leaves the Sales without the clause they must cite. The clause is
-#: taken from the approved policy document in the context, so the reply
-#: quotes the LIVE policy rather than a hardcoded one.
 def _ensure_policy_condition(
     paragraphs: list[str], context: str, source_query: str = "",
 ) -> list[str]:
@@ -1053,26 +900,16 @@ def _ensure_policy_condition(
     condition = _exchange_condition_sentence(clause)
     if not condition:
         return paragraphs
-    # An explicit shorter budget belongs to the revision turn, not to
-    # the three-sentence shape this function builds.
     cap = _requested_sentence_cap(source_query)
     if cap and cap < 3:
         return paragraphs
-    # The purchase date is asked for only when the customer did not
-    # give it; the fault symptoms are always asked for.
     if _date_already_given(source_query):
         need, closing = _NEED_SYMPTOM_SENTENCE, _QUESTION_SYMPTOM
     else:
         need, closing = _NEED_BOTH_SENTENCE, _QUESTION_BOTH
-    # The draft is replaced rather than patched: it states the
-    # condition in its own words, asks for only one of the two
-    # details, and adds the procedure the customer never asked for.
     return [condition, need, closing]
 
                                                                  
-#: generous — a 150–300 word Facebook post only needs 400–600 tokens,
-#: doubling the cap doubles the wait on a 4GB card. 700 covers both
-#: ``marketing_post`` and ``marketing_description`` comfortably.
 _NUM_PREDICT_BY_TYPE = {
     "customer_reply": 1200,
     "quote_email": 1200,
@@ -1081,9 +918,6 @@ _NUM_PREDICT_BY_TYPE = {
     "marketing_description": 700,
 }
 
-# ---------------------------------------------------------------------------
-# Public API
-# ---------------------------------------------------------------------------
 
 async def generate_content(
     user: dict[str, Any],
@@ -1111,7 +945,6 @@ async def generate_content(
     reload can replay it in the right order. A draft generated without
     one stays unlinked and is never guessed onto a conversation later.
     """
-    # ---- quote_email with figures: deterministic body + AI prose -----
     if content_type == "quote_email" and _quote_figures_complete(quote_figures):
         return await _generate_quote_email(
             user=user,
@@ -1125,7 +958,6 @@ async def generate_content(
 
     t_start = time.perf_counter()
 
-    # ---- 1. Build or load context ------------------------------------
     build = await _load_or_build_context(
         source_query=source_query,
         context_build_id=context_build_id,
@@ -1159,18 +991,11 @@ async def generate_content(
         created = await generated_contents_repo.create(doc)
         return _to_response(created, content_type)
 
-    # ---- 3. Compose prompt --------------------------------------------
     system_prompt = _build_system_prompt(tone, content_type)
     full_context = build.C or ""
     tone_label = _TONE_LABEL.get(tone, "thuyết phục")
 
-    # instruction template can take channel/tone placeholders
-    # for marketing types. The other three content types are kept
-    # without modifications.
     if content_type in _MARKETING_TYPES:
-        # ``channel`` is no longer referenced in the prompt. Older
-        # clients still send it; we just ignore it here so the AI
-        # focuses on product + topic + approved R-block specs.
         instruction = _INSTRUCTIONS[content_type].format(
             query=source_query,
             tone=tone_label,
@@ -1179,10 +1004,6 @@ async def generate_content(
         instruction = _INSTRUCTIONS.get(content_type, "").format(query=source_query)
     prompt = f"{system_prompt}\n\n[NGỮ CẢNH ĐÃ DUYỆT]\n{full_context}\n\n{instruction}"
 
-    # A follow-up like "rút gọn còn ba câu" edits the article already
-    # produced instead of writing a new one. The prior text is quoted as
-    # the thing to edit; BR-09 still applies, so a revision can never
-    # introduce a spec the R-block does not carry.
     prior = (previous_content or "").strip()
     if prior and content_type in _REVISION_TYPES:
         tone_rules = _tone_edit_guidance(tone)
@@ -1193,11 +1014,6 @@ async def generate_content(
             f"GIỌNG VĂN CỦA LƯỢT NÀY: {tone_label}\n"
             "- Sửa đúng bài trên theo yêu cầu, giữ nguyên sản phẩm, biến thể, "
             "số liệu và mọi điều kiện đã xác minh trong bài cũ.\n"
-            # An 8B model reads "trang trọng" as licence to enrich the
-            # reply, so a tone change added a full spec sheet that the
-            # original customer question never asked about. The edit is
-            # a REGISTER change, not a content change: state the same
-            # facts in the same scope, nothing added or dropped.
             "- CHỈ đổi cách diễn đạt và độ dài, KHÔNG đổi phạm vi nội dung: "
             "thông tin nào có trong bài cũ thì giữ, thông tin nào không có "
             "trong bài cũ thì KHÔNG được thêm vào — kể cả khi ngữ cảnh có "
@@ -1214,14 +1030,28 @@ async def generate_content(
             "không chào thêm ở cuối, không giải thích thêm."
         )
 
-    # ---- 4. Call LLM --------------------------------------------------
     num_predict = _NUM_PREDICT_BY_TYPE.get(content_type, 1200)
-    # Ratchet: outcome starts at FALLBACK; only an explicit
-    # successful LLM call + validator pass can promote to OK/CORRECTED.
-    # This prevents a failed LLM (ok=False, content="") from being
-    # reported as outcome=OK.
     outcome = "FALLBACK"
     validation_warnings: list[str] = []
+    from config.llm import OLLAMA_NUM_CTX
+    from core.local_tokenizer import LocalLlamaTokenizer
+    try:
+        prompt_tokens = LocalLlamaTokenizer.count(prompt)
+    except Exception:
+        prompt_tokens = None
+    if prompt_tokens is not None and prompt_tokens + num_predict > OLLAMA_NUM_CTX:
+        logger.warning(
+            "content prompt over budget: prompt_tokens=%s num_predict=%s limit=%s",
+            prompt_tokens, num_predict, OLLAMA_NUM_CTX,
+        )
+        return await _prompt_over_budget_response(
+            user=user, content_type=content_type, source_query=source_query,
+            tone=tone, selected_product_ids=selected_product_ids,
+            target_product_id=target_product_id, channel=channel,
+            context_build_id=str(getattr(build, "id", None) or context_build_id or ""),
+            conversation_id=conversation_id, t_start=t_start,
+            prompt_tokens=prompt_tokens, num_predict=num_predict,
+        )
     llm_result = await llm_gateway.ask(LLMRequest(
         prompt=prompt,
         model=None,
@@ -1231,7 +1061,6 @@ async def generate_content(
 
     latency_ms = int((time.perf_counter() - t_start) * 1000)
 
-    # Trace breadcrumb: what came back from the LLM gateway?
     logger.warning(
         "llm_result.ok=%s answer_len=%s "
         "prompt_tokens=%s completion_tokens=%s "
@@ -1251,7 +1080,6 @@ async def generate_content(
 
     if llm_result.ok:
         from services.context_assembly.orchestrator import ContextBuild
-        # extract F-block for validator
         import re
         f_match = re.search(
             r"\[SỰ KIỆN ĐÃ XÁC MINH\s*[-–—]\s*nguồn:([^\]]+)\]",
@@ -1264,10 +1092,6 @@ async def generate_content(
             end = (f_match.end() + end_match.start()) if end_match else len(full_context)
             f_block_text = full_context[start:end].strip()
 
-        # Resolve the product(s) this draft is about BEFORE the validator runs.
-        # The R-block can carry other models from the same family, so a
-        # spec belonging to a sibling model reads as "valid" unless the
-        # check is narrowed to the target product.
         merged_target_ids: list[str] = []
         if target_product_id:
             merged_target_ids.append(str(target_product_id))
@@ -1285,10 +1109,6 @@ async def generate_content(
             build, merged_target_ids or None,
         )
 
-        # The citations come from the segments the draft was actually
-        # written from. Passing an empty list reported "no source" for
-        # a draft that quotes the exchange policy — the warning was
-        # about the missing link, not about a missing source.
         citations = build_citations_from_segments(
             getattr(build, "segments", None),
         )
@@ -1305,27 +1125,10 @@ async def generate_content(
         if val.corrected_answer:
             corrected_answer = val.corrected_answer
         validation_warnings = list(val.warnings)
-        # ``val.findings`` is the canonical record of what was
-        # detected DURING the validator run — including spec scrub
-        # events whose original token was already replaced with
-        # the sentinel or the real value in ``corrected_answer``.
-        # The previous implementation re-scanned ``corrected_answer``
-        # and found nothing (the token was gone), so the history
-        # of "this fabrication was scrubbed" was lost. Persist
-        # the validator's findings directly so Sales sees what
-        # was rewritten; re-scanning the scrubbed text is kept
-        # only as a safety net for findings the validator missed
-        # entirely (e.g. facade phrases not anchored to a spec
-        # token).
         spec_findings_from_validator = [
             f for f in (val.findings or [])
             if f.rule == RULE_HALLUCINATED_SPEC
         ]
-        # Ratchet: only an explicit PASSTHROUGH promotes to OK.
-        # Validator states:
-        #   PASSTHROUGH -> OK         (no intervention needed)
-        #   CORRECTED   -> CORRECTED  (numeric/spec scrub applied)
-        #   FALLBACK    -> FALLBACK   (rule engine replaces LLM output)
         if val.outcome == "FALLBACK":
             outcome = "FALLBACK"
         elif val.outcome == "CORRECTED":
@@ -1333,28 +1136,11 @@ async def generate_content(
         elif val.outcome == "PASSTHROUGH":
             outcome = "OK"
         else:
-            # Unknown validator outcome — stay at FALLBACK.
             logger.warning(
                 "Unknown validator outcome=%r; staying FALLBACK.",
                 val.outcome,
             )
 
-        # spec hallucination check. There are TWO sources of truth:
-        #
-        #   1. ``val.findings`` (validator run on the raw LLM answer)
-        #      — captures every spec that was scrubbed or flagged,
-        #        BEFORE the answer text was rewritten. This is the
-        #        "history" of corrections and must NOT be lost.
-        #   2. The post-scrub dispatcher `_run_br09_spec_check` —
-        #        a safety net for findings the validator missed
-        #        (e.g. facade phrases the validator's regex didn't
-        #        recognise). Re-scanning the scrubbed text is
-        #        known to drop already-fixed items, so we ONLY
-        #        trust the finding list for the actual original
-        #        tokens.
-        #
-        # Both lists are merged and de-duplicated so the same
-        # finding is not surfaced twice (validator + safety-net).
         spec_warnings: list[str] = []
         if merged_target_ids:
             spec_warnings = _merge_spec_warnings(
@@ -1368,9 +1154,6 @@ async def generate_content(
                 target_variant_skus=pinned_variants or None,
             )
     else:
-        # LLM call did NOT succeed (timeout/connect/http/empty). Surface
-        # the gateway's error_class in ``warnings`` so the FE and the
-        # operator can see WHY the content is empty.
         validation_warnings = [f"llm_unavailable:{llm_result.error_class or 'unknown'}"]
         logger.warning(
             "LLM unavailable — forcing outcome=FALLBACK. "
@@ -1383,12 +1166,7 @@ async def generate_content(
                                                                     
                                                                  
     final_generated = llm_result.answer or ""
-    # A revision edits the article the Sales already approved, so the
-    # standing three-sentence cap of a fresh reply must not trim it.
     is_revision = bool((previous_content or "").strip())
-    # Customer reply: collapse a duplicated/headed/over-long draft into the
-    # single message the Sales will actually send. Runs AFTER validation so
-    # BR-09 has already judged the numbers, and never touches marketing.
     if content_type == "customer_reply" and final_generated.strip():
         final_generated = _normalize_customer_reply(
             final_generated, source_query=source_query, is_revision=is_revision,
@@ -1403,11 +1181,6 @@ async def generate_content(
             "outcome was OK with empty content_generated; forced FALLBACK.",
         )
 
-    # A draft that refuses the task is not a draft. The model declined
-    # the WRITING task itself, so the answer carries no product fact, no
-    # policy condition and no request for the missing details — nothing
-    # the Sales could send. It must never be recorded as a successful
-    # draft, and it is not a candidate for the Sales to edit either.
     if content_type == "customer_reply" and _is_refusal(final_generated):
         outcome = "FALLBACK"
         validation_warnings = list(validation_warnings) + [
@@ -1420,7 +1193,6 @@ async def generate_content(
         final_generated = ""
         corrected_answer = ""
 
-    # ---- 6. Persist ---------------------------------------------------
     doc = {
         "user_id": str(user.get("id") or user.get("_id") or ""),
         "user_role": user.get("role", ""),
@@ -1439,8 +1211,6 @@ async def generate_content(
             if (llm_result.ok and final_generated and content_type == "customer_reply")
             else (corrected_answer if (llm_result.ok and final_generated) else "")
         ),
-        # Links the draft to the chat it was written in, so a reload can
-        # replay it in place. Stays None when the caller sends no id.
         "conversation_id": conversation_id,
         "tone": tone,
         "context_build_id": str(build.id or ""),
@@ -1463,15 +1233,12 @@ async def _load_or_build_context(
 ):
     """Load a stored ContextBuild or build a fresh one."""
     if context_build_id:
-        # Try to load from messages collection (stored there by assistant.py)
         from repositories.messages import messages_repo
         row = await messages_repo.get_by_id(context_build_id)
         if row:
-            # Reconstruct minimal ContextBuild-like object
             from services.context_assembly.orchestrator import ContextBuild
                                                          
-            pass  # fall through to build_fresh
-        # Fall through to build fresh if not found
+            pass
     return await _build_fresh_context(source_query, selected_product_ids)
 
 async def _build_fresh_context(
@@ -1490,8 +1257,6 @@ async def _build_fresh_context(
     from services.context_assembly import ContextBuildOptions, build_context
     from services.context_assembly.orchestrator import SnapshotNotBuilt
 
-    # Build keyword hints from the target product names so the collector
-    # always surfaces the correct product in the R-block.
     product_keywords: list[str] | None = None
     if selected_product_ids:
         from repositories.products import product_repo
@@ -1520,8 +1285,6 @@ def _to_response(doc: dict[str, Any], content_type: str) -> dict[str, Any]:
     """Map a stored document to the API response shape."""
     generated = doc.get("content_generated") or ""
     final = doc.get("content_final")
-    # ``content`` in the response is whatever the client should render
-    # right now: the Sales-edited version if present, else the AI draft.
     content = final if final is not None else generated
     feedback = doc.get("feedback") or None
     feedback_rating = feedback.get("rating") if feedback else None
@@ -1537,27 +1300,52 @@ def _to_response(doc: dict[str, Any], content_type: str) -> dict[str, Any]:
         "completion_tokens": doc.get("completion_tokens"),
         "latency_ms": doc.get("latency_ms") or 0,
         "warnings": doc.get("warnings") or [],
-                                                        
-        # MarketingStudio can highlight individual hallucinations.
         "spec_warnings": doc.get("spec_warnings") or [],
         "snapshot_version": doc.get("snapshot_version") or 0,
         "outcome": doc.get("outcome") or "OK",
-        # echo the Rule Engine figures so the FE can show
-        # them alongside the prose and re-use them on PATCH.
         "quote_figures": doc.get("quote_figures") or None,
-        # Sales' thumbs rating ("" if a fresh draft). The FE uses this
-        # to restore the 👍 / 👎 state when the bubble is re-mounted
-        # (e.g. when navigating History → conversation and back).
         "feedback_rating": feedback_rating,
-        # Echoed so the FE knows which chat the draft belongs to and
-        # which tone produced it, without a second round trip.
         "conversation_id": doc.get("conversation_id"),
         "tone": doc.get("tone"),
     }
 
-# ---------------------------------------------------------------------------
-# spec-hallucination dispatcher.
-# ---------------------------------------------------------------------------
+
+async def _prompt_over_budget_response(
+    *, user: dict[str, Any], content_type: str, source_query: str,
+    tone: str, selected_product_ids: list[str] | None,
+    target_product_id: str | None, channel: str | None,
+    context_build_id: str, conversation_id: str | None,
+    t_start: float, prompt_tokens: int | None, num_predict: int,
+) -> dict[str, Any]:
+    """Persist a controlled over-budget draft instead of calling the LLM."""
+    latency_ms = int((time.perf_counter() - t_start) * 1000)
+    doc = {
+        "user_id": str(user.get("id") or user.get("_id") or ""),
+        "user_role": user.get("role", ""),
+        "content_type": content_type,
+        "title": None,
+        "source_query": source_query,
+        "source_product_ids": selected_product_ids or [],
+        "target_product_id": target_product_id,
+        "channel": channel,
+        "content_generated": "",
+        "content_final": None,
+        "conversation_id": conversation_id,
+        "tone": tone,
+        "context_build_id": context_build_id,
+        "model_used": None,
+        "prompt_tokens": prompt_tokens,
+        "completion_tokens": None,
+        "snapshot_version": 1,
+        "latency_ms": latency_ms,
+        "warnings": ["prompt_over_budget"],
+        "spec_warnings": [],
+        "outcome": "FALLBACK",
+    }
+    created = await generated_contents_repo.create(doc)
+    created["prompt_tokens"] = prompt_tokens
+    return _to_response(created, content_type)
+
 
 def _run_br09_spec_check(
     *,
@@ -1569,7 +1357,6 @@ def _run_br09_spec_check(
 ) -> list[str]:
 
 
-    # Lazy import to keep this module importable without the full
                                                                    
     from services.answer_validator import _detect_hallucinated_specs
 
@@ -1582,13 +1369,8 @@ def _run_br09_spec_check(
             if sp not in target_ids:
                 target_ids.append(sp)
 
-    # Scan the answer argument (which is the scrubbed corrected text when
-    # called from generate_content, or the raw answer in other contexts).
-    # Scanning the scrubbed text keeps spec_warnings in sync with
-    # content_final: if the validator replaced H2 with "[chưa có trong
-    # hệ thống]", we report the replacement, not the original fabrication.
     findings, _ = _detect_hallucinated_specs(
-        answer=answer,  # scrubbed corrected text
+        answer=answer,
         build=build,
         target_product_ids=target_ids or None,
         target_variant_skus=target_variant_skus or None,
@@ -1670,23 +1452,16 @@ def _merge_spec_warnings(
         selected_product_ids=selected_product_ids,
         target_variant_skus=target_variant_skus,
     )
-    # The safety net scans the SCRUBBED text. Findings are
-    # already strings; we treat them as new entries unless the
-    # same "<raw_value>" already came from the validator path.
     for line in safety_net:
         m = re.search(r"«([^»]+)»", line)
         token = (m.group(1).lower() if m else line.lower()).strip()
         if token in {k[0] for k in seen_keys}:
             continue
-        # Record the token so a follow-up pass cannot double-insert.
         seen_keys.add((token, "safety_net"))
         out.append(line)
     return out
 
 
-# ---------------------------------------------------------------------------
-# quote_email — Rule Engine numbers + AI prose only
-# ---------------------------------------------------------------------------
 
 _QUOTE_FIGURES_REQUIRED = (
     "unit_price_before_discount",
@@ -1784,6 +1559,65 @@ async def _generate_quote_email(
     )
 
     full_prompt = f"{system_prompt}\n\n{user_prompt}"
+
+    try:
+        from config.llm import OLLAMA_NUM_CTX as _QUOTE_CTX
+        from core.local_tokenizer import LocalLlamaTokenizer as _QUOTE_TOK
+        _quote_tokens = _QUOTE_TOK.count(full_prompt)
+    except Exception:
+        _quote_tokens = None
+    if _quote_tokens is not None and _quote_tokens + 180 > _QUOTE_CTX:
+        logger.warning(
+            "quote_email prompt over budget: prompt_tokens=%s limit=%s",
+            _quote_tokens, _QUOTE_CTX,
+        )
+        intro = DEFAULT_INTRO_VI
+        outro = DEFAULT_OUTRO_VI
+        final_text = assemble_full_text(intro, body_text, outro)
+        _over_warnings: list[str] = ["prompt_over_budget"]
+        _over_warnings.extend(validate_full_text(
+            final_text,
+            figures=QuoteFigures(
+                unit_price_before_discount=unit_price_before_discount,
+                discount_percent=discount_percent,
+                unit_price_after_discount=unit_price_after_discount,
+                total_price=total_price,
+            ),
+        ))
+        latency_ms = int((time.perf_counter() - t_start) * 1000)
+        doc = {
+            "user_id": str(user.get("id") or user.get("_id") or ""),
+            "user_role": user.get("role", ""),
+            "content_type": "quote_email",
+            "title": None,
+            "source_query": source_query,
+            "source_product_ids": selected_product_ids or [],
+            "target_product_id": target_product_id,
+            "channel": None,
+            "content_generated": final_text,
+            "content_final": None,
+            "context_build_id": context_build_id or "",
+            "model_used": None,
+            "prompt_tokens": _quote_tokens,
+            "completion_tokens": None,
+            "snapshot_version": policy_version or 1,
+            "latency_ms": latency_ms,
+            "warnings": _over_warnings,
+            "spec_warnings": [],
+            "outcome": "FALLBACK",
+            "quote_figures": {
+                "unit_price_before_discount": unit_price_before_discount,
+                "discount_percent": discount_percent,
+                "unit_price_after_discount": unit_price_after_discount,
+                "total_price": total_price,
+                "qty": qty,
+                "selected_tier": selected_tier,
+                "discount_policy_title": discount_policy_title,
+                "warranty_months": warranty_months,
+            },
+        }
+        created = await generated_contents_repo.create(doc)
+        return _to_response(created, "quote_email")
 
     llm_result = await llm_gateway.ask(LLMRequest(
         prompt=full_prompt,

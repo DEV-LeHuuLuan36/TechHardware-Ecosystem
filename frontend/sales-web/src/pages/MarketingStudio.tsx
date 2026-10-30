@@ -87,8 +87,6 @@ export const MarketingStudio: React.FC = () => {
   const [toast, setToast] = useState<string | null>(null);
   const [drafts, setDrafts] = useState<DraftItem[]>([]);
 
-  // The marketing studio uses a single slot — Marketing is its own
-  // chế độ so a run here stays alive across remounts.
   const slot = useRunSlot(RUN_SLOT_KEYS.marketing);
   const actions = useRunActions();
   const isSlotRunning = slot.inProgress;
@@ -101,7 +99,6 @@ export const MarketingStudio: React.FC = () => {
         setProducts((res.data.items || []) as ProductOption[]);
         setExcluded((res.data.excluded || null) as ExcludedCounts | null);
       } catch {
-        // Non-blocking — picker will just be empty.
       } finally {
         setProductsLoading(false);
       }
@@ -128,7 +125,6 @@ export const MarketingStudio: React.FC = () => {
       );
       setDrafts(items);
     } catch {
-      // Silent — list failure is non-blocking.
     }
   }
 
@@ -238,10 +234,6 @@ export const MarketingStudio: React.FC = () => {
     setGeneratedSnapshot(d.content_generated);
     setEditableContent(d.content_final || d.content_generated);
     setSpecWarnings(d.spec_warnings || []);
-    // source_query is the AI prompt that was actually sent — we
-    // split it back into product-name + topic for the user. The
-    // picker re-loads by product name match; if the product is no
-    // longer eligible it stays as text-only on the right pane.
     const sq = d.source_query || '';
     const dash = sq.indexOf(' — ');
     if (dash > 0) {
@@ -307,7 +299,7 @@ export const MarketingStudio: React.FC = () => {
       )}
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        {/* ===== LEFT: input form ===== */}
+        {}
         <div className="space-y-4 bg-slate-900/40 border border-slate-800 rounded-xl p-5">
           <div>
             <label className="block text-xs uppercase tracking-wide text-slate-400 mb-2">
@@ -422,7 +414,7 @@ export const MarketingStudio: React.FC = () => {
           </div>
         </div>
 
-        {/* ===== RIGHT: editable result ===== */}
+        {}
         <div className="space-y-4">
           <div className="space-y-3 bg-slate-900/40 border border-slate-800 rounded-xl p-5">
             <div className="flex items-center justify-between">
@@ -471,7 +463,7 @@ export const MarketingStudio: React.FC = () => {
         </div>
       </div>
 
-      {/* ===== Drafts list ===== */}
+      {}
       <section className="space-y-3">
         <h2 className="text-sm font-semibold text-slate-200 uppercase tracking-wide">
           {t('marketingStudio.recentTitle')}

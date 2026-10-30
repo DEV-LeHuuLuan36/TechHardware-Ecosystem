@@ -40,9 +40,6 @@ from services.conversation_state import (
 logger = logging.getLogger(__name__)
 
 
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
 
 
 def _norm_storage(s: Optional[str]) -> str:
@@ -103,9 +100,6 @@ def _storage_variants_match(variant_storage: Optional[str], target: Optional[str
     return False
 
 
-# ---------------------------------------------------------------------------
-# Decision data-class
-# ---------------------------------------------------------------------------
 
 
 @dataclass
@@ -113,12 +107,9 @@ class ClarificationDecision:
     needs_clarification: bool = False
     product_id: str = ""
     product_name: str = ""
-    field_name: str = ""                  # "storage" | "color" | "ram" | "variant"
+    field_name: str = ""
     reason: str = ""
     candidates: List[Dict[str, Any]] = field(default_factory=list)
-    # True when the user named a storage that does NOT exist on the
-    # product. The orchestrator can render the candidates list to
-    # let the user re-pick without the bot having invented a SKU.
     is_no_match: bool = False
 
     def to_legacy(self) -> ClarificationNeed:
@@ -136,9 +127,6 @@ class ClarificationDecision:
         )
 
 
-# ---------------------------------------------------------------------------
-# Public API
-# ---------------------------------------------------------------------------
 
 
 def decide(
@@ -194,7 +182,6 @@ def decide(
     if not variants:
         return ClarificationDecision()
 
-    # 0) Already-confirmed attributes short-circuit the question.
     storage_set = [s for s in (storage or []) if s]
     if not storage_set and confirmed_storage:
         storage_set = [confirmed_storage]
@@ -211,11 +198,6 @@ def decide(
         if v.get("storage") and v.get("storage") != "—"
     })
 
-    # 1) Only one storage in the catalogue AND the user did not
-    #    name any other attribute → confirm the single variant.
-    #    Master context §4 example: iPhone 16 Pro Max has only the
-    #    256GB variant; we MUST still ask "Bạn muốn hỏi giá bản
-    #    256GB đang có?" instead of silently quoting it.
     if len(storages) <= 1 and not color_set and not storage_set:
         return ClarificationDecision(
             needs_clarification=True,
@@ -229,7 +211,6 @@ def decide(
             candidates=variants,
         )
 
-    # 2) User named a storage → validate it exists.
     if storage_set:
         wanted_norm = {_norm_storage(s) for s in storage_set}
         wanted_norm = {w for w in wanted_norm if w}
@@ -267,7 +248,6 @@ def decide(
                 is_no_match=True,
             )
 
-        # Multiple prices / colours remain → ask the remaining one.
         same_prices = {
             float(v.get("price"))
             for v in same_storage
@@ -308,8 +288,6 @@ def decide(
                 )
         return ClarificationDecision()
 
-    # 3) No storage mentioned AND the catalogue has multiple
-    #    distinct storages → ask.
     return ClarificationDecision(
         needs_clarification=True,
         product_id=product_id,

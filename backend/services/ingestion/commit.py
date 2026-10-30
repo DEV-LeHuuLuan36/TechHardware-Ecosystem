@@ -37,13 +37,11 @@ async def commit_products(
             f"commit_products called with kind={payload.kind!r}"
         )
 
-    # --- 1. Validate every category_slug exists (commit-time only). -------
     slug_to_id: Dict[str, str] = {}
     detail: List[Dict[str, Any]] = []
     skipped = 0
     updated = 0
 
-    # Pre-resolve all referenced categories in one round trip each.
     for row in payload.products:
         if row.category_slug not in slug_to_id:
             cat = await category_repo.get_by_slug(row.category_slug)
@@ -57,7 +55,6 @@ async def commit_products(
                 continue
             slug_to_id[row.category_slug] = cat["id"]
 
-    # Group rows by sku for idempotent merging.
     by_sku: Dict[str, List[Any]] = {}
     for row in payload.products:
         if row.sku not in {d["sku"] for d in detail if d.get("status") == "skipped"}:
@@ -74,7 +71,6 @@ async def commit_products(
             skipped += 1
             continue
 
-        # Variants list (deduplicated by variant_sku)
         variants_by_key: Dict[str, Dict[str, Any]] = {}
         warranty: Optional[Dict[str, Any]] = None
         accessory_fits: List[str] = []
@@ -180,7 +176,6 @@ async def commit_document(
             raise IngestionCommitError(
                 "Only SYSTEM_ADMIN may decide='approve' during ingestion"
             )
-        # submit → approve (lifecycle stays uniform)
         await document_lifecycle_service.submit_for_approval(
             document_id=document_id,
             version_id=version_id,

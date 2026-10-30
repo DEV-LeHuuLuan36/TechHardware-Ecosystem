@@ -39,9 +39,6 @@ from services.docx_versions import docx_session_service
 router = APIRouter(prefix="/knowledge-base", tags=["knowledge-base"])
 
 
-# ---------------------------------------------------------------------------
-# Overview
-# ---------------------------------------------------------------------------
 @router.get("/overview")
 async def kb_overview(
     _user: dict = Depends(require_role(
@@ -57,7 +54,6 @@ async def kb_overview(
     included_docs = snapshot.get("included_doc_versions", []) if snapshot else []
     included_policies = snapshot.get("included_policy_versions", []) if snapshot else []
 
-    # Doc classification by scope/kind field on document_versions.
     doc_breakdown: Dict[str, int] = {"guide": 0, "policy": 0, "other": 0}
     if included_docs:
         ids = [d.get("version_id") for d in included_docs if d.get("version_id")]
@@ -74,7 +70,6 @@ async def kb_overview(
                 kind = (row.get("kind") or "other").lower()
                 doc_breakdown[kind] = doc_breakdown.get(kind, 0) + 1
 
-    # Product counts grouped by category_id.
     product_pipeline = [
         {"$match": {}},
         {"$group": {"_id": "$category_id", "count": {"$sum": 1}}},
@@ -90,10 +85,6 @@ async def kb_overview(
     async for row in db["products"].aggregate(product_pipeline):
         products_by_category[str(row.get("_id") or "unknown")] = int(row.get("count") or 0)
 
-    # Resolve category slugs to display names so the FE can render
-    # "Điện thoại" instead of "phone". Categories live in a separate
-    # collection; the slug is the same value ``products.category_id``
-    # stores, so a single lookup per distinct id is enough.
     category_names: Dict[str, str] = {}
     if products_by_category:
         async for cat in db["categories"].find(
@@ -110,7 +101,6 @@ async def kb_overview(
             "count": count,
         }
 
-    # Exclusions: superseded / rejected docs + drafts.
     excluded_docs: List[Dict[str, Any]] = []
     async for v in db["document_versions"].find(
         {"status": {"$in": ["Superseded", "Rejected", "Draft", "PendingApproval"]}},
@@ -220,9 +210,6 @@ def _exclusion_reason(doc: Dict[str, Any]) -> str:
     return status or "Không xác định"
 
 
-# ---------------------------------------------------------------------------
-# Capacity
-# ---------------------------------------------------------------------------
 @router.get("/capacity")
 async def kb_capacity(
     _user: dict = Depends(require_role(
@@ -233,18 +220,11 @@ async def kb_capacity(
     snapshot = await knowledge_snapshot_repo.get_latest()
     total_tokens = int(snapshot.get("total_tokens") or 0) if snapshot else 0
 
-    # The model's hard ceiling for Llama 3.1 8B is 128K tokens. The
-    # real per-call ceiling is the configured ``OLLAMA_NUM_CTX`` (16K
-    # by default). Surface both so the FE can draw a meaningful bar.
     model_max = 131072
     configured = OLLAMA_NUM_CTX
     usage_pct = round(100.0 * total_tokens / max(configured, 1), 1)
     warning = usage_pct >= 90.0
 
-    # Predict the next build mode by re-running the budgeter on a
-    # lightweight probe. We don't actually need to re-tokenise the
-    # corpus — a deterministic projection from total_tokens is
-    # sufficient and matches what the orchestrator picks in practice.
     if total_tokens <= B_EFF:
         predicted_mode = "FULL_CONTEXT"
     else:
@@ -264,9 +244,6 @@ async def kb_capacity(
     }
 
 
-# ---------------------------------------------------------------------------
-# Rebuild
-# ---------------------------------------------------------------------------
 @router.post("/rebuild")
 async def kb_rebuild(
     _actor: dict = Depends(require_role(Role.PRODUCT_ADMIN, Role.SYSTEM_ADMIN)),
@@ -283,9 +260,6 @@ async def kb_rebuild(
     }
 
 
-# ---------------------------------------------------------------------------
-# Preview context (no LLM)
-# ---------------------------------------------------------------------------
 class PreviewContextBody(BaseModel):
     query: str
     qty: Optional[int] = 1

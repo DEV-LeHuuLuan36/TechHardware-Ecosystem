@@ -5,10 +5,8 @@ from __future__ import annotations
 
 from core.config import settings
 
-#: Context window sent to Ollama. Configurable via OLLAMA_NUM_CTX env var.
 OLLAMA_NUM_CTX: int = int(settings.OLLAMA_NUM_CTX)
 
-#: Reserve for system prompt + completion. Fixed by the design doc.
 R_RESERVE: int = 2500
 
                                                                   

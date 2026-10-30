@@ -74,9 +74,6 @@ from .guard import GuardVerdict, evaluate as evaluate_guard
 logger = logging.getLogger(__name__)
 
 
-# ---------------------------------------------------------------------------
-# Data classes — the public contract the route layer consumes
-# ---------------------------------------------------------------------------
 
 
 @dataclass
@@ -84,7 +81,7 @@ class PreparedTurn:
     """Everything the route layer needs to decide what to do
     with a turn, produced by :func:`prepare_turn`."""
 
-    status: str  # "ok" | "no_data" | "greeting" | "overview" | "clarification" | "snapshot_missing" | "budget_exceeded"
+    status: str
     conversation_id: str
     state: ConversationState
     intent_set: IntentSet
@@ -113,8 +110,8 @@ class AnswerEnvelope:
     onto either ``AssistantAskResponse`` (JSON) or the SSE
     ``final`` frame."""
 
-    outcome: str  # "OK" | "CORRECTED" | "FALLBACK" | "NEEDS_CLARIFICATION" | "NO_DATA" | "REFUSE"
-    mode: str     # "FULL_CONTEXT" | "DOS_RAG" | "FALLBACK" | "NO_DATA"
+    outcome: str
+    mode: str
     answer: str
     citations: List[Dict[str, Any]] = field(default_factory=list)
     context_build_id: str = "unknown"
@@ -131,9 +128,6 @@ class AnswerEnvelope:
     request_id: Optional[str] = None
 
 
-# ---------------------------------------------------------------------------
-# Stage 0 — load / create the per-conversation state
-# ---------------------------------------------------------------------------
 
 
 async def _load_or_create_state(
@@ -155,9 +149,6 @@ async def _load_or_create_state(
     return state
 
 
-# ---------------------------------------------------------------------------
-# Public entry: prepare_turn
-# ---------------------------------------------------------------------------
 
 
 async def prepare_turn(
@@ -179,20 +170,14 @@ async def prepare_turn(
         conversation_id=conversation_id, user=user,
     )
 
-    # Stage 1 — intent classification
     intent_set = classify(query or "")
     smalltalk = cross_check_with_classifier(query or "", intent_set)
 
-    # Stage 2 — follow-up resolution
     followup_resolution = await resolve_followup(
         state=state, raw_query=query or "",
     )
 
-    # Stage 3 — smalltalk short-circuit (only when there is NO
-    # other intent besides greeting / gratitude).
     if smalltalk.is_pure and intent_set.is_pure_smalltalk:
-        # Preserve the active product state — the user may have
-        # just said "thanks" mid-quote.
         latency_ms = int((time.perf_counter() - t0) * 1000)
         await _safe_update_state(
             state=state,
@@ -219,7 +204,6 @@ async def prepare_turn(
             latency_ms=latency_ms,
         )
 
-    # Stage 4 — overview short-circuit
     if intent_set.has(TurnIntent.COUNT_OVERVIEW) and not intent_set.has_product_signal:
         ov = await summary()
         ov_text = render_summary_text(ov)
@@ -246,9 +230,6 @@ async def prepare_turn(
             latency_ms=latency_ms,
         )
 
-    # Stage 5 — assemble the effective query (inject resolved
-    # storage + active product name when the follow-up resolver
-    # was successful).
     effective_query = query or ""
     if followup_resolution.get("resolved"):
         if followup_resolution.get("storage_override"):
@@ -269,7 +250,6 @@ async def prepare_turn(
                 ):
                     effective_query = f"{effective_query} {t}"
 
-    # Stage 6 — build the context.
     product_keywords_override = list(product_keywords or [])
     if followup_resolution.get("resolved") and followup_resolution.get("active_product_id"):
         pid = followup_resolution["active_product_id"]
@@ -339,20 +319,7 @@ async def prepare_turn(
             latency_ms=int((time.perf_counter() - t0) * 1000),
         )
 
-    # Stage 6.5 — code-based budget lock.
-    # The user named a price range and the collector's R-block came
-    # back empty because no keyword-matched product had a variant
-    # inside that range. The LLM is NEVER called here: we render a
-    # deterministic answer that names the user's brand/category
-    # constraint and tells them no product exists in that budget.
-    # This prevents the failure mode where the LLM reads the
-    # full-context C-block, sees an out-of-budget product, and
-    # suggests it anyway. (Master context §5.)
     if bool(getattr(build, "budget_no_match", False)):
-        # Build a short answer that ONLY mentions the brand /
-        # category / price range the user named. No specific
-        # product, no price, no spec. State the gap; let the user
-        # widen the budget or pick another brand.
         ents = extract_entities(effective_query)
         brand = ""
         if primary_product is None:
@@ -361,8 +328,6 @@ async def prepare_turn(
                     continue
                 seg_title = getattr(seg, "title", None) or ""
                 seg_brand = getattr(seg, "title", None) or ""
-                # The R-block was empty so this branch is unlikely
-                # to fire, but keep a sane fallback.
                 brand = seg_brand or seg_title
                 break
         budget_text = ""
@@ -408,7 +373,6 @@ async def prepare_turn(
             latency_ms=latency_ms,
         )
 
-    # Stage 7 — clarification check.
     entities = extract_entities(effective_query)
     intent_pricing = IntentKind.PRICING in entities.intents
     primary_product: Optional[Dict[str, Any]] = None
@@ -436,16 +400,6 @@ async def prepare_turn(
         confirmed_color=state.confirmed_color,
     )
 
-    # When the user is doing a follow-up price question on the same
-    # already-active product, skip the storage-clarification short-circuit
-    # so the LLM can answer directly with the price (e.g. "giá 8tr à?").
-    # IMPORTANT: only skip when the user actually CONFIRMED a variant in
-    # a prior turn (``confirmed_storage`` is set). If the bot only
-    # PROPOSED a variant and the user said "giá 8tr à?", the question is
-    # a confirmation/clarification, not an agreement. Without this guard
-    # the pipeline would skip the variant check on a fresh product, and
-    # the LLM would quote a price for whichever variant happens to be
-    # first in the catalogue.
     skip_clarification = (
         clarification.needs_clarification
         and intent_pricing
@@ -488,7 +442,6 @@ async def prepare_turn(
             latency_ms=latency_ms,
         )
 
-    # Stage 8 — split prompt into system + user halves.
     system_rules, user_content = split_system_and_prompt(build.C)
     f_block_text = _extract_f_block(build.C)
 
@@ -513,9 +466,6 @@ async def prepare_turn(
     )
 
 
-# ---------------------------------------------------------------------------
-# Public entry: answer_turn
-# ---------------------------------------------------------------------------
 
 
 async def answer_turn(
@@ -550,10 +500,6 @@ async def answer_turn(
         "Dữ liệu đã tra cứu được hiển thị bên dưới."
     )
 
-    # Code-based budget lock — the orchestrator already rendered a
-    # deterministic answer. We surface it as NO_DATA so the FE
-    # shows a banner instead of treating the missing-budget as a
-    # bot failure. The LLM is NEVER called on this branch.
     if prepared.status == "budget_no_match":
         envelope = AnswerEnvelope(
             outcome="NO_DATA",
@@ -640,7 +586,6 @@ async def answer_turn(
 
     citations = _build_citations(prepared)
 
-    # Update state.
     await _safe_update_state(
         state=prepared.state,
         raw_query=query or "",
@@ -677,9 +622,6 @@ async def answer_turn(
     )
 
 
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
 
 
 async def _safe_update_state(**kwargs) -> None:

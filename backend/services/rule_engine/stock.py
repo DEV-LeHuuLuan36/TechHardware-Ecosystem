@@ -37,18 +37,15 @@ def check_stock_sufficient(
     target = _variant_or_product(product, variant_sku)
     stock = target.get("stock_qty")
     if stock is None:
-        # If we landed on the product-level dict, fall back to its first
-        # variant (most products carry stock_qty there).
         if target is product:
             for v in product.get("variants") or []:
                 if isinstance(v, dict) and "stock_qty" in v:
                     stock = v.get("stock_qty")
                     break
     if stock is None:
-        # Legacy scalar ``stock`` field fallback.
         stock = target.get("stock", 0)
         if stock == 0 and target.get("stock") is None:
-            return None  # genuinely no stock info → can't conclude
+            return None
     try:
         stock = int(stock)
     except (TypeError, ValueError):

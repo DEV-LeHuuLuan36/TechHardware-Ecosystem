@@ -4,13 +4,10 @@ from typing import Any, Dict, List, Literal, Optional
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, model_validator
 
 
-# ================= AUTH & USER =================
 class UserBase(BaseModel):
     username: str
     email: EmailStr
     full_name: str | None = None
-    # Role must be one of Role.* values (see core/rbac.py).
-    # Default SALES is the lowest-privilege role; admin must assign higher.
     role: str = "SALES"
 
 class UserCreate(UserBase):
@@ -19,12 +16,6 @@ class UserCreate(UserBase):
 class UserLogin(BaseModel):
     username: str
     password: str
-    # When true the backend mints a long-lived access token so the FE
-    # can restore the session after the browser is closed. The FE must
-    # still hold the token in JS-readable storage; the backend only
-    # controls the *lifetime* of the token, not where the FE stores it.
-    # Default = short session (settings.JWT_EXPIRE_MINUTES), i.e. the
-    # behaviour the existing API contract has always shipped.
     remember: bool = False
 
 class UserResponse(UserBase):
@@ -58,12 +49,10 @@ class UserUpdateRole(BaseModel):
 
                                                                
                                                           
-# approval_records, audit_logs) are read via these response models
-# and written via small request models (ApprovalDecision, ExpireRequest).
 
 class DocumentBase(BaseModel):
     title: str
-    file_type: str  # "pdf" | "docx" | "txt" | "md"
+    file_type: str
     group_id: str | None = None
 
 
@@ -78,9 +67,6 @@ class DocumentResponse(DocumentBase):
     created_at: datetime
     latest_version_no: int = 0
     latest_status: str = "Draft"
-    # Per-version metadata that the operator UI surfaces in the
-    # documents list (kind/scope/session). Older rows may not carry
-    # these so the FE falls back to "Khác" / blank.
     kind: str | None = None
     scope: str | None = None
     docx_session_id: str | None = None
@@ -129,8 +115,6 @@ class VersionDiffResponse(BaseModel):
     v2_status: str
     added_lines: int
     removed_lines: int
-    # Old side: lines from v1, prefix '-' for removed
-    # New side: lines from v2, prefix '+' for added
     diff: str
 
 
@@ -156,7 +140,6 @@ class AuditLogResponse(BaseModel):
     details: dict[str, Any] = Field(default_factory=dict)
     created_at: datetime
 
-# ================= CATEGORY =================
 class CategoryBase(BaseModel):
     name: str
     slug: str
@@ -178,15 +161,6 @@ class CategoryResponse(CategoryBase):
     id: str
     product_count: int | None = 0
 
-# ================= PRODUCT =================
-# switched domain from PC components to finished consumer
-# electronics. Replaced (socket, ram_type, tdp_watt, form_factor,
-# compatibility_tags, scalar price/stock, warranty_months) with:
-#   model_family  — groups variants of the same device model
-#   variants[]    — one row per (storage, color, region) combo
-#   accessory_fits[] — list of model_family this accessory is compatible with
-#   warranty{}    — months + official/imported type + conditions_doc_id
-#   specs[]       — structured spec entries (key/value/unit/normalized)
                                                                        
 from typing import List as _List
 
@@ -195,16 +169,9 @@ class VariantSpec(BaseModel):
     variant_sku: str = Field(..., description="Unique variant SKU: STORAGE-COLOR-REGION")
     storage: str | None = None
     color: str | None = None
-    region: str | None = None  # "VN" | "US" | "JP" | ...
+    region: str | None = None
     price: float = Field(..., ge=0)
     stock_qty: int = Field(..., ge=0)
-    # Relative path to the variant's image (legacy field kept for
-    # back-compat with manual product edits). The catalogue image
-    # surface is the product-level ``thumbnail`` / ``images[]``;
-    # this field is exposed verbatim so the FE can show per-variant
-    # tiles when an operator assigned a unique picture. Values use
-    # forward slashes regardless of platform so the same row works
-    # on Windows (server) and the FE host.
     image_url: str | None = None
 
 
@@ -228,7 +195,6 @@ class ProductBase(BaseModel):
     brand: str
     sku: str = Field(..., description="BR-04: unique SKU at the model level")
     model_family: str = Field(..., description="e.g. 'iPhone 18 Pro', 'Galaxy S26'")
-    # a Discontinued product MUST NOT be suggested for new quotes.
     status: Literal["Active", "Discontinued"] = "Active"
     variants: list[VariantSpec] = Field(default_factory=list)
     accessory_fits: list[str] = Field(
@@ -276,25 +242,17 @@ class ProductResponse(ProductBase):
     rating: float = 5.0
     review_count: int = 0
     created_at: datetime | None = None
-    # The id of the DOCX session whose apply step last set this
-    # product's ``current_session_id``. The FE uses this value to
-    # decide whether the row belongs to the currently-approved
-    # session ("Thuộc phiên hiện tại" vs "Không thuộc phiên hiện
-    # tại") — without it every product would render as
-    # out-of-session because the comparison short-circuited on
-    # ``undefined``.
     current_session_id: str | None = None
 
-# ================= COMPATIBILITY =================
 class BuildItem(BaseModel):
-    category: str  # "cpu", "motherboard", "ram", "gpu", "psu", "storage", "case", "cooling"
+    category: str
     product_id: str
 
 class CompatibilityCheckRequest(BaseModel):
     items: list[BuildItem]
 
 class CompatibilityIssue(BaseModel):
-    level: str  # "error", "warning", "info"
+    level: str
     component_a: str
     component_b: str
     message: str
@@ -306,7 +264,6 @@ class CompatibilityCheckResponse(BaseModel):
     issues: list[CompatibilityIssue] = []
     total_price: float = 0.0
 
-# ================= PRICING =================
 class PricingPolicyBase(BaseModel):
     name: str
     category_id: str | None = None
@@ -323,16 +280,6 @@ class PricingPolicyResponse(PricingPolicyBase):
     id: str
 
                                                                       
-# introduces three new collections: price_lists, discount_policies,
-# discount_tiers.  The legacy PricingPolicy* schemas above are kept for
-# backward compatibility with existing adapters and are NOT used by new
-# endpoints.
-#
-# Policy lifecycle:  Draft → PendingApproval → Approved | Rejected
-#                    Approved → Superseded (newer policy approved) | Expired
-# full scope overlap + time overlap → auto-supersede
-# partial scope overlap + time overlap → HTTP 409 block
-# only Approved + within [effective_from, effective_to] is live
 
 
 class DiscountTierSchema(BaseModel):
@@ -434,10 +381,9 @@ class PolicyOverlapWarning(BaseModel):
     surface a confirmation dialog."""
     superseded_policy_id: str
     superseded_policy_title: str
-    reason: str  # "full_scope_overlap" | "partial_scope_overlap"
+    reason: str
 
 
-# ================= KNOWLEDGE BASE =================
 class KnowledgeGroupCreate(BaseModel):
     name: str
     description: str | None = None
@@ -447,9 +393,6 @@ class KnowledgeGroupResponse(BaseModel):
     name: str
     description: str | None = None
     document_count: int = 0
-    # ``created_at`` was added later than the first knowledge-group
-    # row, so legacy rows can have it absent. Optional keeps the API
-    # contract the same while letting older groups still surface.
     created_at: datetime | None = None
 
 class KnowledgePromptCreate(BaseModel):
@@ -502,21 +445,20 @@ class KnowledgeSnapshotVersionsResponse(BaseModel):
     latest: int | None = None
 
 
-# ================= AI ASSISTANT =================
 class AIChatMessage(BaseModel):
-    role: str  # "user", "assistant", "system"
+    role: str
     content: str
 
 class AIChatRequest(BaseModel):
     messages: list[AIChatMessage] | None = None
     message: str | None = None
-    mode: str | None = "qa"  # "qa", "customer_reply", "sales_script", "marketing_content"
-    context_type: str | None = "hardware_advisor"  # "hardware_advisor", "build_pc", "troubleshoot"
+    mode: str | None = "qa"
+    context_type: str | None = "hardware_advisor"
     selected_product_ids: list[str] | None = []
 
 class CustomerReplyRequest(BaseModel):
     customer_query: str
-    tone: str | None = "professional"  # "professional", "friendly", "concise"
+    tone: str | None = "professional"
     selected_product_ids: list[str] | None = []
 
 class SalesScriptRequest(BaseModel):
@@ -539,14 +481,9 @@ class AIChatResponse(BaseModel):
 
 
                                                           
-# Public contract for ``POST /api/v1/assistant/ask``. Response shape
-# mirrors ``contracts/assistant_ask_response.schema.json`` so the FE
-# CitationPanel and History pages consume the JSON verbatim.
 from typing import Literal as _Literal
 
-#: Outcome of an assistant ask. Frozen by the contract schema.
 AssistantOutcome = _Literal["OK", "NO_DATA", "FALLBACK", "CORRECTED", "NEEDS_CLARIFICATION"]
-#: Build mode used for this ask. Mirrors ContextBuild.mode.
 AssistantMode = _Literal["FULL_CONTEXT", "DOS_RAG", "FALLBACK"]
 
 
@@ -556,17 +493,12 @@ class AssistantAskRequest(BaseModel):
     query: str = Field(..., min_length=1, max_length=4000)
     qty: int = Field(default=1, ge=1, le=10_000)
     product_keywords: list[str] | None = None
-    #: Mode override for the assistant UI. ``assistant`` is the default
-    #: sales-copilot path; ``qa`` keeps the legacy behaviour. The endpoint
-    #: currently treats both the same way — kept for future branching.
     mode: _Literal["assistant", "qa"] | None = "assistant"
-    #: Stateful conversation id (UUID hex). When present the backend
-    #: loads the per-conversation state (active product, pending
-    #: clarification, confirmed variant attributes) and uses it to
-    #: interpret follow-ups like "bao nhiêu GB?" / "256" / "còn
-    #: hàng không?". The FE should generate this once per chat
-    #: session and keep reusing it across retries; missing/empty
-    #: value opens a fresh conversation and resets the state.
+    tone: _Literal["friendly", "formal", "concise"] | None = "friendly"
+    selected_variant_sku: str | None = Field(default=None, max_length=64)
+    selected_storage: str | None = Field(default=None, max_length=32)
+    selected_color: str | None = Field(default=None, max_length=64)
+    selected_product_id: str | None = Field(default=None, max_length=64)
     conversation_id: str | None = Field(
         default=None,
         max_length=64,
@@ -575,15 +507,6 @@ class AssistantAskRequest(BaseModel):
         "turns. The backend will create the row on the first call "
         "and return it in every response.",
     )
-    #: request id supplied by the client (UUID hex) to identify a
-    #: single turn across retries. The same triple
-    #: (user_id, conversation_id, request_id) MUST NOT produce two
-    #: messages or two Ollama calls: a retry is short-circuited and
-    #: the previously persisted assistant message is returned. When
-    #: omitted, the backend generates one and surfaces it on every
-    #: event (``meta.request_id``, ``final.request_id``,
-    #: ``error.request_id``). Max 64 chars; do not include
-    #: secrets / PII.
     request_id: str | None = Field(
         default=None,
         max_length=64,
@@ -602,10 +525,6 @@ class AssistantCitation(BaseModel):
     snippet_ref: str | None = None
     excerpt: str | None = None
                                                                         
-    #: was grounded on. Set when the DOS_RAG branch produces multiple
-    #: chunks from the same (source_type, source_id, version_no). Null
-    #: when the source contributed a single chunk (the canonical case
-    #: for products and policies, which have one chunk each).
     segment_count: int | None = None
 
 
@@ -629,31 +548,12 @@ class AssistantAskResponse(BaseModel):
     warnings: list[str] = Field(default_factory=list)
     recommended_products: list[dict[str, Any]] = Field(default_factory=list)
     corrected_fields: list[dict[str, Any]] | None = None
-    #: Echoes the conversation_id the assistant used. When the request
-    #: omitted it, the backend generates one and returns it here so the
-    #: FE can persist it and reuse it on the next turn.
     conversation_id: str | None = None
-    #: When the user asked a price question without enough information
-    #: to pin a single variant, this carries the list of candidate
-    #: variants the FE should render as a chooser. ``field`` is the
-    #: attribute the bot is asking about (``storage`` / ``color`` /
-    #: ``variant``). When ``needs_clarification`` is True the FE
-    #: MUST NOT display the ``answer`` field as a price — the
-    #: answer is a clarification prompt, not a quote.
     needs_clarification: dict[str, Any] | None = None
 
     model_config = ConfigDict(exclude_none=True)
 
 
-# ``citations`` is typed as ``List[Dict[str, Any]]`` (not
-# ``List[AssistantCitationDetail]``) because the model is defined
-# before ``AssistantCitationDetail`` and Python can't resolve the
-# forward reference at class-creation time. The dict shape is
-# enforced by the JSON Schema contract and the type-checked callers
-# in ``backend/api/v1/assistant.py`` — they pass
-# ``AssistantCitationDetail`` instances which pydantic serialises
-# via ``model_dump``. Move this class below AssistantCitationDetail
-# and switch the field type back if you need stricter typing here.
 
 
                                                                  
@@ -663,8 +563,8 @@ class AssistantCitationDetail(AssistantCitation):
 
     title: str | None = None
     approved_at: str | None = None
-    source_label: str | None = None  # human-friendly display name
-    excerpt: str | None = None        # preview / tier summary for policy citations
+    source_label: str | None = None
+    excerpt: str | None = None
 
 
 class AssistantCitationsResponse(BaseModel):
@@ -695,7 +595,6 @@ class FeedbackResponse(BaseModel):
     message_id: str = Field(..., min_length=1)
 
 
-# ================= HEALTH =================
 class HealthResponse(BaseModel):
     status: str
     database: str
@@ -704,9 +603,6 @@ class HealthResponse(BaseModel):
 
 
                                                                               
-# had three content types (customer_reply / quote_email / cskh_script).
-# adds two more (marketing_post / marketing_description) on top of the
-# SAME storage collection (``generated_contents``) and the SAME PATCH
                                                          
 _LiteralContentType = Literal[
     "customer_reply",
@@ -719,15 +615,11 @@ _LiteralTone = Literal[
     "friendly",
     "formal",
     "concise",
-    # marketing-only tones. Reusing the existing literal keeps
-    # the ContentConsultRequest payload backward compatible (older
-    # clients keep sending "friendly"/"formal"/"concise").
     "persuasive",
     "informative",
     "playful",
 ]
                                                                      
-#: ignore this field.
 _LiteralChannel = Literal["facebook", "website", "zalo"]
 
 
@@ -768,12 +660,6 @@ class ContentConsultRequest(BaseModel):
         "``source_query`` is still accepted for backward compatibility "
         "and falls back to ``topic`` / product name when missing.",
     )
-    #: Marketing form. One target product, optional topic (gợi ý chủ
-    #: đề). The AI prompt always pulls product info from
-    #: ``product_id`` and ignores any product name that may appear
-    #: inside ``topic``. ``product_id`` accepts a Mongo _id OR a sku —
-    #: the HTTP layer normalises to ``str(_id)`` via
-    #: ``product_repo.resolve_id``.
     product_id: str | None = Field(
         default=None,
         max_length=128,
@@ -838,12 +724,6 @@ class ContentConsultRequest(BaseModel):
         description="Giọng văn đang dùng tại lượt sinh bài, để khôi "
         "phục đúng chế độ sau khi tải lại.",
     )
-    # Rule Engine figures for quote_email. When the caller
-    # supplies all four numbers (plus qty and optional tier/policy/warranty),
-    # the service layer composes the deterministic body and only asks
-    # the LLM to write the intro/outro prose. Numbers come from the
-    # caller — typically the result of POST /sales-tools/quote/compute —
-    # never from the LLM.
     quote_unit_price_before_discount: float | None = Field(default=None, ge=0)
     quote_discount_percent: float | None = Field(default=None, ge=0, le=100)
     quote_unit_price_after_discount: float | None = Field(default=None, ge=0)
@@ -853,13 +733,6 @@ class ContentConsultRequest(BaseModel):
     quote_discount_policy_title: str | None = Field(default=None, max_length=200)
     quote_warranty_months: int | None = Field(default=None, ge=0, le=120)
 
-    #: The Sales Portal "Trả lời khách hàng" function no longer exposes
-    #: the three manual sub-type buttons. When this flag is true the
-    #: server decides ``customer_reply`` / ``quote_email`` /
-    #: ``cskh_script`` from the message wording via
-    #: ``services.content_type_inference.infer_content_type`` and
-    #: overwrites the caller-supplied ``content_type``. Marketing types
-    #: are never inferred — the Marketing dropdown owns that choice.
     infer_content_type: bool = Field(
         default=False,
         description="Cho phép server tự suy ra content_type "
@@ -922,18 +795,12 @@ class ContentConsultResponse(BaseModel):
         default="OK",
         description="`OK` | `NO_DATA` | `FALLBACK` | `CORRECTED`",
     )
-    # Sales' thumbs rating — present so the FE can restore the
-    # 👍 / 👎 state when the bubble is re-mounted (e.g. when the
-    # user opens the draft from history). Set on POST /content/consult
-    # from the most recent feedback write on the same draft.
     feedback_rating: _Literal["up", "down", None] | None = None
     quote_figures: dict[str, Any] | None = Field(
         default=None,
         description="Rule Engine figures echoed back for quote_email "
         "drafts so the FE can show and re-use them.",
     )
-    # Echoed so the FE knows which chat this draft belongs to and can
-    # store the pointer on the next reload instead of starting fresh.
     conversation_id: str | None = None
     tone: str | None = None
     model_config = ConfigDict(populate_by_name=True)

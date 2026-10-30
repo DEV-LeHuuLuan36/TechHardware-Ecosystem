@@ -12,11 +12,6 @@ from services.context_assembly.dos_rag import DocSegment
 if TYPE_CHECKING:  # pragma: no cover - import-cycle guard
                                                                        
                                                                      
-    # single D segment. A module-level import here would be circular.
-    # ``BuildPlan`` is only ever used as an annotation on
-    # :func:`compose`, and ``from __future__ import annotations`` makes
-    # the forward reference safe at runtime, so a TYPE_CHECKING-only
-    # import is enough and costs nothing.
     from services.context_assembly.budgeter import BuildPlan
 
 
@@ -24,72 +19,38 @@ if TYPE_CHECKING:  # pragma: no cover - import-cycle guard
 class SegmentMeta:
     """One entry in the segments list of a ContextBuild."""
 
-    source_type: str      # "doc" | "product" | "policy" | "fact"
+    source_type: str
     source_id: str
     version_no: int | None
     original_order_index: int
     token_count: int
     title: str | None = None
     bm25_score: float | None = None
-    #: Verbatim text rendered into the prompt for this segment. Used by
-    #: the API layer (assistant.py) to populate the citation ``excerpt``
-    #: field so the FE CitationPanel can show the source snippet when a
-    #: user clicks a citation. Not stored on the ContextBuild document;
-    #: the prompt string itself is the canonical record.
     text: str | None = None
                                                                 
-    #: post-validator (services.answer_validator) can substitute
-    #: fabricated specs with the REAL values from the DB instead of
                                                                    
-    #: only R-block fallback (``_parse_specs_from_r_text``) is kept
-    #: as a safety net.
     specs: List[dict] | None = None
                                                                    
-    #: ground storage / color / region attributes that the data model
-    #: stores on ``variants[]`` rather than ``specs[]``. ``None`` for
-    #: non-product segments.
     variants: List[dict] | None = None
 
-    #: The SKU of the specific variant that was priced in the F-block
-    #: for this product. Used by the spec validator to scope spec
-    #: facts strictly to the correct variant (e.g. AirPods 4 no-ANC vs
-    #: AirPods 4 ANC — different specs, different SKU).
-    #: Populated in ``layout._render_R`` from the build plan's
-    #: F_pricing_results. ``None`` for non-product segments.
     variant_sku: str | None = None
 
 
-#: Hard guard string repeated at the END of the prompt — closest to
-#: the question, where retrieval is strongest. Required by the design
-#: doc to combat hallucination.
-#:
                                                        
-#:
                                                           
                                                                        
-#: runs kept drifting toward those openers (the model still opened with
                                                                  
                                                                     
-#: its tokens. Drop the bans and give the model ONE concrete wanted
                                                                        
                                                                          
-#:
-#: Ordering stays load-bearing: voice block first, guard second,
-#: question last. The anti-fabrication rules still MUST be the LAST
                                                                   
-#: Anti-hallucination tail. The previous version banned many
-#: opener phrases; the LLM still echoed them. The fix is to
-#: rewrite the contract from the perspective of "you are the
-#: assistant speaking directly to a customer" instead of
-#: "follow these rules". This tail runs at the END of the
-#: prompt (right next to the question) where retrieval is
-#: strongest, so the model sees it last.
 _ANTI_HALLUCINATION_TAIL = (
     "[GIỌNG]\n"
     "- Mở đầu ngắn và tự nhiên, không cần câu chào lịch sự kiểu 'Dạ, em tính nhanh cho anh/chị nhé!'. Với yêu cầu viết bài/báo giá, hãy mở đầu thẳng bằng tên sản phẩm (≤1 emoji ở câu mở đầu).\n"
     "- Trả lời trực tiếp, không lặp lại câu hỏi của khách.\n"
     "- KHÔNG lặp lại nguyên văn một giá trị thông số đã nêu: nếu bảng ghi '6.83\" AMOLED 120Hz' thì viết 'màn hình AMOLED 120Hz', không viết 'màn hình AMOLED 6.83\" AMOLED 120Hz'.\n"
     "- KHÔNG suy ra thời gian sạc, dung lượng thực tế hay số km từ công suất sạc (ví dụ không được viết 'sạc đầy trong 30 phút' khi dữ liệu chỉ có 'sạc nhanh 45W'); chỉ nêu đúng con số có sẵn.\n"
+    "- KHÔNG suy MP/OIS/khẩu độ cao hơn thành ảnh đẹp/chụp đêm tốt hơn; KHÔNG hứa FPS/nhiệt/max setting/'không lag' khi nguồn không có; KHÔNG suy mAh thành giờ/ngày dùng; KHÔNG suy W thành phút sạc đầy; KHÔNG suy RAM/chip thành đa nhiệm vượt trội hay tuổi thọ; KHÔNG suy chữ AMOLED thành trải nghiệm xem phim/ra nắng; KHÔNG suy tuổi/bệnh/khả năng từ 'mua cho ba mẹ'.\n"
     "- Không lặp cụm từ; không khen quá mức.\n"
     "[RÀNG BUỘC BẮT BUỘC]\n"
     "- Bạn đang nói chuyện trực tiếp với khách hàng, KHÔNG phải hướng dẫn nhân viên tư vấn và KHÔNG trình diễn cách bạn suy luận.\n"
@@ -103,9 +64,6 @@ _ANTI_HALLUCINATION_TAIL = (
     "- KHÔNG mời hỏi tiếp dài dòng ở cuối mỗi câu. Nếu cần hỏi thêm, hỏi ngắn gọn một câu duy nhất."
 )
 
-#: Section headers that delimit the instruction half of a composed
-#: prompt. :func:`split_system_and_prompt` cuts on the first one and
-#: verifies the second is present.
 _GUARD_HEADER = "=== RÀNG BUỘC ==="
 _QUESTION_MARKER = "=== CÂU HỎI ==="
 
@@ -166,7 +124,7 @@ def _render_R(
         metas.append(SegmentMeta(
             source_type="product",
             source_id=rec.product_id,
-            version_no=None,  # products don't carry version_no
+            version_no=None,
             original_order_index=oi,
             token_count=rec.token_count,
             title=rec.name,
@@ -203,7 +161,6 @@ def _render_F(F: str) -> tuple[str, List[SegmentMeta]]:
     """Render the F block (Rule-Engine facts). One segment for the whole block."""
     if not F or not F.strip():
         return "", []
-    # The F text from `render_facts()` already starts with the
                                                                 
                                                          
     return F, [SegmentMeta(
@@ -211,7 +168,7 @@ def _render_F(F: str) -> tuple[str, List[SegmentMeta]]:
         source_id="rule_engine_facts",
         version_no=None,
         original_order_index=1,
-        token_count=0,  # filled by caller via pinning if needed
+        token_count=0,
         title="F-block (Rule Engine output)",
     )]
 
@@ -230,20 +187,6 @@ def compose(
     )
 
     D_text, D_metas = _render_D(plan.D_segments)
-    # Build the variant-sku map for the R-block metadata.
-    # F_pricing_results carries the variant_sku that was actually priced
-    # in the F-block; this is the correct scoping key for spec validation.
-    #
-    # A single ``F_pricing_results`` block can carry multiple rows
-    # for the same ``product_id`` (e.g. a multi-line bulk quote breaks
-    # the same product down by storage / color). When two rows map
-    # to different ``variant_sku`` values, the previous implementation
-    # silently kept only the LAST one — losing the earlier variants
-    # and letting the later variant's specs leak into the R-block for
-    # the wrong pricing line. We now keep the FIRST pinning and log
-    # the conflict so ops can spot any collector that emits multiple
-    # variants of the same product on one path. This is the minimal
-    # fix the validator needs to scope specs to the right variant.
     import logging
     sku_map: dict[str, str] = {}
     for pr in (plan.F_pricing_results or []):
@@ -264,15 +207,12 @@ def compose(
     R_text, R_metas = _render_R(plan.R, variant_sku_by_product_id=sku_map)
     P_text, P_metas = _render_P(plan.P)
     F_text, F_metas = _render_F(plan.F)
-    # Fill F's token_count using the budgeter's count.
     if F_metas:
         F_metas[0].token_count = plan.F_tokens if plan.F_tokens else F_token_count
 
-    # Re-number across sections so original_order_index is monotonic
-    # in the final prompt (this is what TN-03 records).
     metas: List[SegmentMeta] = []
     oi = 0
-    sections: List[tuple[str, str]] = []  # (label, text)
+    sections: List[tuple[str, str]] = []
     if D_text:
         sections.append(("D", D_text))
     if R_text:
@@ -282,7 +222,6 @@ def compose(
         m.original_order_index = oi
         metas.append(m)
 
-    # Dynamic tail.
     if P_text:
         sections.append(("P", P_text))
     for m in P_metas:
@@ -296,9 +235,6 @@ def compose(
         m.original_order_index = oi
         metas.append(m)
 
-    # Dynamic budget no-match note: if the budget filter removed every
-    # keyword-matched product, tell the LLM explicitly so it doesn't
-    # hallucinate a product from the wrong price range.
     budget_note = (
         "\n[LỌC THEO NGÂN SÁCH]\n"
         "• Không tìm thấy sản phẩm nào trong khoảng giá yêu cầu — "
@@ -308,6 +244,36 @@ def compose(
         if plan.budget_no_match
         else ""
     )
+    _NEED_LABELS = {
+        "camera": "chụp ảnh/quay video", "game": "chơi game",
+        "pin": "pin/sạc", "man_hinh": "màn hình",
+        "nhe": "gọn nhẹ", "ben": "dùng bền/lâu dài",
+        "bo_nho": "bộ nhớ", "da_nhiem": "đa nhiệm",
+        "de_dung": "dễ dùng",
+    }
+    _constraint_lines: list[str] = []
+    if getattr(plan, "budget_approx", False):
+        _constraint_lines.append(
+            "• Ngân sách là mốc mềm ('tầm/khoảng'): ưu tiên máy không "
+            "vượt mốc, nói rõ cách hiểu, hỏi trước khi vượt."
+        )
+    if getattr(plan, "budget_scope", None) == "total":
+        _constraint_lines.append(
+            "• Ngân sách là TỔNG cả giỏ (đã chia đều mỗi máy để lọc): "
+            "nêu rõ tổng và đơn giá mỗi máy, không nhầm tổng với giá mỗi máy."
+        )
+    _need_tags = list(getattr(plan, "need_tags", []) or [])
+    if _need_tags:
+        _named = ", ".join(_NEED_LABELS.get(t, t) for t in _need_tags)
+        _constraint_lines.append(
+            f"• Nhu cầu khách nêu ({_named}): tư vấn theo nhu cầu, "
+            "không xếp hạng theo MP/mAh, không hứa trải nghiệm thiếu căn cứ."
+        )
+    constraint_note = (
+        "\n[RÀNG BUỘC BỔ SUNG]\n" + "\n".join(_constraint_lines)
+        if _constraint_lines
+        else ""
+    )
 
     body = "\n\n".join(text for _, text in sections)
     prompt = "\n".join([
@@ -315,6 +281,7 @@ def compose(
         body,
         _GUARD_HEADER,
         budget_note,
+        constraint_note,
         _ANTI_HALLUCINATION_TAIL.strip(),
         _QUESTION_MARKER,
         query.strip(),
@@ -332,34 +299,23 @@ def split_system_and_prompt(prompt: str) -> tuple[str, str]:
 
     q_idx = prompt.find(_QUESTION_MARKER, idx)
     if q_idx == -1:
-        # Malformed tail — splitting here would strand the question in
-        # the system turn, so keep everything as data instead.
         return "", prompt
 
     system_part = prompt[idx:q_idx].strip()
     question = prompt[q_idx + len(_QUESTION_MARKER):].strip()
     data_part = prompt[:idx].rstrip()
 
-    # The question must not be empty: an empty user turn with a bare
-    # system prompt would make the gateway send no messages at all.
     user_part = f"{data_part}\n\n{_QUESTION_MARKER}\n{question}"
     return system_part, user_part
 
 
                                                                  
-#:
-#: ``split_system_and_prompt`` extracts this exact text from every
                                                                 
-#: question slice). The budgeter deducts its cost from ``B_EFF`` before
                                                                    
-#: both read this one definition. If the tail is ever rewritten, the
                                       
-#:
                                                                      
                                                                   
                                                                 
-#: placeholder estimate and so could not prove the subtraction
-#: happened before selection.
 SYSTEM_PROMPT = (
     _GUARD_HEADER
     + "\n"

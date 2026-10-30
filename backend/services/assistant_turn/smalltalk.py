@@ -25,30 +25,18 @@ from typing import Optional
 from .intents import IntentSet, TurnIntent, classify, strip_diacritics
 
 
-# ---------------------------------------------------------------------------
-# Greeting tokens (normalised, no diacritics)
-# ---------------------------------------------------------------------------
 
-# Tokens that, by themselves, qualify as a bare greeting. The user
-# may add a friendly suffix ("chào bạn", "hello anh ơi") but the
-# whole tail must be under MAX_TAIL_CHARS and contain no product
-# / pricing keyword.
 _BARE_GREETINGS: tuple = (
     "chao", "chao ban", "chao anh", "chao chi", "chao em",
     "chao shop", "chao cua hang", "chao the gioi di dong",
     "xin chao", "xin chao ban", "hello", "hi", "he lo", "halo",
 )
 
-# Tokens that, by themselves, qualify as a bare gratitude / sign-off.
 _BARE_GRATITUDE: tuple = (
     "cam on", "cam on ban", "cam on nhieu", "cam on anh", "cam on chi",
     "cam on em", "thanks", "thank you", "tuyet voi", "hay qua",
     "cung duoc", "duoc roi", "ok nhe", "ok", "vang",
 )
-# Words that, when present anywhere in the tail, disqualify the
-# message from being pure smalltalk. We deliberately do NOT list
-# every possible product keyword here — the rule below already
-# rejects messages that contain ANY product noun.
 _DISQUALIFYING_KEYWORDS: tuple = (
     "gia", "bao nhieu", "khuyen mai", "con hang", "ton kho",
     "bao hanh", "doi tra", "tuong thich", "mau", "gb", "tb",
@@ -60,22 +48,16 @@ _DISQUALIFYING_KEYWORDS: tuple = (
 )
 
 
-# Max length of the tail that follows the greeting token. Any tail
-# longer than this is treated as "real" content even without the
-# disqualifying keywords.
 MAX_TAIL_CHARS = 14
 
 
 @dataclass
 class SmalltalkDecision:
     is_pure: bool
-    kind: Optional[str] = None  # "greeting" | "gratitude" | None
+    kind: Optional[str] = None
     opener: str = ""
 
 
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
 
 
 def _norm_text(text: str) -> str:
@@ -89,9 +71,6 @@ def _bare(text: str) -> str:
     return "".join(ch for ch in text if ch.isalnum() or ch.isspace()).strip()
 
 
-# ---------------------------------------------------------------------------
-# Public API
-# ---------------------------------------------------------------------------
 
 
 def is_pure_smalltalk(query: str) -> bool:
@@ -126,19 +105,15 @@ def evaluate(query: str) -> SmalltalkDecision:
     norm = _norm_text(text)
     bare = _bare(norm)
 
-    # Disqualify early on keyword presence — the message carries
-    # a real question even if it starts with "chào".
     if any(kw in norm for kw in _DISQUALIFYING_KEYWORDS):
         return SmalltalkDecision(is_pure=False)
 
-    # Greeting
     if bare in _BARE_GREETINGS:
         return SmalltalkDecision(
             is_pure=True,
             kind="greeting",
             opener=greeting_response(),
         )
-    # Greeting with friendly suffix
     for tok in _BARE_GREETINGS:
         if bare.startswith(tok + " "):
             tail = bare[len(tok):].strip()
@@ -150,11 +125,8 @@ def evaluate(query: str) -> SmalltalkDecision:
                 )
             return SmalltalkDecision(is_pure=False)
         if bare.startswith(tok):
-            # No whitespace, e.g. "chaoban" — be conservative, treat
-            # as real content.
             return SmalltalkDecision(is_pure=False)
 
-    # Gratitude
     if bare in _BARE_GRATITUDE:
         return SmalltalkDecision(
             is_pure=True,
@@ -201,7 +173,6 @@ def cross_check_with_classifier(query: str, classified: IntentSet) -> SmalltalkD
         return decision
     if not decision.is_pure and not classified.is_pure_smalltalk:
         return decision
-    # Disagreement — defer to the classifier (more conservative)
     if not classified.is_pure_smalltalk:
         return SmalltalkDecision(is_pure=False)
     return decision

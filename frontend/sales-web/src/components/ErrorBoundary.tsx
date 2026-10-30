@@ -32,9 +32,6 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
   }
 
   componentDidUpdate(prevProps: ErrorBoundaryProps): void {
-    // Reset the error state when the consumer asks for it (e.g. when
-    // location.pathname changes). This prevents a stale error from one
-    // route bleeding into the next.
     if (
       this.state.hasError &&
       prevProps.resetKey !== this.props.resetKey

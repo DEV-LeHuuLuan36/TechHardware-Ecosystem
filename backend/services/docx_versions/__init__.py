@@ -61,7 +61,6 @@ from .service import (
 )
 
 __all__ = [
-    # reader / exporter / diff
     "CatalogueData",
     "CatalogueDiff",
     "ComboRow",
@@ -77,13 +76,11 @@ __all__ = [
     "ReaderResult",
     "RowError",
     "VariantRow",
-    # apply
     "apply_combos",
     "apply_discount_policy",
     "apply_knowledge",
     "apply_price_lists",
     "apply_products",
-    # sessions
     "STATUS_APPROVED",
     "STATUS_CURRENT",
     "STATUS_FAILED",

@@ -8,7 +8,6 @@ import threading
 from functools import lru_cache
 from pathlib import Path
 
-#: Location of the committed tokenizer.json. Override via env for tests.
 _DEFAULT_TOKENIZER_PATH = (
     Path(__file__).resolve().parent.parent / "assets" / "llama31_tokenizer.json"
 )
@@ -42,7 +41,7 @@ def _tokenizer():
     Cached so the 9 MB JSON is parsed exactly once. ``tokenizers``
     Tokenizer objects are Send-safe (immutable after load).
     """
-    from tokenizers import Tokenizer  # local import keeps this module cheap
+    from tokenizers import Tokenizer
     path = _resolve_tokenizer_path()
     return Tokenizer.from_file(str(path))
 
@@ -60,8 +59,6 @@ class LocalLlamaTokenizer:
         with cls._init_lock:
             if cls._ready:
                 return
-            # Touch the tokenizer now so the first ``count`` call does
-            # not pay the parse cost.
             _tokenizer()
             cls._ready = True
 
@@ -87,9 +84,6 @@ class LocalLlamaTokenizer:
         if not texts:
             return []
         cls._ensure_loaded()
-        # ``encode_batch`` returns one Encoding per input, in order.
-        # Empty / None entries are normalised to 0 so callers can pass
-        # mixed lists without guards.
         return [
             len(enc.ids) if t else 0
             for enc, t in zip(_tokenizer().encode_batch(texts), texts)

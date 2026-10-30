@@ -43,9 +43,6 @@ from repositories.policies import discount_policy_repo, price_list_repo
 logger = logging.getLogger(__name__)
 
 
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
 
 
 def _to_int_vnd(value: Any) -> int:
@@ -60,7 +57,6 @@ def _to_int_vnd(value: Any) -> int:
         d = Decimal(str(value))
     except Exception:
         return 0
-    # Quantize to whole VND.
     try:
         d = d.quantize(Decimal("1"), rounding=ROUND_HALF_UP)
     except Exception:
@@ -124,9 +120,6 @@ def _select_tier(
     return None
 
 
-# ---------------------------------------------------------------------------
-# Data classes
-# ---------------------------------------------------------------------------
 
 
 @dataclass
@@ -139,16 +132,16 @@ class LineQuote:
     qty: int
     list_price_vnd: int = 0
     promo_price_vnd: Optional[int] = None
-    unit_price_vnd: int = 0                       # the price the customer actually pays
-    discount_percent: float = 0.0                 # applied quantity-tier percent
+    unit_price_vnd: int = 0
+    discount_percent: float = 0.0
     discount_policy_id: Optional[str] = None
     discount_policy_title: Optional[str] = None
     tier_min_qty: Optional[int] = None
     tier_max_qty: Optional[int] = None
     promo_active: bool = False
-    promo_window_start: Optional[str] = None      # ISO-8601
-    promo_window_end: Optional[str] = None        # ISO-8601
-    combo_discount_percent: float = 0.0           # for accessory lines
+    promo_window_start: Optional[str] = None
+    promo_window_end: Optional[str] = None
+    combo_discount_percent: float = 0.0
     combo_rule_id: Optional[str] = None
     is_discontinued: bool = False
     is_out_of_stock: bool = False
@@ -161,18 +154,9 @@ class LineQuote:
 class PricingOutcome:
     lines: List[LineQuote] = field(default_factory=list)
     grand_total_vnd: int = 0
-    # The earliest promo-window end across the lines that ARE on
-    # promo. Used to phrase "khuyến mãi đến ..." in the answer.
     next_promo_expiry: Optional[str] = None
-    # Free-form warning list, e.g. "iPhone 16 Pro Max chỉ có 1 bản,
-    # đã tự xác nhận 256GB". The orchestrator may surface them.
     warnings: List[str] = field(default_factory=list)
-    # When the user asked for a quantity we cannot fulfil (e.g.
-    # the variant has 3 in stock and the user wants 5), this is
-    # True and the lines carry is_out_of_stock=True.
     is_partial: bool = False
-    # When we found a discontinued variant, the line is marked
-    # is_discontinued=True and we never compute a price.
     has_discontinued: bool = False
 
     def to_dict(self) -> Dict[str, Any]:
@@ -186,9 +170,6 @@ class PricingOutcome:
         }
 
 
-# ---------------------------------------------------------------------------
-# Public API
-# ---------------------------------------------------------------------------
 
 
 @dataclass
@@ -198,9 +179,6 @@ class QuoteRequest:
     storage: Optional[str] = None
     color: Optional[str] = None
     variant_sku: Optional[str] = None
-    # Set when this line is an accessory bought alongside a main
-    # product. The orchestrator passes the main product's brand /
-    # SKU to enable combo lookup.
     as_accessory_for_brand: Optional[str] = None
     as_accessory_for_sku: Optional[str] = None
     as_of: Optional[datetime] = None
@@ -230,7 +208,6 @@ async def compute_quote(
     name = str(product.get("name") or "")
     status = str(product.get("status") or "Đang bán")
 
-    # Pick the matching variant.
     variant = _select_variant(product, req)
     is_discontinued = (status == "Ngưng bán") or (status == "Discontinued")
 
@@ -245,11 +222,9 @@ async def compute_quote(
         line.notes.append("Sản phẩm đã ngưng bán — không tính giá.")
         return line
 
-    # 1) Base list price (from product root or first variant).
     base_list_price = _base_list_price(product, variant)
     line.list_price_vnd = _to_int_vnd(base_list_price)
 
-    # 2) Apply PriceList promo if the active window covers `now`.
     pl = await price_list_repo.get_active(product_id=product_id, as_of=now)
     promo_price: Optional[int] = None
     if pl:
@@ -276,7 +251,6 @@ async def compute_quote(
 
     unit_for_discount = promo_price if promo_price and promo_price > 0 else line.list_price_vnd
 
-    # 3) Quantity-tier discount.
     try:
         candidates = await discount_policy_repo.get_active(
             product_id=product_id, as_of=now,
@@ -289,8 +263,6 @@ async def compute_quote(
         if str(cand.get("status") or "").lower() not in ("approved",):
             continue
         tiers = cand.get("tiers") or []
-        # Some policies come back without ``tiers`` populated when
-        # loaded via get_active — fall back to fetching them.
         if not tiers:
             try:
                 from repositories.policies import discount_tier_repo
@@ -325,8 +297,6 @@ async def compute_quote(
         except (TypeError, ValueError):
             line.tier_max_qty = None
 
-    # 4) Combo discount on the accessory (only meaningful for the
-    #    accessory line, not the main product).
     if req.as_accessory_for_brand or req.as_accessory_for_sku:
         combo_pct, rule_id = await _combo_discount_for(
             accessory=product,
@@ -339,8 +309,6 @@ async def compute_quote(
             line.combo_discount_percent = float(combo_pct)
             line.combo_rule_id = rule_id
 
-    # 5) Final unit price and line total — every operation in
-    #    integer VND.
     percent_off = float(line.discount_percent or 0.0) / 100.0
     if percent_off > 0:
         discount_amount = int(round(unit_for_discount * percent_off))
@@ -356,7 +324,6 @@ async def compute_quote(
     line.unit_price_vnd = max(int(unit_after), 0)
     line.line_total_vnd = int(line.unit_price_vnd) * int(req.qty)
 
-    # 6) Stock check.
     stock_qty = _stock_qty(variant)
     line.stock_qty = int(stock_qty or 0)
     if line.stock_qty > 0 and req.qty > line.stock_qty:
@@ -417,9 +384,6 @@ async def compute_outcome(
     return outcome
 
 
-# ---------------------------------------------------------------------------
-# Internal helpers
-# ---------------------------------------------------------------------------
 
 
 def _select_variant(

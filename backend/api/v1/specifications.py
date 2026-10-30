@@ -5,9 +5,6 @@ from core.security import get_current_user
 
 router = APIRouter(prefix="/specifications", tags=["specifications"])
 
-# Accessory compatibility reference data for the admin UI.
-# These are static reference tables; runtime compatibility checking lives
-# in services/rule_engine/compatibility.py.
 COMPATIBILITY_STANDARDS: Dict[str, Any] = {
     "charger_wattage": [
         {"wattage": 20, "label": "20W", "description": "Sạc thường, đủ cho iPhone 15/16 tiêu chuẩn"},

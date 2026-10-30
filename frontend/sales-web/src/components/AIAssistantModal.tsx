@@ -61,8 +61,6 @@ export const AIAssistantModal: React.FC<AIAssistantModalProps> = ({ isOpen, onCl
   const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
-  // Reload the welcome message whenever locale changes so the initial
-  // assistant message tracks the active dictionary.
   useEffect(() => {
     setMessages((prev) => {
       const head = prev[0];
@@ -188,7 +186,7 @@ export const AIAssistantModal: React.FC<AIAssistantModalProps> = ({ isOpen, onCl
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/85 backdrop-blur-md animate-fadeIn">
       <div className="relative w-full max-w-3xl bg-slate-900 border border-slate-800 rounded-2xl shadow-2xl flex flex-col h-[750px] max-h-[92vh] overflow-hidden">
-        {/* Header */}
+        {}
         <div className="px-6 py-3.5 bg-slate-950 border-b border-slate-800 flex items-center justify-between">
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-blue-600 via-indigo-600 to-cyan-500 flex items-center justify-center text-white shadow-lg shadow-blue-500/20">
@@ -229,7 +227,7 @@ export const AIAssistantModal: React.FC<AIAssistantModalProps> = ({ isOpen, onCl
           </div>
         </div>
 
-        {/* Mode Selector Tabs */}
+        {}
         <div className="px-4 py-2 bg-slate-950/60 border-b border-slate-800/80 flex items-center gap-2 overflow-x-auto scrollbar-none">
           {(Object.keys(MODE_KEYS) as CopilotMode[]).map((modeKey) => {
             const cfg = t(MODE_KEYS[modeKey]);
@@ -252,7 +250,7 @@ export const AIAssistantModal: React.FC<AIAssistantModalProps> = ({ isOpen, onCl
           })}
         </div>
 
-        {/* Chat message list */}
+        {}
         <div className="flex-1 overflow-y-auto p-5 space-y-4 bg-slate-900/60">
           {messages.map((m, idx) => (
             <div
@@ -315,7 +313,7 @@ export const AIAssistantModal: React.FC<AIAssistantModalProps> = ({ isOpen, onCl
           <div ref={messagesEndRef} />
         </div>
 
-        {/* Quick prompt suggestions */}
+        {}
         <div className="px-5 py-2.5 bg-slate-950/80 border-t border-slate-800/80">
           <div className="text-[11px] font-semibold text-slate-400 mb-1.5 flex items-center gap-1.5">
             <Cpu className="w-3.5 h-3.5 text-cyan-400" />
@@ -335,7 +333,7 @@ export const AIAssistantModal: React.FC<AIAssistantModalProps> = ({ isOpen, onCl
           </div>
         </div>
 
-        {/* Input box */}
+        {}
         <div className="p-4 bg-slate-950 border-t border-slate-800">
           <form
             onSubmit={(e) => {

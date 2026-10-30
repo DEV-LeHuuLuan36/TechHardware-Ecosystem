@@ -384,7 +384,6 @@ class DiscountPolicyRepository(BaseRepository):
         }).to_list(100)
         to_supersede = []
         for p in approved:
-            # Scope overlap: at least one shared product_id or category_id
             p_ids = set(p.get("product_ids", []))
             c_ids = set(p.get("category_ids", []))
             scope_a = set(product_ids) if product_ids else set()
@@ -396,7 +395,6 @@ class DiscountPolicyRepository(BaseRepository):
             )
             if not scope_overlaps:
                 continue
-            # Time overlap
             if _dt_overlaps(
                 effective_from, effective_to,
                 p.get("effective_from"), p.get("effective_to"),

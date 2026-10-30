@@ -23,7 +23,6 @@ import sys
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
-# Make ``core.*`` and ``services.*`` importable when running as a script.
 _BACKEND = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if _BACKEND not in sys.path:
     sys.path.insert(0, _BACKEND)
@@ -74,10 +73,6 @@ def _build_title(product_doc: Optional[Dict[str, Any]], variant_sku: str, fallba
         m = re.search(r"-(\d+)(GB|TB)\b", variant_sku, flags=re.IGNORECASE)
         if m:
             storage = f"{m.group(1)}{m.group(2).upper()}"
-    # Skip the storage suffix when the product name already ends with
-    # the same GB token (e.g. "iPhone 17 Pro 256GB" → don't repeat
-    # "256GB"). The match is anchored to the tail and case- to keep
-    # titles predictable.
     base = name or variant_sku
     if storage:
         tail = storage.upper()
@@ -91,7 +86,6 @@ def _build_title(product_doc: Optional[Dict[str, Any]], variant_sku: str, fallba
 async def _backup_rows(rows: List[Dict[str, Any]], dest_dir: str) -> str:
     os.makedirs(dest_dir, exist_ok=True)
     out_path = os.path.join(dest_dir, "price_lists_before.json")
-    # ObjectIds aren't JSON serializable; convert via str.
     serializable = []
     for r in rows:
         sr = dict(r)
@@ -112,7 +106,6 @@ async def fix_price_lists(*, apply_changes: bool) -> Dict[str, int]:
     await connect_to_mongo()
     db = get_database()
     pl_col = db["price_lists"]
-    # Snapshot all rows that need fixing.
     missing_title_cursor = pl_col.find({"title": {"$exists": False}})
     missing_pid_cursor = pl_col.find({"$or": [
         {"product_id": None},
@@ -144,7 +137,6 @@ async def fix_price_lists(*, apply_changes: bool) -> Dict[str, int]:
         await close_mongo_connection()
         return {"to_fix": len(rows), "applied": 0, "missing_product": 0}
 
-    # Apply path.
     stamp = _now().strftime("%Y%m%d_%H%M")
     dest_dir = os.path.join(BACKUP_ROOT, f"fix_price_lists_{stamp}")
     backup_path = await _backup_rows(rows, dest_dir)

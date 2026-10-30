@@ -82,13 +82,10 @@ export const ProductPicker: React.FC<ProductPickerProps> = ({
     [items, value],
   );
 
-  // When the value is reset by the parent, clear the local query so
-  // the displayed label doesn't go stale.
   useEffect(() => {
     if (!value) setQuery('');
   }, [value]);
 
-  // Close on outside click.
   useEffect(() => {
     if (!open) return;
     const handler = (e: MouseEvent) => {
@@ -146,8 +143,6 @@ export const ProductPicker: React.FC<ProductPickerProps> = ({
         onFocus={() => {
           setOpen(true);
           if (selected) {
-            // pre-populate the search box with the current name so the
-            // user can immediately narrow it down
             setQuery(selected.name);
           }
         }}

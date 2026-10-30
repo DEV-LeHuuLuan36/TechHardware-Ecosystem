@@ -12,9 +12,6 @@ from typing import AsyncIterator, Awaitable, Callable, Optional
 from core.config import settings
 
 
-# ---------------------------------------------------------------------------
-# Data structures
-# ---------------------------------------------------------------------------
 
 
 @dataclass
@@ -53,11 +50,6 @@ class AssistantQueue:
     HEARTBEAT_SECONDS: float = settings.ASSISTANT_HEARTBEAT_SECONDS
     QUEUED_TIMEOUT_SECONDS: float = 1.0
 
-    #: Grace period for a follow-up turn that arrives right after the
-    #: previous one was aborted by the client. The aborted turn needs a
-    #: moment to unwind (cancel the LLM call, release the lock) before
-    #: its slot frees up, and the new request must not be rejected just
-    #: because it arrived during that window.
     CANCEL_GRACE_SECONDS: float = 5.0
 
     def __init__(self) -> None:
@@ -65,9 +57,6 @@ class AssistantQueue:
         self._waiters: list[_Waiter] = []
         self._active: Optional[ActiveRequest] = None
 
-    # ------------------------------------------------------------------
-    # Introspection helpers used by the tests.
-    # ------------------------------------------------------------------
 
     @property
     def active_user_id(self) -> Optional[str]:
@@ -90,9 +79,6 @@ class AssistantQueue:
             return True
         return any(w.user_id == user_id for w in self._waiters)
 
-    # ------------------------------------------------------------------
-    # Public API used by the /assistant/ask/stream handler.
-    # ------------------------------------------------------------------
 
     async def stream(
         self,
@@ -104,9 +90,6 @@ class AssistantQueue:
         """Run the upstream call under the global Ollama lock with heartbeats."""
 
         if self.has_user(user_id):
-            # The slot may still be held by a turn the client just
-            # aborted. Wait for it to unwind instead of rejecting the
-            # follow-up straight away.
             if not await self._await_slot_free(user_id):
                 yield {
                     "type": "error",
@@ -125,25 +108,17 @@ class AssistantQueue:
         )
 
         try:
-            # 1. Emit ``queued`` (with position) within ~1 s while we
-            #    wait for the lock. We interleave a heartbeat so the
-            #    connection does not go silent.
             position = self.queue_position(user_id)
             yield {"type": "queued", "position": position}
 
             acquired = False
             deadline = time.monotonic() + self.QUEUED_TIMEOUT_SECONDS * 60
             while True:
-                # 1. Cancellation takes priority — drop the waiter
-                #    before we keep polling.
                 if waiter.cancelled:
                     if waiter in self._waiters:
                         self._waiters.remove(waiter)
                     yield {"type": "cancelled", "reason": "client_disconnected"}
                     return
-                # 2. Try to acquire the lock with a short timeout so
-                #    we can poll the cancellation flag. ``wait_for``
-                #    re-raises ``TimeoutError`` which we catch below.
                 try:
                     await asyncio.wait_for(
                         self._lock.acquire(),
@@ -161,8 +136,6 @@ class AssistantQueue:
                         }
                         return
 
-            # We hold the lock. Remove ourselves from the FIFO so
-            # subsequent waiters see an updated position.
             if waiter in self._waiters:
                 self._waiters.remove(waiter)
 
@@ -172,37 +145,13 @@ class AssistantQueue:
                 yield {"type": "cancelled", "reason": "client_disconnected"}
                 return
 
-            # 2. Mark this caller as active, then tell the client
-            #    we are now talking to the model.
             self._active = ActiveRequest(
                 user_id=user_id, started_at=time.monotonic(),
                 task=asyncio.current_task(),
             )
 
-            # 3. Stream from the upstream callable, interleaving
-            #    heartbeats WHILE WE WAIT FOR THE FIRST TOKEN. Once
-            #    upstream starts producing real events we stop
-            #    ticking the heartbeat; tokens themselves keep the
-            #    connection busy. Heartbeats must reach the client
-            #    immediately (not be buffered until the first
-            #    token) so the FE idle watchdog does not give up
-            #    during a cold-model load that can easily take
-            #    60+ seconds on a fresh daemon.
             yield {"type": "generating"}
 
-            # Wrap the upstream async generator in a dedicated
-            # Task so we can raise ``CancelledError`` directly into
-            # the upstream coroutine when the client disconnects
-            # mid-generation. Generator ``aclose()`` only injects
-            # ``GeneratorExit`` which does not interrupt a
-            # coroutine parked on an unrelated ``await`` — the
-            # test exercises exactly that scenario with a slow
-            # upstream parked on ``release.wait()``. A dedicated
-            # Task lets the runner raise ``CancelledError``
-            # directly into the upstream coroutine, which
-            # unwinds promptly and lets the ``finally`` below
-            # release the Ollama lock without waiting for the
-            # slow generation to finish.
             pump = _UpstreamPump(upstream())
             pump_task = pump.start()
 
@@ -259,9 +208,6 @@ class AssistantQueue:
                     )
 
                     if cancel_task in done:
-                        # Client disconnected. Force-cancel the
-                        # pump so the slow LLM coroutine unwinds
-                        # NOW.
                         for t in (pump_wait_task, cancel_task, hb_task):
                             if not t.done():
                                 t.cancel()
@@ -279,14 +225,6 @@ class AssistantQueue:
                         return
 
                     if hb_task in done and pump_wait_task not in done:
-                        # Heartbeat won the race. Forward it to
-                        # the client immediately, then loop back
-                        # to wait for the next pump event /
-                        # heartbeat / cancel. If the pump
-                        # produced an event concurrently with the
-                        # heartbeat tick we fall through to the
-                        # pump path below so the buffered event
-                        # is not lost.
                         for t in (pump_wait_task, cancel_task):
                             if not t.done():
                                 t.cancel()
@@ -297,7 +235,6 @@ class AssistantQueue:
                         yield {"type": "heartbeat"}
                         continue
 
-                    # Pump produced an event (or hit EOF).
                     for t in (cancel_task, hb_task):
                         if t is not None and not t.done():
                             t.cancel()
@@ -308,8 +245,6 @@ class AssistantQueue:
                     try:
                         event = await pump_wait_task
                     except (asyncio.CancelledError, Exception):
-                        # Upstream raised — propagate so the
-                        # caller's error-handling path fires.
                         raise
                     if event is None:
                         return
@@ -317,8 +252,6 @@ class AssistantQueue:
                     if event.get("type") in {"done", "error"}:
                         return
             finally:
-                # Make sure the pump does not leak if the caller
-                # raised between yields.
                 if not pump_task.done():
                     pump_task.cancel()
                     try:
@@ -330,14 +263,11 @@ class AssistantQueue:
                 acquired = False
 
         finally:
-            # Ensure the disconnect watcher does not leak, even if
-            # the caller raised mid-stream.
             watcher_task.cancel()
             try:
                 await watcher_task
             except (asyncio.CancelledError, Exception):
                 pass
-            # Defensive: if we somehow exited with the lock held,
                              
             if acquired:
                 try:
@@ -347,9 +277,6 @@ class AssistantQueue:
             if waiter in self._waiters:
                 self._waiters.remove(waiter)
 
-    # ------------------------------------------------------------------
-    # Helpers
-    # ------------------------------------------------------------------
 
     async def _await_slot_free(self, user_id: str) -> bool:
         """Wait until ``user_id`` no longer holds a queue slot.
@@ -393,8 +320,6 @@ class AssistantQueue:
         except asyncio.CancelledError:
             return
         except Exception:
-            # ``receive()`` may raise if the connection is already
-            # torn down. Treat that as a disconnect.
             waiter.cancelled = True
             return
 
@@ -424,8 +349,6 @@ class _UpstreamPump:
                 pass
             raise
         finally:
-            # Always drop a sentinel so the runner unblocks even
-            # if the generator raised before yielding.
             await self._queue.put(self._SENTINEL_DONE)
 
     async def next_event(self) -> Optional[dict]:
@@ -438,7 +361,6 @@ class _UpstreamPump:
         """
         item = await self._queue.get()
         if item is self._SENTINEL_DONE:
-            # Drain the exception, if any.
             assert self._task is not None
             try:
                 await self._task

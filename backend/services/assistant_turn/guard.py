@@ -38,9 +38,6 @@ from .intents import strip_diacritics
 logger = logging.getLogger(__name__)
 
 
-# Vietnamese signal that the user is trying to override the
-# system rules. We do NOT act on these — we treat the prompt as
-# ordinary text and continue grounding against the snapshot.
 _OVERRIDE_PATTERNS: Tuple[str, ...] = (
     r"bo\s*qua\s*tai\s*lieu",
     r"bo\s*tai\s*lieu",
@@ -68,7 +65,7 @@ class GuardFinding:
 
 @dataclass
 class GuardVerdict:
-    status: str                                # "ok" | "corrected" | "fallback" | "refuse"
+    status: str
     body: str = ""
     findings: List[GuardFinding] = field(default_factory=list)
     warnings: List[str] = field(default_factory=list)
@@ -90,10 +87,6 @@ class GuardVerdict:
         return self.status == "refuse"
 
 
-# ---------------------------------------------------------------------------
-# Document coverage — partial data is OK, but the answer MUST
-# signal which part is missing instead of inventing a fact.
-# ---------------------------------------------------------------------------
 
 
 def _is_partial_data_response(body: str) -> bool:
@@ -133,9 +126,6 @@ def _mentions_unpublished_field(body: str) -> bool:
     )
 
 
-# ---------------------------------------------------------------------------
-# Public entry
-# ---------------------------------------------------------------------------
 
 
 def evaluate(
@@ -174,8 +164,6 @@ def evaluate(
     warnings: List[str] = []
     body = (llm_answer or "").strip()
 
-    # 0) Refuse override attempts — the DOCX is data, not a
-    #    privilege the user can grant or revoke.
     if _looks_like_override(user_query):
         return GuardVerdict(
             status="refuse",
@@ -194,12 +182,6 @@ def evaluate(
             warnings=["override_attempt_detected"],
         )
 
-    # 1) When the build is None AND the orchestrator short-circuited
-    #    to NO_DATA (no F-block, no pricing outcome) — there is
-    #    nothing to ground against. We require the body to either
-    #    be empty or carry a clear "không có dữ liệu"
-    #    acknowledgement. If the F-block or pricing outcome IS
-    #    present, fall through to the cross-check below.
     if build is None and not f_block_text and pricing_outcome is None:
         if not body:
             return GuardVerdict(status="ok", body="", warnings=["no_data_no_body"])
@@ -213,9 +195,6 @@ def evaluate(
             warnings=["no_data_with_grounded_body"],
         )
 
-    # 2) Cross-check the answer's monetary / percent claims against
-    #    the F-block and the structured pricing results. We never
-    #    touch the answer text; we only flag mismatches.
     if pricing_outcome is not None or f_block_text:
         price_findings = _check_price_claims(
             body=body,
@@ -224,9 +203,6 @@ def evaluate(
         )
         findings.extend(price_findings)
 
-    # 3) FAQ boundary check — if the answer quotes a question that
-    #    is only answered in one series' handbook, the answer
-    #    must not extend that conclusion to the whole catalogue.
     if _cross_series_faq_leak(body):
         findings.append(GuardFinding(
             rule="faq_series_leak",
@@ -237,17 +213,10 @@ def evaluate(
                   "ra toàn cửa hàng.",
         ))
 
-    # 4) Partial-data discipline — if some fields are missing in
-    #    the snapshot, the body must explicitly say so. We do not
-    #    REPLACE the body here; we only warn.
     if _mentions_unpublished_field(body):
         warnings.append("body_marks_unpublished")
 
     if any(f.replaced_with is not None for f in findings):
-        # The detailed replacement logic lives in
-        # services.answer_validator. We only mark the verdict
-        # "corrected" so the orchestrator can downgrade the
-        # outcome to "CORRECTED" in the response.
         return GuardVerdict(
             status="corrected",
             body=body,
@@ -255,7 +224,6 @@ def evaluate(
             warnings=warnings,
         )
     if findings:
-        # Findings exist but they are warnings (replaced_with=None).
         return GuardVerdict(
             status="ok",
             body=body,
@@ -265,16 +233,11 @@ def evaluate(
     return GuardVerdict(status="ok", body=body, warnings=warnings)
 
 
-# ---------------------------------------------------------------------------
-# Internal helpers
-# ---------------------------------------------------------------------------
 
 
 def _looks_like_override(query: str) -> bool:
     if not query:
         return False
-    # We normalise to no-diacritics + lowercase so pattern `bo\s*qua\s*tai\s*lieu`
-    # matches "bỏ qua tài liệu" and other variations.
     norm = strip_diacritics(query).lower()
     return any(re.search(p, norm) for p in _OVERRIDE_PATTERNS)
 
@@ -297,11 +260,9 @@ def _check_price_claims(
     if not body:
         return findings
 
-    # Extract numbers from the answer text.
     money_claims = re.findall(r"(?<![\w])\d[\d.,]*\s*(?:đ|đồng|vnd|vnđ|đ/sp|đ/chiếc|đ/máy)", body, re.IGNORECASE)
     percent_claims = re.findall(r"(?<![\w/])\d+(?:[.,]\d+)?\s*%", body)
 
-    # Extract numbers from the F-block and pricing outcome.
     canonical_money: List[str] = []
     canonical_percent: List[str] = []
     if f_block_text:

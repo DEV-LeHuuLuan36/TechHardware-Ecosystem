@@ -40,8 +40,6 @@ async def _record_approval(
 ) -> Dict[str, Any]:
     record = {
         "document_id": version["document_id"],
-        # ``_id`` from Mongo is ObjectId but schema is `str`; serialize
-        # to string to avoid Pydantic ValidationError on response.
         "version_id": str(version["_id"]),
         "version_no": version["version_no"],
         "action": action,
@@ -76,15 +74,12 @@ def _count_tokens(text: str) -> int:
 
     if not text:
         return 0
-    from core.local_tokenizer import LocalLlamaTokenizer  # local to avoid cycles
+    from core.local_tokenizer import LocalLlamaTokenizer
     return LocalLlamaTokenizer.count(text)
 
 class DocumentLifecycleService:
     """All state-changing operations on Documents and DocumentVersions."""
 
-    # ------------------------------------------------------------------
-    # Upload a new document, creates v1 Draft.
-    # ------------------------------------------------------------------
     async def create_document_with_first_version(
         self,
         *,
@@ -102,7 +97,6 @@ class DocumentLifecycleService:
             raise HTTPException(400, "content_text is empty after parsing")
 
         token_count = _count_tokens(content_text)
-        # Create parent Document.
         doc = await document_repo.create({
             "title": title.strip(),
             "file_type": file_type.lower(),
@@ -111,9 +105,6 @@ class DocumentLifecycleService:
             "latest_version_no": 1,
             "latest_status": "Draft",
         })
-        # Create v1 Draft.
-        # ``document_id`` MUST be stored as a string — schema is `str`,
-        # and an ObjectId leaks into the response and crashes Pydantic.
         version = await document_version_repo.create({
             "document_id": str(doc["_id"]),
             "version_no": 1,
@@ -140,9 +131,6 @@ class DocumentLifecycleService:
         )
         return {"document": doc, "version": version}
 
-    # ------------------------------------------------------------------
-    # Upload a new version of an existing document.
-    # ------------------------------------------------------------------
     async def create_new_version(
         self,
         *,
@@ -184,14 +172,9 @@ class DocumentLifecycleService:
             target_id=document_id,
             details={"version_no": next_no, "token_count": token_count},
         )
-        # Re-read the parent Document so the response reflects the
-        # bumped latest_version_no / latest_status, not the stale snapshot.
         doc_fresh = await document_repo.get_by_id(document_id)
         return {"document": doc_fresh, "version": version}
 
-    # ------------------------------------------------------------------
-    # Submit Draft → PendingApproval.
-    # ------------------------------------------------------------------
     async def submit_for_approval(
         self, *, document_id: str, version_id: str, actor: Dict[str, Any]
     ) -> Dict[str, Any]:
@@ -199,10 +182,6 @@ class DocumentLifecycleService:
         if not version:
             raise HTTPException(404, "Document version not found")
         _validate_status(version["status"], allowed=("Draft",))
-        # Anyone with write access on the document can submit, but we
-        # keep a tight invariant: only the version's creator submits.
-        # This avoids a manager rejecting then re-submitting on the
-        # creator's behalf without audit trail.
         if version["created_by"] != actor.get("username"):
             raise HTTPException(
                 409,
@@ -233,9 +212,6 @@ class DocumentLifecycleService:
         )
         return updated
 
-    # ------------------------------------------------------------------
-    # Approve or Reject a PendingApproval version.
-    # ------------------------------------------------------------------
     async def approve_or_reject(
         self,
         *,
@@ -255,7 +231,6 @@ class DocumentLifecycleService:
             raise HTTPException(404, "Document version not found")
         _validate_status(version["status"], allowed=("PendingApproval",))
 
-        # Self-approval is forbidden: the person who wrote the version
                                                                     
         if version["created_by"] == actor.get("username"):
             raise HTTPException(
@@ -282,8 +257,6 @@ class DocumentLifecycleService:
             updated = await document_version_repo.update_status(
                 version_id, status=new_status, extra=extra
             )
-            # supersede every previously Approved version of the
-            # same document (excluding the one we just approved).
             superseded_count = await document_version_repo.supersede_previous_approved(
                 document_id, except_version_id=version_id
             )
@@ -309,19 +282,10 @@ class DocumentLifecycleService:
                     "superseded_count": superseded_count,
                 },
             )
-            # Invalidate AI knowledge cache. Done last so a failure here
-            # does not leave the DB in an inconsistent state.
             try:
                 ai_service.refresh_context()
             except Exception:
-                # Don't propagate — the approval itself is valid; cache
-                # will be rebuilt on next chat request.
                 pass
-            # snapshot_version must bump whenever the set of
-            # approved versions changes. We rebuild after the in-memory
-            # cache is cleared so the next chat request reads the new
-            # snapshot. Failures here are non-fatal (the approval stands;
-            # CAA will rebuild on its next request).
             try:
                 from services.knowledge_builder import knowledge_builder
                 await knowledge_builder.rebuild()
@@ -331,7 +295,7 @@ class DocumentLifecycleService:
                     "snapshot will lag until next rebuild.",
                     exc,
                 )
-        else:  # reject
+        else:
             updated = await document_version_repo.update_status(
                 version_id,
                 status="Rejected",
@@ -357,13 +321,8 @@ class DocumentLifecycleService:
                 target_id=version_id,
                 details={"version_no": version["version_no"]},
             )
-            # No cache invalidation on reject — rejected versions were
-            # never in the live context.
         return updated
 
-    # ------------------------------------------------------------------
-    # Expire an Approved version.
-    # ------------------------------------------------------------------
     async def expire(
         self,
         *,
@@ -381,9 +340,6 @@ class DocumentLifecycleService:
             status="Expired",
             extra={"expires_at": _now(), "expired_by": actor.get("username")},
         )
-        # Recompute latest version pointer. If there's still another
-        # Approved version, point at the highest-numbered one; otherwise
-        # point at this newly-Expired one (so the UI shows the truth).
         others = await document_version_repo.list_for_document(document_id)
         next_approved = [v for v in others if v["status"] == "Approved"]
         if next_approved:
@@ -417,8 +373,6 @@ class DocumentLifecycleService:
             ai_service.refresh_context()
         except Exception:
             pass
-        # expiring an Approved version changes the
-        # included set of the knowledge snapshot, so we rebuild.
         try:
             from services.knowledge_builder import knowledge_builder
             await knowledge_builder.rebuild()
@@ -430,9 +384,6 @@ class DocumentLifecycleService:
             )
         return updated
 
-    # ------------------------------------------------------------------
-    # Read-only helpers
-    # ------------------------------------------------------------------
     async def get_history(self, document_id: str) -> List[Dict[str, Any]]:
         return await document_version_repo.list_for_document(document_id)
 
@@ -455,7 +406,6 @@ class DocumentLifecycleService:
         v2 = by_no[v2_no]
         v1_lines = v1.get("content_text", "").splitlines()
         v2_lines = v2.get("content_text", "").splitlines()
-        # Use ndiff which keeps original line endings visible.
         diff_iter = difflib.ndiff(v1_lines, v2_lines)
         added = 0
         removed = 0
@@ -468,7 +418,6 @@ class DocumentLifecycleService:
                 removed += 1
                 rendered.append(line)
             elif line.startswith("? "):
-                # Intra-line marker — emit for full fidelity, frontend
                               
                 rendered.append(line)
             else:

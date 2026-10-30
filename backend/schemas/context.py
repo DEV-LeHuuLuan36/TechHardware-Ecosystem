@@ -9,9 +9,7 @@ from typing import Any, List, Literal, Optional
 from pydantic import BaseModel, Field
 
 
-#: Valid modes for a ContextBuild. ``NO_DATA`` is set when the extractor
                                                                        
-#: in that case.
 ContextMode = Literal["FULL_CONTEXT", "DOS_RAG", "NO_DATA"]
 
 
@@ -55,28 +53,22 @@ class ContextBuildResponse(BaseModel):
     R_size: int
     P_size: int
     D_size: int
-    #: The full prompt string assembled by the Layout stage.
     C: str = Field(
         ...,
         description="Final context string in §7.3.2 order (D R P F q).",
     )
                                                                
-    #:
                                                                   
-    #: stubs (which never compose a rules block), so clients must
-    #: treat ``None`` as "not recorded" rather than "no rules".
     system_prompt: Optional[str] = Field(
         default=None,
         description="System message: voice + anti-fabrication rules.",
     )
                                                                  
-    #: retrieved data (D/R/P/F) followed by the question.
     user_prompt: Optional[str] = Field(
         default=None,
         description="User message: retrieved data (D/R/P/F) + question.",
     )
                                                                   
-    #: which is what Ollama reports as ``prompt_eval_count``.
     system_tokens: int = Field(default=0, ge=0)
     user_tokens: int = Field(default=0, ge=0)
 

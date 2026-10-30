@@ -10,9 +10,6 @@ from typing import Any, Dict, List, Optional
 from core.rbac import Role, has_role
 
 
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
 
 def _serialize_dt(value: Any) -> Optional[str]:
     """Return ISO string for a datetime, or None."""
@@ -29,9 +26,7 @@ def _extract_snippet(text: str | None, max_chars: int = 200) -> Optional[str]:
     return cleaned[:max_chars] if len(cleaned) > max_chars else cleaned
 
 
-# ---------------------------------------------------------------------------
                        
-# ---------------------------------------------------------------------------
 
 async def get_message_history(
     *,
@@ -56,7 +51,6 @@ async def get_message_history(
         query["user_id"] = uid
     elif not (has_role(current_user, Role.SALES_MANAGER) or
               has_role(current_user, Role.SYSTEM_ADMIN)):
-        # No role → return empty
         return [], 0
 
     rows = await messages_repo.get_all(
@@ -68,7 +62,6 @@ async def get_message_history(
 
     total = await messages_repo.count(query=query)
 
-    # Enrich with computed fields.
     enriched: List[Dict[str, Any]] = []
     for r in rows:
         r["has_citations"] = bool(r.get("citations"))
@@ -76,19 +69,15 @@ async def get_message_history(
         r["has_feedback"] = feedback is not None
         r["feedback_rating"] = feedback.get("rating") if feedback else None
         r["message_id"] = str(r.get("id") or r.get("_id") or "")
-        # Remove internal _id, keep message_id
         r.pop("_id", None)
         r.pop("id", None)
-        # Serialize datetime for JSON
         r["created_at"] = _serialize_dt(r.get("created_at"))
         enriched.append(r)
 
     return enriched, total
 
 
-# ---------------------------------------------------------------------------
                 
-# ---------------------------------------------------------------------------
 
 async def get_message_trace(
     *,
@@ -114,12 +103,10 @@ async def get_message_trace(
     from repositories.context_builds import context_build_repo
     from repositories.knowledge_snapshots import knowledge_snapshot_repo
 
-    # Load message row.
     msg = await messages_repo.get_by_id(message_id)
     if not msg:
         return None
 
-    # Build trace response skeleton from message fields.
     trace: Dict[str, Any] = {
         "message_id": str(msg.get("id") or msg.get("_id") or ""),
         "conversation_id": msg.get("conversation_id"),
@@ -133,7 +120,6 @@ async def get_message_trace(
         "completion_tokens": msg.get("completion_tokens"),
     }
 
-    # Attach context build data.
     ctx_id = msg.get("context_build_id")
     if ctx_id:
         try:
@@ -153,15 +139,11 @@ async def get_message_trace(
         trace["build_latency_ms"] = ctx.get("build_latency_ms")
         trace["product_data_hash"] = ctx.get("product_data_hash")
 
-        # Included doc versions from knowledge_snapshots (by snapshot_version).
         sv = ctx.get("snapshot_version")
         if sv:
             snap = await knowledge_snapshot_repo.get_by_version(int(sv))
             if snap:
                 doc_vers = snap.get("included_doc_versions") or []
-                # Sanitize: ensure doc_id and version_id are strings
-                # (ObjectId coming from Mongo would break the FE JSON
-                # schema — included_doc_versions.doc_id must be str).
                 for d in doc_vers:
                     if d.get("doc_id") is not None:
                         d["doc_id"] = str(d["doc_id"])
@@ -173,11 +155,9 @@ async def get_message_trace(
                                                       
         trace["policy_snapshots"] = ctx.get("policy_snapshots") or []
 
-        # Citations: build TraceCitation from message.citations + ctx.segments.
         citations_raw = msg.get("citations") or []
         segments = ctx.get("segments") or []
 
-        # Build a lookup: (source_type, source_id, version_no) → segment snippet
         seg_map: Dict[tuple, Dict] = {}
         for seg in segments:
             key = (
@@ -207,7 +187,6 @@ async def get_message_trace(
         trace["citations"] = trace_citations
 
     else:
-        # No context build (NO_DATA path or old record).
         trace["context_build_id"] = None
         trace["snapshot_version"] = 0
         trace["snapshot_built_at"] = None

@@ -34,7 +34,7 @@ const API_BASE_URL =
  *   - ``products/<sku>/<hash>.<ext>``     (newly persisted)
  *   - ``products\<sku>\<hash>.<ext>``     (legacy Windows-path build)
  *   - ``/uploads/products/<sku>/...``     (legacy absolute-from-root)
- *   - ``https://...``                     (already absolute, returned as-is)
+ *   - ``https:
  *
  * The bare relative path resolves against the FE's own origin (the
  * 5174 admin-web host), which 404s, so the URL must be rewritten to

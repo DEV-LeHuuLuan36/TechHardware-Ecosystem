@@ -56,11 +56,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   const [rememberMe, setRememberMeState] = useState<boolean>(initialRemember);
   const setRememberMe = useCallback((value: boolean) => {
     setRememberMeState(value);
-    // Persist the *choice* even before the next successful login
-    // so a logout keeps the operator's checkbox state.
     authStorage.writeRememberFlag(value);
-    // Toggling the checkbox mid-session must not leave a token in the
-    // *opposite* store — drop it so the next request bounces to /login.
     if (value === rememberMe) return;
     const tokenInNewStore = (value ? localStorage : sessionStorage).getItem(TOKEN_KEY);
     if (!tokenInNewStore) {
@@ -123,7 +119,6 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       }
       setUser(u);
     } catch {
-      // 401 will be caught by the interceptor.
     }
   }, [token, rememberMe]);
 
@@ -135,7 +130,6 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     [user]
   );
 
-  // Listen for 401 events from the axios interceptor.
   useEffect(() => {
     const handler = () => {
       salesRunStore.reset();

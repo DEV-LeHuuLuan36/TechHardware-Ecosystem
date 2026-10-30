@@ -84,9 +84,6 @@ export const HistoryAssistant: React.FC = () => {
     let cancelled = false;
     setLoading(true);
     setError(null);
-    // Backend gates this endpoint by role: SALES (own), SALES_MANAGER
-    // and SYSTEM_ADMIN see all rows. We still check on the client so
-    // the UI can render an empty state if the role lacks the data.
     historyAPI.list(100)
       .then((res) => {
         if (cancelled) return;
@@ -119,10 +116,6 @@ export const HistoryAssistant: React.FC = () => {
       alert(t('historyAssistant.traceGateAlert'));
       return;
     }
-    // Admin history was relocated from the Sales Portal; the trace
-    // route moved with it. Old Sales paths (/history/:id) now
-    // redirect to the assistant page, so the admin trace must use
-    // /history-assistant/:id.
     navigate(`/history-assistant/${mid}`);
   };
 

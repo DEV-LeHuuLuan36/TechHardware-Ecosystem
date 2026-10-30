@@ -33,11 +33,8 @@ from __future__ import annotations
 
 from services.assistant_turn.intents import TurnIntent, classify, strip_diacritics
 
-#: Default when nothing matches. Also the type that never needs extra
-#: rule-engine figures.
 DEFAULT_CONTENT_TYPE = "customer_reply"
 
-#: All types this module is allowed to return.
 INFERABLE_CONTENT_TYPES = frozenset(
     {"customer_reply", "quote_email", "cskh_script"}
 )
@@ -50,16 +47,7 @@ def _norm(text: str) -> str:
     return " ".join(strip_diacritics(text).lower().split())
 
 
-# ---------------------------------------------------------------------------
-# Keyword tables. Matched as substrings of the normalised message.
-# ---------------------------------------------------------------------------
 
-#: Bulk quote / wholesale order. Deliberately narrow: the message must
-#: mention quoting OR a volume/order context, not merely the word "giá"
-#: (that alone is a normal customer question).
-# NOTE: every entry is already diacritic-stripped, because
-# :func:`_norm` strips them before matching. Writing "báo giá" here
-# would never match.
 _QUOTE_PHRASES: tuple[str, ...] = (
     "bao gia",
     "bang gia",
@@ -76,9 +64,6 @@ _QUOTE_PHRASES: tuple[str, ...] = (
     "gia theo so luong",
 )
 
-#: Quantity that signals a bulk context. Matches "50 may", "mua 30 cai",
-#: "sl 100". Like every other table here, the entries are
-#: diacritic-stripped.
 _QUANTITY_RE_TOKENS = (
     "mua 10",
     "mua 20",
@@ -96,8 +81,6 @@ _QUANTITY_RE_TOKENS = (
     "so luong 100",
 )
 
-#: Customer-care / after-sales script. These messages ask for a
-#: *follow-up flow*, not an answer to a product question.
 _CSKH_PHRASES: tuple[str, ...] = (
     "kich ban cskh",
     "script cskh",
@@ -141,29 +124,21 @@ def infer_content_type(message: str) -> str:
 
     norm = _norm(raw)
 
-    # ---- 1. Explicit bulk-quote wording wins. ------------------------
     if any(p in norm for p in _QUOTE_PHRASES):
         return "quote_email"
 
-    # ---- 2. Intent signals that mean "this is a bulk order". -------
-    # ``QUANTITY_DISCOUNT`` fires on "mua 50", "số lượng lớn",
-    # "chiết khấu" etc. A bare price question ("iPhone 18 giá bao
-    # nhiêu") does NOT produce it, so there is no false escalation.
     intents = classify(raw)
     if intents.has(TurnIntent.QUANTITY_DISCOUNT):
         return "quote_email"
     if intents.has(TurnIntent.POLICY_BUSINESS):
         return "quote_email"
 
-    # ---- 3. Quantity tokens (covers "50 máy" without "mua"). -------
     if any(tok in norm for tok in _QUANTITY_RE_TOKENS):
         return "quote_email"
 
-    # ---- 4. Follow-up-care script wording. -------------------------
     if any(p in norm for p in _CSKH_PHRASES):
         return "cskh_script"
 
-    # ---- 5. Safe default. -------------------------------------------
     return DEFAULT_CONTENT_TYPE
 
 

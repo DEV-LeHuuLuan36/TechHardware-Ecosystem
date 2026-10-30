@@ -49,9 +49,6 @@ from .columns import (
 logger = logging.getLogger(__name__)
 
 
-# ---------------------------------------------------------------------------
-# Data classes
-# ---------------------------------------------------------------------------
 
 @dataclass
 class RowError:
@@ -59,7 +56,7 @@ class RowError:
     section: str
     row: int
     column: str
-    message: str  # already VI/EN bilingual
+    message: str
 
     def to_dict(self) -> dict[str, str]:
         return {
@@ -116,7 +113,7 @@ class ProductRow:
 class GuideRow:
     """One entry under PHẦN 2 — CẨM NANG."""
     title: str
-    scope: str  # series name, or "Chung"
+    scope: str
     sections: dict[str, str] = field(default_factory=dict)
 
 
@@ -124,7 +121,7 @@ class GuideRow:
 class PolicyRow:
     """One policy block in PHẦN 3 — CHÍNH SÁCH."""
     title: str
-    scope: str  # "Toàn hệ thống" or "Hãng <name>"
+    scope: str
     content: str = ""
     is_discount: bool = False
     discount_min_qty: int | None = None
@@ -158,12 +155,12 @@ class OtherDocRow:
 
 @dataclass
 class ImageAssignment:
-    sku: str | None  # None = unassigned
+    sku: str | None
     image_bytes: bytes
     extension: str
     mime_type: str
-    raw_alt: str  # whatever was in alt text before stripping
-    source_index: int  # position in the document (for diagnostics)
+    raw_alt: str
+    source_index: int
 
 
 @dataclass
@@ -189,9 +186,6 @@ class ReaderResult:
     warnings: list[str]
 
 
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
 
 _SECTION_RE = re.compile(r"PHẦN\s+([1-4])", re.IGNORECASE)
 _GUIDE_HEADER_RE = re.compile(r"^\s*Cẩm nang\s*:\s*(.+)$", re.IGNORECASE)
@@ -209,13 +203,6 @@ _SESSION_HEADER_RE = re.compile(
 )
 
 
-# ---------------------------------------------------------------------------
-# Placeholder / "example" detector (mục 2.c)
-#
-# The empty template (and many operator drafts) keep "VD -" / "VD –"
-# markers so the structure is visible. We block those uploads: the
-# template must be scrubbed before it can be applied.
-# ---------------------------------------------------------------------------
 _EXAMPLE_VD_TOKEN = re.compile(r"^\s*VD[\s\-–—]+", re.IGNORECASE)
 
 
@@ -231,9 +218,6 @@ def _detect_example_placeholders(data: "CatalogueData") -> list[RowError]:
     and "Tài liệu" titles.
     """
     out: list[RowError] = []
-    # Catalogue SKUs. We only flag the root ProductRow.sku / variant
-    # SKU; product codes and series are not flagged because they are
-    # not visible labels.
     for idx, product in enumerate(data.products, start=1):
         if _starts_with_vd(product.product_code or ""):
             out.append(RowError(
@@ -248,8 +232,7 @@ def _detect_example_placeholders(data: "CatalogueData") -> list[RowError]:
                     "File còn nội dung ví dụ (SKU bắt đầu bằng \"VD-\" / "
                     "Example content left in file (SKU starts with \"VD-\")",
                 ))
-                break  # one error per row is enough
-    # Guides (cẩm nang), policies, others.
+                break
     for idx, guide in enumerate(data.guides, start=1):
         if _starts_with_vd(guide.title or ""):
             out.append(RowError(
@@ -281,9 +264,6 @@ def _detect_example_placeholders(data: "CatalogueData") -> list[RowError]:
     return out
 
 
-# ---------------------------------------------------------------------------
-# Reader
-# ---------------------------------------------------------------------------
 
 class ReaderDocCatalogue:
     """Single entry point: ``ReaderDocCatalogue().read(path)``."""
@@ -310,9 +290,6 @@ class ReaderDocCatalogue:
         errors: list[RowError] = []
         warnings: list[str] = []
 
-        # Step 1 — walk paragraphs to identify which section each block of
-        # paragraphs belongs to. Tables themselves don't carry section
-        # context, so we have to thread it through.
         catalogue_table, catalogue_header_pos = self._find_catalogue_table(doc)
 
         product_rows: list[ProductRow] = []
@@ -330,9 +307,6 @@ class ReaderDocCatalogue:
         }
 
         if catalogue_table is None:
-            # A catalogue table is required — without it the file is
-            # blocked. Still try to parse the textual sections so the FE
-            # gets a full diagnostic instead of a half-empty response.
             errors.append(RowError(
                 "PHẦN 1 – CATALOGUE", 0, "(table)",
                 "Thiếu bảng sản phẩm / Missing catalogue table",
@@ -370,15 +344,9 @@ class ReaderDocCatalogue:
             images=images,
             **session_meta,
         )
-        # Block the upload if the file still carries placeholder
-        # content (mục 2.c). The operator must scrub every "VD-" /
-        # "VD –" marker before re-uploading.
         errors.extend(_detect_example_placeholders(data))
         return ReaderResult(data=data, errors=errors, warnings=warnings)
 
-    # ------------------------------------------------------------------
-    # Session metadata (optional, very first table)
-    # ------------------------------------------------------------------
     def _parse_session_meta(self, doc: Document) -> dict[str, str | None]:
         """Pick up the optional ``Bảng thông tin phiên`` table at the top."""
         meta: dict[str, str | None] = {
@@ -406,9 +374,6 @@ class ReaderDocCatalogue:
                 break
         return meta
 
-    # ------------------------------------------------------------------
-    # Catalogue table
-    # ------------------------------------------------------------------
 
     def _find_catalogue_table(self, doc: Document) -> tuple[Any | None, int]:
         """Return (table, header_row_idx) for the catalogue table or (None, -1).
@@ -440,16 +405,8 @@ class ReaderDocCatalogue:
         result = CatalogueParseResult()
 
         headers = [normalise_header(c.text) for c in table.rows[header_row_idx].cells]
-        # Validate required columns.
         missing = CATALOGUE_REQUIRED_COLUMNS - set(headers)
         if missing:
-                # Block the file; include the list of missing columns in
-                # both the column field and the message so the FE can
-                # render a precise diagnostic. We render the missing
-                # names with their original Vietnamese alias (the header
-                # was already normalised so we round-trip via
-                # CATALOGUE_REQUIRED_COLUMNS — for SKU we know the
-                # canonical name is just ``SKU``).
                 pretty_names = {
                     "sku": "SKU",
                     "product_name": "Tên sản phẩm",
@@ -465,10 +422,8 @@ class ReaderDocCatalogue:
                 ))
                 return result
 
-        # Track duplicate SKUs.
         seen_skus: dict[str, int] = {}
 
-        # First pass — parse raw rows.
         raw_rows: list[tuple[int, dict[str, str], list[str]]] = []
         for ridx, row in enumerate(table.rows[header_row_idx + 1:], start=header_row_idx + 2):
             cells = [c.text.strip() for c in row.cells]
@@ -485,8 +440,6 @@ class ReaderDocCatalogue:
                         extras.append(value)
             raw_rows.append((ridx, raw, extras))
 
-        # Second pass — coerce. Required fields first so we can detect
-        # which row is responsible when something is malformed.
         for ridx, raw, extras in raw_rows:
             sku = raw.get("sku", "")
             if not sku:
@@ -506,7 +459,6 @@ class ReaderDocCatalogue:
             try:
                 variant = self._coerce_variant(raw, extras=extras)
             except CoercionError as exc:
-                # Already carries the row + column context.
                 col = self._column_for_message(str(exc), raw)
                 result.errors.append(RowError(
                     "PHẦN 1 – CATALOGUE", ridx, col,
@@ -523,16 +475,9 @@ class ReaderDocCatalogue:
             seen_skus[sku] = ridx
             result.variants.append(variant)
 
-        # Group into products by product_code (or (name, brand)).
         products = self._group_variants(result.variants, result.warnings)
         result.products = products
 
-        # Detect empty knowledge entries — a heading with no body. These
-        # aren't fatal: the operator may have left a placeholder. We
-        # surface them as warnings so the preview banner can display
-        # them, and the apply step will skip the write. The reader
-        # already parsed the textual parts, so we just walk whatever
-        # the parser collected.
         textual = self._parse_textual_parts(doc, table)
         guides, policies, discount_tiers, combos, others, _txt_warnings = textual
         for g in guides:
@@ -552,8 +497,6 @@ class ReaderDocCatalogue:
                 result.warnings.append(
                     f"Tài liệu '{o.title}' có tiêu đề nhưng không có nội dung — sẽ bỏ qua khi xuất."
                 )
-        # Stash the textual parts on the result so the apply step can
-        # use them without re-parsing the document.
         if not hasattr(result, "guides") or result.guides is None:
             result.guides = guides
         if not hasattr(result, "policies") or result.policies is None:
@@ -588,7 +531,6 @@ class ReaderDocCatalogue:
         if raw.get("warranty_months") not in (None, ""):
             warranty = coerce_int(raw["warranty_months"])
 
-        # Optional product_code, series, sale_status — keep as strings.
         product_code = (raw.get("product_code") or "").strip() or None
         series = (raw.get("series") or "").strip() or None
         sale_status = (raw.get("sale_status") or "").strip() or None
@@ -634,7 +576,6 @@ class ReaderDocCatalogue:
             if v.product_code:
                 key = v.product_code
             else:
-                # Fall back to (name + brand) per mục 2.
                 key = f"{(v.product_name or '').strip()}::{(v.brand or '').strip()}"
             product = products.get(key)
             if product is None:
@@ -647,7 +588,6 @@ class ReaderDocCatalogue:
                     warranty_months=v.warranty_months,
                 )
                 products[key] = product
-            # First variant's metadata is canonical; warn on mismatch.
             for fld in ("series", "category", "brand", "warranty_months"):
                 first_val = getattr(product, fld)
                 new_val = getattr(v, fld)
@@ -661,9 +601,6 @@ class ReaderDocCatalogue:
             product.variants.append(v)
         return list(products.values())
 
-    # ------------------------------------------------------------------
-    # Image collection (mục 2 alt-text rules)
-    # ------------------------------------------------------------------
     def _find_image_column_index(self, catalogue_table) -> int:
         """Return the 0-based column index of the Ảnh cell, or -1.
 
@@ -708,19 +645,14 @@ class ReaderDocCatalogue:
         A_NS = "http://schemas.openxmlformats.org/drawingml/2006/main"
         R_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
         M_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
-        rels = doc.part.rels  # maps rId -> relationship
+        rels = doc.part.rels
 
-        # Pre-compute the (row_index, sku) lookup for the catalogue
-        # table so cell-based images can be resolved without alt text.
         image_col = self._find_image_column_index(catalogue_table)
         row_sku_map: dict[int, str] = {}
         if catalogue_table is not None and image_col >= 0:
             for r_idx, row in enumerate(
                 catalogue_table.rows[1:], start=1
             ):
-                # SKU is always the first canonical column in the
-                # template, but we resolve it through the header so the
-                # reader still works if the operator reorders columns.
                 from .columns import normalise_header
                 headers = [normalise_header(c.text)
                            for c in catalogue_table.rows[0].cells]
@@ -733,15 +665,10 @@ class ReaderDocCatalogue:
                     if sku_text:
                         row_sku_map[r_idx] = sku_text
 
-        # Walk every docPr anywhere in the body. For each one, decide
-        # its SKU using (in order): row index, alt text, then leave
-        # unassigned.
         for idx, docPr in enumerate(
             body.findall(f".//{{{W_NS}}}docPr"), start=1
         ):
             parent = docPr.getparent()
-            # Walk up to find the enclosing w:tc (table cell) and the
-            # table row, so we can detect cell-based placement.
             anc = parent
             tc = None
             tr = None
@@ -780,11 +707,9 @@ class ReaderDocCatalogue:
                 else ""
             )
 
-            # SKU resolution
             sku: str | None = None
             raw_alt = ""
             if in_cell and tr is not None and catalogue_table is not None:
-                # Map tr element back to a row index in catalogue_table.
                 for r_idx, r_el in enumerate(
                     catalogue_table._element.findall(f"{{{M_NS}}}tr")
                 ):
@@ -792,7 +717,6 @@ class ReaderDocCatalogue:
                         sku = row_sku_map.get(r_idx)
                         break
             if sku is None:
-                # Alt-text path: title / descr / name
                 alt_candidates = (
                     docPr.get("title") or "",
                     docPr.get("descr") or "",
@@ -824,7 +748,6 @@ class ReaderDocCatalogue:
                         f"Ảnh #{idx}: không có alt text (SKU) / Image #{idx}: no alt text (SKU)"
                     )
 
-        # Surface multi-image-per-SKU warnings (mục 2.d).
         per_sku: dict[str, int] = {}
         for img in result.images:
             if img.sku:
@@ -837,9 +760,6 @@ class ReaderDocCatalogue:
                 )
         return result
 
-    # ------------------------------------------------------------------
-    # Textual parts (guides, policies, combos, others)
-    # ------------------------------------------------------------------
     def _parse_textual_parts(self, doc: Document, catalogue_table: Any):
         """Walk the paragraphs in document order; segment by header lines."""
         guides: list[GuideRow] = []
@@ -849,12 +769,10 @@ class ReaderDocCatalogue:
         others: list[OtherDocRow] = []
         warnings: list[str] = []
 
-        # Build the catalogue-table lookup so we can skip those paragraphs.
         cat_el = catalogue_table._element if catalogue_table is not None else None
 
-        # Body element order.
         body = doc.element.body
-        current: tuple[str, Any] | None = None  # (kind, target)
+        current: tuple[str, Any] | None = None
         bundle: list[str] = []
 
         def flush():
@@ -867,7 +785,6 @@ class ReaderDocCatalogue:
             if kind == "guide":
                 target.sections.setdefault("_title", target.title)
                 if text:
-                    # store as the "body" section; FE / persistence decide.
                     target.sections["body"] = text
             elif kind == "policy":
                 if not target.is_discount:
@@ -876,7 +793,6 @@ class ReaderDocCatalogue:
                 if text:
                     target.content = text
             elif kind == "discount_tier_table":
-                # tier rows are emitted directly via _consume_discount_table
                 pass
             elif kind == "combo_table":
                 pass
@@ -885,7 +801,6 @@ class ReaderDocCatalogue:
         for child in body.iterchildren():
             tag = child.tag.split("}")[-1]
             if tag == "p":
-                # Skip paragraphs that belong to the catalogue table (rare).
                 from docx.text.paragraph import Paragraph
                 p = Paragraph(child, doc.part)
                 if cat_el is not None and child.getparent() is cat_el:
@@ -893,10 +808,6 @@ class ReaderDocCatalogue:
                 text = p.text.strip()
                 if not text:
                     continue
-                # Section markers ("PHẦN N") always end whatever bundle
-                # we were collecting. We deliberately don't start a new
-                # bundle — the actual content for each section has its
-                # own header (Cẩm nang:, Chính sách:, etc.).
                 if _SECTION_RE.match(text):
                     flush()
                     continue
@@ -919,14 +830,6 @@ class ReaderDocCatalogue:
                 m = _DISCOUNT_HEADER_RE.match(text)
                 if m:
                     flush()
-                    # The discount tier rows themselves carry the
-                    # numeric data. We do NOT synthesise a PolicyRow
-                    # for the header line because that would create a
-                    # round-trip mismatch: the exporter would not emit
-                    # the same PolicyRow unless the operator added it
-                    # explicitly. Instead the discount tiers are
-                    # surfaced via ``CatalogueData.discount_tiers``,
-                    # and the scope is taken from the header text.
                     current = ("discount_table_followup", m.group(1).strip())
                     continue
                 m = _COMBO_HEADER_RE.match(text)
@@ -942,7 +845,6 @@ class ReaderDocCatalogue:
                     others.append(o)
                     current = ("other", o)
                     continue
-                # Plain body text — append to current bundle.
                 bundle.append(text)
             elif tag == "tbl":
                 from docx.table import Table
@@ -962,11 +864,9 @@ class ReaderDocCatalogue:
                     warnings.extend(combo_warns)
                     combos.extend(combo_data)
                 elif kind == "guide":
-                    # Optional structured sections inside a guide.
                     flush()
                     self._absorb_guide_subtable(tbl, current[1], warnings)
                 else:
-                    # Stray table outside any section — keep going.
                     flush()
         flush()
         return guides, policies, discount_tiers, combos, others, warnings
@@ -995,9 +895,6 @@ class ReaderDocCatalogue:
         if not tbl.rows:
             return [], warnings
         headers = [normalise_header(c.text) for c in tbl.rows[0].cells]
-        # Allow either ``tier_min``/``tier_max`` or ``min_qty``/``max_qty``
-        # so legacy files that used the English-only column names keep
-        # working. The alias map handles Vietnamese variants.
         try:
             min_i = next(
                 i for i, h in enumerate(headers)
@@ -1034,7 +931,6 @@ class ReaderDocCatalogue:
                 continue
             out.append(DiscountTier(min_qty=mn, max_qty=mx, percent=pct))
 
-        # Detect overlap / gap.
         sorted_t = sorted(out, key=lambda x: x.min_qty)
         for i in range(len(sorted_t) - 1):
             a, b = sorted_t[i], sorted_t[i + 1]
@@ -1087,9 +983,6 @@ class ReaderDocCatalogue:
         return out, warnings
 
 
-# ---------------------------------------------------------------------------
-# Local helpers used inside _parse_catalogue_table
-# ---------------------------------------------------------------------------
 
 @dataclass
 class CatalogueParseResult:

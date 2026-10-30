@@ -16,10 +16,6 @@ from repositories.policies import (
 )
 from services.ai import ai_service
 
-# pure helpers (select_tier / tiers_valid / scope_matches / dt_overlaps)
-# moved to the Rule Engine kernel and made public. The kernel must not depend
-# on the policy-lifecycle service; this service now imports from the kernel.
-# The local underscores keep the rest of this file untouched.
 from services.rule_engine.pricing import (
     dt_overlaps as _dt_overlaps,
     scope_matches as _scope_matches,
@@ -32,9 +28,6 @@ def _now() -> datetime:
     return datetime.utcnow()
 
 
-# ------------------------------------------------------------------
-# State machine helpers
-# ------------------------------------------------------------------
 
 def _validate_status(value: str, allowed: Tuple[str, ...]) -> None:
     if value not in allowed:
@@ -64,16 +57,10 @@ async def _audit(
     return await audit_log_repo.create(entry)
 
 
-# ------------------------------------------------------------------
-# Policy Service
-# ------------------------------------------------------------------
 
 class PolicyService:
     """All state-changing and query operations on PriceLists and DiscountPolicies."""
 
-    # =================================================================
-    # PriceList CRUD
-    # =================================================================
 
     async def create_price_list(
         self,
@@ -191,9 +178,6 @@ class PolicyService:
             pass
         return updated
 
-    # =================================================================
-    # DiscountPolicy CRUD
-    # =================================================================
 
     async def create_discount_policy(
         self,
@@ -327,11 +311,9 @@ class PolicyService:
             )
             return updated
 
-        # ---- APPROVE ----
         if policy["created_by"] == actor.get("username"):
             raise HTTPException(409, "BR-02: approver must differ from creator")
 
-        # overlap check
         approved_overlapping = await discount_policy_repo.find_overlapping(
             product_ids=policy.get("product_ids", []),
             category_ids=policy.get("category_ids", []),
@@ -343,22 +325,18 @@ class PolicyService:
         for other in approved_overlapping:
             if other["status"] != "Approved":
                 continue
-            # Check time overlap
             if not _dt_overlaps(
                 policy.get("effective_from"), policy.get("effective_to"),
                 other.get("effective_from"), other.get("effective_to"),
             ):
                 continue
-            # Check scope overlap
             p_ids = set(policy.get("product_ids", []))
             o_p_ids = set(other.get("product_ids", []))
             c_ids = set(policy.get("category_ids", []))
             o_c_ids = set(other.get("category_ids", []))
-            # Full overlap: same product_ids AND same category_ids
             full_overlap = (p_ids == o_p_ids) and (c_ids == o_c_ids)
             partial_overlap = (p_ids & o_p_ids or c_ids & o_c_ids) and not full_overlap
             if full_overlap:
-                # Auto-supersede
                 await discount_policy_repo.supersede_previous(
                     product_ids=list(p_ids),
                     category_ids=list(c_ids),
@@ -373,7 +351,6 @@ class PolicyService:
                 }
                 break
             elif partial_overlap:
-                # Partial overlap → BLOCK
                 raise HTTPException(
                     409,
                     f"BR-03: policy '{other.get('title')}' has partial scope overlap "
@@ -437,9 +414,6 @@ class PolicyService:
             pass
         return updated
 
-    # =================================================================
-    # Rule Engine — get_active_policy
-    # =================================================================
 
     async def get_active_policy(
         self,
@@ -455,16 +429,13 @@ class PolicyService:
             raise HTTPException(400, "qty must be >= 1")
         now = as_of or _now()
 
-        # PriceList — use the approved, in-window entry for this product
         pl = await price_list_repo.get_active(product_id=product_id, as_of=now)
         list_price = pl.get("list_price", 0.0) if pl else 0.0
 
-        # DiscountPolicy — find all Approved + in-window policies
         candidates = await discount_policy_repo.get_active(
             product_id=product_id, category_id=category_id, as_of=now
         )
         if not candidates:
-            # No discount policy → zero discount
             return {
                 "product_id": product_id,
                 "qty": qty,
@@ -479,13 +450,11 @@ class PolicyService:
                 "total_price": round(list_price * qty, 2),
             }
 
-        # Score each candidate by scope priority
         scored = []
         for p in candidates:
             score = _scope_matches(p, product_id, category_id)
             created = p.get("created_at", datetime.min)
             scored.append((score, created, p))
-        # Sort: highest priority first; tie-break by newest created_at first
         scored.sort(key=lambda x: (x[0], x[1].timestamp()), reverse=True)
         best = scored[0][2]
         tiers = best.get("tiers", [])
@@ -508,9 +477,6 @@ class PolicyService:
             "total_price": total,
         }
 
-    # =================================================================
-    # Read-only helpers
-    # =================================================================
 
     async def get_price_list(self, policy_id: str) -> Optional[Dict[str, Any]]:
         return await price_list_repo.get_by_id(policy_id)

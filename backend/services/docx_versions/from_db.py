@@ -115,35 +115,16 @@ class CatalogueFromDB:
         data.products = await self._load_products()
         data.guides, data.policies, data.others = await self._load_knowledge()
         data.discount_tiers = await self._load_discount_tiers()
-        # Surface the discount policy itself as a virtual PolicyRow so
-        # the round-trip exporter can echo the policy header line. The
-        # reader's plain-policies filter (``not p.is_discount``) still
-        # keeps this row out of the section that lists "Chính sách: ...".
         discount_row = await self._load_discount_policy_row()
         if discount_row is not None:
             data.policies.append(discount_row)
         data.combos = await self._load_combos()
-        # Hydrate data.images from the variant image_url fields
-        # (apply.py stores one picture per SKU; the exporter then
-        # embeds the bytes into the Ảnh column of the catalogue
-        # table). Each product contributes AT MOST one picture per
-        # variant, deduped by URL so the same content does not get
-        # embedded multiple times in the table.
         data.images = await self._load_variant_images(data.products)
         return data
 
-    # ------------------------------------------------------------------
-    # Products -> ProductRow + VariantRow[]
-    # ------------------------------------------------------------------
     async def _load_products(self) -> list[ProductRow]:
         from core.database import get_database
         from repositories.products import product_repo
-        # Filter the catalogue to the current session when one
-        # exists. Without this the export would surface every
-        # product every session ever produced, including rows that
-        # have already been marked out-of-session by a later
-        # approved DOCX (mục 5: "current_session(1).docx có 167
-        # SKU" was caused by exactly this).
         from core.database import get_database as _get_db
         _db = _get_db()
         cur = await _db["docx_sessions"].find_one({"status": "Current"})
@@ -156,34 +137,12 @@ class CatalogueFromDB:
             limit=10_000, descending=False, session_filter=session_filter,
         )
         price_lists = await _load_active_price_lists()
-        # Resolve every category id -> display name in ONE async round
-        # trip. ``motor`` returns coroutines for every find_one call, so
-        # the previous sync helper silently cached a Future and the
-        # ``cat.get(...)`` lookup blew up at the first variant
-        # (``AttributeError: '_asyncio.Future' object has no attribute
-        # 'get'``). Doing this once here keeps the inner loop synchronous
-        # and avoids one round trip per SKU.
         category_map = await self._load_category_map()
-        # Reload each product with its full ``variants[]`` so we
-        # can pick up the persisted ``image_url`` (apply.py writes
-        # one image per SKU; the catalogue must surface it in the
-        # export so the DOCX cell at column "Ảnh" shows a real
-        # picture rather than an empty cell).
         from bson import ObjectId as _ObjectId
         products: list[ProductRow] = []
-        # Track which image bytes we have already loaded during
-        # this pass so multiple variants sharing the same picture
-        # do not force a redundant read from disk.
         image_cache: Dict[str, bytes] = {}
-        # Track MIME / extension per digest so the ImageAssignment
-        # we hand to the exporter carries the right extension.
         image_meta: Dict[str, tuple[str, str]] = {}
-        # Track which product-level image was used first so the
-        # exporter can use the first image we encounter per SKU.
         for item in items:
-            # Round-trip to Mongo so the variants[] image_url is
-            # present (the search_and_filter projection may have
-            # trimmed it on some callers).
             try:
                 _id = item.get("id") or item.get("_id")
                 full = await _db["products"].find_one({"_id": _ObjectId(_id)})
@@ -212,18 +171,9 @@ class CatalogueFromDB:
                     promo_from = pl.get("promo_from") or pl.get("effective_from")
                     promo_to = pl.get("promo_to") or pl.get("effective_to")
                 v_image_url = v.get("image_url")
-                # Surface one image per variant. When the same
-                # picture is reused by several storage variants
-                # (very common for a product with multiple SKU
-                # configurations) we want the bytes to live in
-                # data.images under the first SKU we see and every
-                # subsequent variant just gets the same picture
-                # back from the cache.
                 if v_image_url and v_sku:
                     digest = v_image_url.rsplit("/", 1)[-1].split(".")[0]
                     if digest in image_cache:
-                        # already loaded by an earlier variant of
-                        # this same product
                         pass
                 vr = VariantRow(
                     sku=v_sku,
@@ -251,17 +201,6 @@ class CatalogueFromDB:
                     os=None,
                     extra_attrs={},
                 )
-                # VariantRow is a dataclass without a public
-                # image_url field. Attach the URL as a private
-                # attribute so the image-hydration pass can pick
-                # it up without touching the dataclass surface.
-                # The product carries its tech specs in a flat
-                # ``specs`` array (key/value). The catalogue
-                # template wants the structured fields on each
-                # variant row, so we project the spec list once
-                # per product and stamp it onto every variant
-                # (mục 5: the legacy export had these cells
-                # blank).
                 spec_map: Dict[str, str] = {}
                 for sp in (full.get("specs") or []):
                     if isinstance(sp, dict) and sp.get("key"):
@@ -276,17 +215,11 @@ class CatalogueFromDB:
                             return v
                     return None
                 setattr(vr, "_image_url", v_image_url)
-                # Same trick for the Vietnamese category label —
-                # resolve via the pre-loaded category map (1 round
-                # trip total) instead of a sync helper that would
-                # silently cache a coroutine under motor.
                 setattr(
                     vr,
                     "_category_label",
                     self._display_category_name(full.get("category_id") or "", category_map),
                 )
-                # Stamp the spec fields directly on the variant so
-                # the exporter doesn't have to look them up.
                 vr.screen = _spec("screen", "screen_size", "màn hình")
                 vr.chip = _spec("chip", "chipset", "vi xử lý")
                 vr.ram = _spec("ram", "memory")
@@ -323,17 +256,10 @@ class CatalogueFromDB:
                 warranty_months=(full.get("warranty") or {}).get("months"),
                 extra_attrs={},
             ))
-        # We deliberately do NOT mutate ``self`` here — the image
-        # hydration runs through the higher-level load() path
-        # which has access to data.images. The exporter reads
-        # data.images and matches by variant_sku.
         self._image_cache = image_cache
         self._image_meta = image_meta
         return products
 
-    # ------------------------------------------------------------------
-    # Knowledge: approved document_versions -> guides / policies / others
-    # ------------------------------------------------------------------
     async def _load_knowledge(self):
         from core.database import get_database
         from repositories.documents import document_version_repo
@@ -346,10 +272,6 @@ class CatalogueFromDB:
         from .exporter import classify_legacy_doc
 
         now = _utcnow()
-        # Filter by current session when one exists (mục 6). When no
-        # session is current we fall back to the legacy "every Approved
-        # version" path so the export keeps working on installations
-        # that haven't approved a session yet.
         from core.database import get_database as _get_db
         _db = _get_db()
         session_query: Dict[str, Any] = {"status": "Current"}
@@ -387,9 +309,6 @@ class CatalogueFromDB:
 
         return guides, policies, others
 
-    # ------------------------------------------------------------------
-    # Discount tiers: embedded inside ``discount_policies.tiers``
-    # ------------------------------------------------------------------
     async def _load_discount_tiers(self) -> list[DiscountTier]:
         policies = await _load_active_discount_policies()
         out: list[DiscountTier] = []
@@ -413,17 +332,10 @@ class CatalogueFromDB:
         out.sort(key=lambda x: x.min_qty)
         return out
 
-    # ------------------------------------------------------------------
-    # Discount policy scope/title: surfaces a virtual PolicyRow so the
-    # exporter can echo the discount-policy header line. Kept separate
-    # from ``_load_knowledge`` so the policy-text and the tier-table
-    # stay independently addressable.
-    # ------------------------------------------------------------------
     async def _load_discount_policy_row(self) -> Optional[PolicyRow]:
         policies = await _load_active_discount_policies()
         if not policies:
             return None
-        # Use the first non-empty title; fall back to a stable label.
         first = policies[0]
         title = (first.get("title") or "").strip() or "Chiết khấu theo số lượng"
         return PolicyRow(
@@ -432,9 +344,6 @@ class CatalogueFromDB:
             is_discount=True,
         )
 
-    # ------------------------------------------------------------------
-    # Combos
-    # ------------------------------------------------------------------
     async def _load_combos(self) -> list[ComboRow]:
         from core.database import get_database
         db = get_database()
@@ -442,17 +351,6 @@ class CatalogueFromDB:
         names = await db.list_collection_names()
         if "combo_rules" not in names:
             return combos
-        # Filter rules:
-        # 1. When a current session exists, only combos that belong
-        #    to the current session AND are still Approved are kept
-        #    — without this filter, every historic session's rules
-        #    surface in the export and the row count grows with
-        #    every re-apply (mục 5: "9 dòng combo bị lặp ba lần
-        #    thành 27 dòng").
-        # 2. When no current session is set we fall back to the
-        #    legacy "all Approved" path so a fresh install that has
-        #    not yet approved a session still produces a usable
-        #    export.
         from core.database import get_database as _get_db
         _db = _get_db()
         cur = await _db["docx_sessions"].find_one({"status": "Current"})
@@ -474,9 +372,6 @@ class CatalogueFromDB:
             ))
         return combos
 
-    # ------------------------------------------------------------------
-    # Image hydration for the export
-    # ------------------------------------------------------------------
     async def _load_variant_images(
         self, products: list[ProductRow]
     ) -> list[Any]:
@@ -502,29 +397,15 @@ class CatalogueFromDB:
         out: list[ImageAssignment] = []
         for product in products:
             for variant in product.variants:
-                # ``variant`` is a VariantRow dataclass; we did
-                # NOT add an ``image_url`` field there. The DB
-                # round-trip in ``_load_products`` already stored
-                # the URL on each product variant dict, but the
-                # dataclass only has the structured fields. We
-                # re-read it from Mongo here to keep the data
-                # classes stable.
                 sku = variant.sku
                 if not sku:
                     continue
-                # Cheap skip when the product variant already
-                # surfaced an image we have on file.
                 if not getattr(variant, "_image_url", None):
                     continue
                 url = getattr(variant, "_image_url")
                 if url in seen_urls:
                     continue
                 seen_urls.add(url)
-                # Translate the public URL into a file under
-                # ``uploads/images/`` and read the bytes. When the
-                # file is missing (e.g. fresh DB, legacy products
-                # never had a real picture) we silently skip
-                # rather than fail the export.
                 rel = url.replace("/uploads/", "").lstrip("/")
                 target = upload_root / rel
                 if not target.exists():
@@ -544,9 +425,6 @@ class CatalogueFromDB:
                 ))
         return out
 
-    # ------------------------------------------------------------------
-    # Category id → Vietnamese display name resolver
-    # ------------------------------------------------------------------
     @staticmethod
     async def _load_category_map() -> Dict[str, str]:
         """Load every category once and return ``{id_or_slug_or_name: name}``.
@@ -568,8 +446,6 @@ class CatalogueFromDB:
         if db is None:
             return {}
         out: Dict[str, str] = {}
-        # Only request the two fields we actually need; _id stays as
-        # ObjectId so we can key by string below.
         try:
             cursor = db["categories"].find({}, {"name": 1, "slug": 1})
             async for doc in cursor:
@@ -582,12 +458,6 @@ class CatalogueFromDB:
                     out[str(slug)] = name
                 out[name] = name
         except Exception:
-            # If the categories collection is unreadable we surface
-            # the failure as an empty map (callers fall back to the
-            # raw id). We deliberately do NOT convert a connection
-            # error into "category not found" — the request that
-            # triggered this load will already fail elsewhere with
-            # the real reason, so the user sees the truth.
             logger.warning("CatalogueFromDB: category map load failed", exc_info=True)
             return {}
         return out

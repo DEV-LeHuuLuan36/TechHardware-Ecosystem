@@ -21,18 +21,14 @@ async def connect_to_mongo():
     )
     db_instance.db = db_instance.client[settings.MONGODB_DATABASE]
     
-    # Initialize indexes
     try:
-        # Users indexes
         await db_instance.db["users"].create_index("username", unique=True)
         await db_instance.db["users"].create_index("email", unique=True)
         
-        # Products indexes
         await db_instance.db["products"].create_index("slug", unique=True)
         await db_instance.db["products"].create_index("category_id")
         await db_instance.db["products"].create_index([("name", "text"), ("description", "text"), ("brand", "text")])
         
-        # Categories indexes
         await db_instance.db["categories"].create_index("slug", unique=True)
 
         logger.info(f"MongoDB connected and indexes verified on '{settings.MONGODB_DATABASE}'!")

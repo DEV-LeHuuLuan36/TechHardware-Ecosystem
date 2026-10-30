@@ -27,9 +27,6 @@ import re
 import sys
 from pathlib import Path
 
-# Force UTF-8 on stdout/stderr so the script can print Vietnamese
-# error messages on Windows consoles (the default cp1252 codec
-# can't encode characters like 'ầ', 'ế', 'ồ', ...).
 try:
     sys.stdout.reconfigure(encoding="utf-8")
     sys.stderr.reconfigure(encoding="utf-8")
@@ -42,12 +39,7 @@ SALES_WEB_I18N = ROOT / "frontend" / "sales-web" / "src" / "i18n"
 
 PLACEHOLDER_RE = re.compile(r"\{\{\s*([a-zA-Z0-9_]+)\s*\}\}")
 
-# Forbidden tokens, scoped per web app so the rule is mechanical.
 ADMIN_WEB_FORBIDDEN = ("phần cứng",)
-# Sales portal must never show engineering jargon to customers:
-#   - "Rule Engine" / "DB" / "seed" / "LLM" leak internals
-#   - "Quản lý sản phẩm phần cứng" duplicates admin-web wording
-#   - "CSKH / Zalo" is jargon for an internal-only feature label
 SALES_WEB_FORBIDDEN = (
     "Rule Engine",
     "Quản lý sản phẩm phần cứng",
@@ -73,7 +65,6 @@ def _placeholders(text: str) -> set[str]:
 
 def _load(path: Path) -> dict:
     raw = path.read_bytes()
-    # Strip UTF-8 / UTF-16 BOMs that some editors leave behind.
     if raw.startswith(b"\xff\xfe"):
         raw = raw[2:]
         text = raw.decode("utf-16-le", errors="replace")

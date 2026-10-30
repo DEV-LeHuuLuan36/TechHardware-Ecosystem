@@ -35,9 +35,6 @@ from .reader import (
     VariantRow,
 )
 
-# ---------------------------------------------------------------------------
-# Diff report dataclasses — mirror the JSON shape above.
-# ---------------------------------------------------------------------------
 
 @dataclass
 class VariantDiff:
@@ -70,7 +67,6 @@ class DiffReport:
     combos: SectionDiff = field(default_factory=SectionDiff)
     others: SectionDiff = field(default_factory=SectionDiff)
 
-    # Convenience summaries for FE counters.
     @property
     def product_count_delta(self) -> int:
         added = sum(len(p.added) for p in self.products)
@@ -94,11 +90,7 @@ class DiffReport:
         return len(self.combos.added) - len(self.combos.removed)
 
 
-# ---------------------------------------------------------------------------
-# Diff computer
-# ---------------------------------------------------------------------------
 
-# Fields the spec calls out as "user-visible" per variant.
 _VARIANT_DIFF_FIELDS = (
     "list_price", "promo_price", "promo_from", "promo_to", "stock",
     "sale_status", "warranty_months", "storage", "color", "region",
@@ -124,9 +116,6 @@ class CatalogueDiff:
         report.others = self._diff_others(before, after)
         return report
 
-    # ------------------------------------------------------------------
-    # Products / variants — the most detailed diff
-    # ------------------------------------------------------------------
     def _diff_products(
         self, before: CatalogueData, after: CatalogueData
     ) -> list[ProductDiff]:
@@ -140,8 +129,6 @@ class CatalogueDiff:
         diff there and then group the changes back under the
         variant's product_code for display.
         """
-        # Index both sides by SKU and remember each SKU's product_code
-        # so the diff can be aggregated back up to product level.
         before_by_sku: dict[str, tuple[str, VariantRow]] = {}
         for p in before.products:
             for v in p.variants:
@@ -153,8 +140,6 @@ class CatalogueDiff:
                 if v.sku:
                     after_by_sku[v.sku] = (p.product_code, v)
 
-        # Roll up into one ProductDiff per product_code (preserving
-        # the same shape the FE renders today).
         out: dict[str, ProductDiff] = {}
 
         def _bucket(code: str) -> ProductDiff:
@@ -181,19 +166,12 @@ class CatalogueDiff:
                         VariantDiff(before=b_var, after=a_var, changed_fields=changed)
                     )
 
-        # Drop empty diffs (no change) to keep counters honest.
         return [d for d in out.values() if d.added or d.removed or d.changed]
 
-    # ------------------------------------------------------------------
-    # Guides / policies / combos / others — title-keyed diff
-    # ------------------------------------------------------------------
     def _diff_guides(self, before: CatalogueData, after: CatalogueData) -> SectionDiff:
         return self._title_section_diff(before.guides, after.guides)
 
     def _diff_policies(self, before: CatalogueData, after: CatalogueData) -> SectionDiff:
-        # Discount headers are an implementation detail of how the tier
-        # table is emitted — they round-trip via ``discount_tiers`` so
-        # they should not appear as a "policy" change.
         def _plain_policies(items: list[PolicyRow]) -> list[PolicyRow]:
             return [p for p in items if not p.is_discount]
         return self._title_section_diff(_plain_policies(before.policies), _plain_policies(after.policies))

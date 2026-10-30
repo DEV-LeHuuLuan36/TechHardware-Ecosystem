@@ -16,11 +16,7 @@ from core.config import settings
 
 _logger = logging.getLogger("ipksa.runtime_guard")
 
-#: Routes exposed through the Cloudflare Tunnel. Comparison is exact
-#: for the auth trio, prefix-matched for the rest. Order is not
-#: significant — we test each candidate in turn.
 _TUNNEL_ALLOWED: tuple[tuple[str, str, str], ...] = (
-    # (method, exact_or_prefix, kind)  kind ∈ {"exact", "prefix"}
     ("POST", "/api/v1/auth/login", "exact"),
     ("POST", "/api/v1/auth/login/", "exact"),
     ("GET", "/api/v1/auth/me", "exact"),
@@ -79,24 +75,13 @@ class RuntimeGuardMiddleware:
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
-            # Lifespan and websocket handshakes bypass guards.
             await self.app(scope, receive, send)
             return
 
-        # 1. Loopback bind invariant for ENV=prod.
-        # Tests can simulate a wrong bind via the ``RUNTIME_GUARD_FAKE_BIND``
-        # env var (format ``"host:port"``). This keeps the production
-        # code path identical to the test path while avoiding the need
-        # to monkey-patch ``scope["server"]`` (which Starlette's
-        # middleware_stack forbids once the app is constructed).
         server_host = (scope.get("server") or (None,))[0]
         fake = os.environ.get("RUNTIME_GUARD_FAKE_BIND", "").strip()
         if fake and ":" in fake:
             server_host = fake.split(":", 1)[0]
-        # Read ENV directly from the environment so tests that mutate
-        # ``os.environ`` (without reloading ``core.config.settings``)
-        # still flip the guard's behaviour. We also honour the cached
-        # ``settings.ENV`` for production where the env never changes.
         env_value = os.environ.get("ENV", "").strip() or settings.ENV
         if env_value == "prod" and not _is_loopback(server_host):
             _logger.error(
@@ -116,15 +101,10 @@ class RuntimeGuardMiddleware:
             await response(scope, receive, send)
             return
 
-        # 2. Tunnel allowlist when CF-Connecting-IP is present.
         cf_ip = None
         for k, v in scope.get("headers") or []:
             if k == b"cf-connecting-ip":
                 candidate = v.decode("latin-1", errors="replace").strip()
-                # Only treat the request as a tunnel request when the
-                # IP parses cleanly. Garbage in the header means we
-                # fall through to local-caller behaviour — the same
-                # logic ``core.client_ip.real_client_ip`` uses.
                 if _is_valid_ip(candidate):
                     cf_ip = candidate
                 break
@@ -211,8 +191,6 @@ class ErrorEnvelopeMiddleware:
         request_id: str,
         exc: Exception,
     ) -> None:
-        # If the body already started we cannot change the response —
-        # the safest fallback is to log and let the connection close.
         if state["response_started"]:
             _logger.exception(
                 "ErrorEnvelopeMiddleware: response already started, "
@@ -224,8 +202,6 @@ class ErrorEnvelopeMiddleware:
             "ErrorEnvelopeMiddleware: uncaught exception (request_id=%s)",
             request_id,
         )
-        # The same defaults the FastAPI ``_generic_handler`` uses so
-        # the FE sees one consistent shape on every 500.
         body = {
             "error": {
                 "code": "INTERNAL_ERROR",
@@ -235,12 +211,6 @@ class ErrorEnvelopeMiddleware:
             }
         }
         response = JSONResponse(status_code=500, content=body)
-        # Manually add CORS headers — the CORSMiddleware lives
-        # OUTSIDE this middleware, but if Starlette's
-        # ``ServerErrorMiddleware`` (added in build_middleware_stack
-        # before ours) decided to bypass CORS, the headers won't be
-        # present on this response. We mirror the same logic
-        # CORSMiddleware uses: echo the request Origin if present.
         request_origin = ""
         for k, v in scope.get("headers") or []:
             if k == b"origin":

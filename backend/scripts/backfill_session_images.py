@@ -28,7 +28,6 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-# Make ``backend/`` importable when run as ``python scripts/backfill_session_images.py``
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "backend"))
 
@@ -65,8 +64,6 @@ def _backup_products(backup_dir: str) -> Path:
     target.mkdir(parents=True, exist_ok=True)
     docs: List[Dict[str, Any]] = []
     cursor = db["products"].find({})
-    # Async iteration needs an event loop; we run the dump synchronously
-    # via ``asyncio.run`` so the script's CLI semantics stay simple.
     async def _drain():
         out: List[Dict[str, Any]] = []
         async for d in cursor:
@@ -98,7 +95,6 @@ async def _run(args: argparse.Namespace) -> int:
     if db is None:
         raise SystemExit("MongoDB is not reachable. Refusing to run.")
 
-    # 1. Find the session we are backfilling.
     session: Optional[Dict[str, Any]] = None
     if args.session_id:
         session = await db["docx_sessions"].find_one({"_id": args.session_id}) \
@@ -110,10 +106,6 @@ async def _run(args: argparse.Namespace) -> int:
         return 2
     print(f"Session: {session.get('id') or session.get('_id')} (status={session.get('status')!r})")
 
-    # 1a. Re-read the original DOCX from disk so we have the image
-    # bytes. The session's data.images dict only carries metadata
-    # (sku, mime_type, alt) — the bytes themselves are NOT stored on
-    # the session row, so we walk back to the uploaded file.
     file_path = session.get("file_path")
     if not file_path or not Path(file_path).exists():
         print(f"Session has no readable file at {file_path!r}. Refusing to run.")
@@ -133,7 +125,6 @@ async def _run(args: argparse.Namespace) -> int:
         return 0
     print(f"Images discovered in DOCX: {len(images)}")
 
-    # 2. Walk the in-memory catalogue and map SKU → first image.
     products = data.get("products") or []
     sku_to_image: Dict[str, str] = {}
     sku_to_variant: Dict[str, List[Dict[str, Any]]] = {}
@@ -186,7 +177,6 @@ async def _run(args: argparse.Namespace) -> int:
 
     print(f"Images resolved: {len(written)} would be written, {len(skipped)} skipped.")
 
-    # 3. Plan the live-DB updates.
     planned: List[Dict[str, Any]] = []
     for sku, url in sku_to_image.items():
         for hit in sku_to_variant.get(sku, []):
@@ -203,7 +193,6 @@ async def _run(args: argparse.Namespace) -> int:
         print("No variants matched any image. Stopping.")
         return 0
 
-    # 4. Apply (or just print) the updates.
     if args.dry_run:
         print("Dry-run only. Re-run with --apply to write the changes.")
         for p in planned[:5]:
@@ -218,8 +207,6 @@ async def _run(args: argparse.Namespace) -> int:
         prod_sku = entry["product_sku"]
         if not prod_sku:
             continue
-        # Each variant row carries the URL; the product's thumbnail
-        # is the first image we found for that product.
         result = await db["products"].update_one(
             {"sku": prod_sku},
             {"$set": {

@@ -62,9 +62,6 @@ from services.docx_versions.from_db import CatalogueFromDB
 router = APIRouter(prefix="/docx-sessions", tags=["docx-sessions"])
 
 
-# ---------------------------------------------------------------------------
-# Local helpers
-# ---------------------------------------------------------------------------
 def _save_tmp(upload: UploadFile) -> tuple[str, int]:
     upload_dir = settings.UPLOAD_DIR
     os.makedirs(upload_dir, exist_ok=True)
@@ -119,13 +116,8 @@ def _raise_session_error(exc: SessionError) -> None:
     )
 
 
-# Per-file size cap for the optional attached documents. The spec
-# (mục 1a) caps each file at 10 MB.
 _ATTACH_MAX_BYTES = 10 * 1024 * 1024
-# We allow up to 10 files per upload.
 _ATTACH_MAX_FILES = 10
-# Mime-type guard — we accept the same set the MarkItDown pipeline
-# already supports in services.ingestion.
 _ATTACH_ALLOWED_EXTS = {".pdf", ".docx", ".txt", ".md"}
 
 
@@ -202,8 +194,6 @@ def _process_attached_documents(
                 f"unsupported extension {ext!r}"
             )
             continue
-        # save to disk and read; we keep the saved path so MarkItDown
-        # can use whatever loader it needs.
         target_dir = os.path.join(settings.UPLOAD_DIR, "docx_attachments")
         os.makedirs(target_dir, exist_ok=True)
         stamp = int(datetime.utcnow().timestamp() * 1000)
@@ -266,7 +256,6 @@ def _docx_has_phan1(path: str) -> bool:
     norm = "".join(c for c in norm if not unicodedata.combining(c)).lower()
     text = unicodedata.normalize("NFKD", xml)
     text = "".join(c for c in text if not unicodedata.combining(c)).lower()
-    # The title appears as ``<w:t>...</w:t>`` runs; collapse tags.
     plain = re.sub(r"<[^>]+>", " ", text)
     plain = re.sub(r"\s+", " ", plain)
     return norm in plain
@@ -322,9 +311,6 @@ async def classify_files(
     return {"files": out}
 
 
-# ---------------------------------------------------------------------------
-# Preview (no DB write)
-# ---------------------------------------------------------------------------
 @router.post("/preview")
 async def preview_docx_session(
     file: UploadFile = File(...),
@@ -352,8 +338,6 @@ async def preview_docx_session(
         reader = ReaderDocCatalogue()
         result = reader.read(saved)
         data: CatalogueData = result.data
-        # Attached documents (mục 1a) — fold into "others" so the
-        # preview, warnings, and counts all see them.
         attach_rows, attach_errors = _process_attached_documents(
             attached_documents
         )
@@ -383,7 +367,6 @@ async def preview_docx_session(
             "others": len(data.others),
             "images": len(data.images),
         }
-        # Diff vs current.
         diff = await docx_session_service.get_diff_vs_current(data)
 
         return {
@@ -398,16 +381,9 @@ async def preview_docx_session(
             "attached_documents": attach_rows,
         }
     finally:
-        # Keep the file so the submit step can echo it; a later
-        # /submit picks it up again. If the user never submits, the
-        # file is leaked under uploads/docx_sessions/ — same trade-off
-        # as the ingestion preview endpoint.
         pass
 
 
-# ---------------------------------------------------------------------------
-# Create pending session (upload + create)
-# ---------------------------------------------------------------------------
 @router.post("", status_code=status.HTTP_201_CREATED)
 async def submit_docx_session(
     file: UploadFile = File(...),
@@ -434,8 +410,6 @@ async def submit_docx_session(
     try:
         reader = ReaderDocCatalogue()
         result = reader.read(saved)
-        # Attached documents must be parseable BEFORE we accept the
-        # session (mục 1a: blocking error).
         attach_rows, attach_errors = _process_attached_documents(
             attached_documents
         )
@@ -454,9 +428,6 @@ async def submit_docx_session(
                 "filename": file.filename,
                 "size_bytes": size,
             }
-        # Merge attached documents into the catalogue payload so they
-        # travel with the session through approval/apply and end up in
-        # Phần 4 of the export.
         from services.docx_versions.reader import OtherDocRow as _Other
         for row in attach_rows:
             result.data.others.append(
@@ -486,9 +457,6 @@ async def submit_docx_session(
         })
 
 
-# ---------------------------------------------------------------------------
-# List / detail
-# ---------------------------------------------------------------------------
 @router.get("")
 async def list_docx_sessions(
     _user: dict = Depends(require_role(
@@ -536,11 +504,6 @@ async def get_pending_docx_session(
     return _serialize_session(session)
 
 
-# NOTE — route ordering. FastAPI matches in declaration order. Both
-# /current/download and /template are static suffixes that would
-# otherwise be swallowed by the /{session_id} and /{session_id}/download
-# catch-alls below. Keep these declared before any /{session_id}*
-# routes or the 404 on /template + /current/download comes back.
 
 
 @router.get("/current/download")
@@ -623,9 +586,6 @@ async def get_docx_session(
     return _serialize_session(session)
 
 
-# ---------------------------------------------------------------------------
-# Approve / Reject
-# ---------------------------------------------------------------------------
 @router.post("/{session_id}/approve")
 async def approve_docx_session(
     session_id: str,
@@ -659,9 +619,6 @@ async def reject_docx_session(
     return _serialize_session(session)
 
 
-# ---------------------------------------------------------------------------
-# Downloads
-# ---------------------------------------------------------------------------
 @router.get("/{session_id}/download")
 async def download_original_docx(
     session_id: str,

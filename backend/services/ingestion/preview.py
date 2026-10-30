@@ -13,7 +13,7 @@ from services.ingestion import excel_importer, pdf_extractor, docx_extractor
 
 logger = logging.getLogger(__name__)
 
-IngestionKind = str  # "products" | "document_pdf" | "document_docx" | "images"
+IngestionKind = str
 
 
 @dataclass
@@ -31,7 +31,6 @@ class PreviewResult:
     detected_columns: List[str] = field(default_factory=list)
     token_count: int = 0
     token_count_estimated: bool = False
-    # For document ingestion
     extracted_title: Optional[str] = None
     extracted_text_preview: Optional[str] = None
 
@@ -107,8 +106,6 @@ def preview_document(
     else:
         raise ValueError(f"Unknown document kind {kind!r}")
 
-    # Only show first 1 KB of the preview in the UI — full text is
-    # only persisted on commit.
     snippet = extracted.text[:1024]
     return PreviewResult(
         kind=kind,

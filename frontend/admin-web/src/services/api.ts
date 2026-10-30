@@ -21,7 +21,6 @@ export interface AdminUser {
   created_at?: string;
 }
 
-// Document Lifecycle response types.
 export interface DocumentResponse {
   id: string;
   title: string;
@@ -101,10 +100,6 @@ export const api = axios.create({
 });
 
 api.interceptors.request.use((config) => {
-  // Read token from BOTH stores. localStorage wins because a
-  // "remembered" login lives there; sessionStorage is the home of a
-  // tab-scoped login. We must check both so a refresh of the same
-  // tab keeps the non-remembered session alive.
   const token =
     localStorage.getItem(TOKEN_KEY) || sessionStorage.getItem(TOKEN_KEY);
   if (token) {
@@ -113,18 +108,13 @@ api.interceptors.request.use((config) => {
   return config;
 });
 
-// checklist 5: JWT expired/invalid -> 401 -> clear session and bounce
-// to /login. The actual redirect is handled by the React AuthContext so that
                                            
 api.interceptors.response.use(
   (response) => response,
   (error: AxiosError) => {
     if (error.response?.status === 401) {
                                                                             
-      // redirect using react-router (which is not available here).
       window.dispatchEvent(new CustomEvent('th:auth:401'));
-      // Wipe BOTH stores so a stale token from the other mode can
-      // never self-restore on the next request.
       localStorage.removeItem(TOKEN_KEY);
       localStorage.removeItem(USER_KEY);
       sessionStorage.removeItem(TOKEN_KEY);
@@ -134,12 +124,7 @@ api.interceptors.response.use(
   }
 );
 
-// every backend error now follows the unified envelope
                                                          
-// — see backend/app/main.py::exception handlers. Old code read
-// `error.response.data.detail`; that key no longer exists at the top
-// level. Use this helper everywhere instead of rolling the path
-// by hand, so future shape changes only need one edit.
 export interface ApiErrorEnvelope {
   code: string;
   message: string;
@@ -190,7 +175,6 @@ export function getErrorCategory(err: unknown): ApiErrorCategory {
   if (!err || typeof err !== 'object') return 'unknown';
   const ax = err as AxiosError<{ error?: ApiErrorEnvelope }>;
   if (!ax.response) {
-    // No response means the request never reached the server.
     return 'network';
   }
   const status = ax.response.status;
@@ -225,11 +209,6 @@ export function getErrorCategoryLabel(
   }
 }
 
-// ---------------------------------------------------------------------------
-// Input normalisation.
-//
-// Mirrors backend/core/security.py:normalize_username / normalize_password.
-// ---------------------------------------------------------------------------
 const _USERNAME_TRIM_RE = /[\s\u00a0\u200b\u200c\u200d\u2060\ufeff]/g;
 
 export function normalizeUsername(value: string | null | undefined): string {
@@ -276,12 +255,10 @@ export const specificationsAPI = {
 };
 
 export const pricingAPI = {
-  // now backed by /policies/discount-policies (deprecated /pricing/policies returns 410)
   listPolicies: () => api.get('/policies/discount-policies'),
   createPolicy: (data: any) => api.post('/policies/discount-policies', data),
 };
 
-// Pricing & Discount Policy types + full CRUD + Rule Engine API.
 export interface DiscountTier {
   min_qty: number;
   max_qty: number | null;
@@ -320,7 +297,7 @@ export interface DiscountPolicy {
   approved_by: string | null;
   approved_at: string | null;
   rejection_note: string | null;
-  _type?: 'price_list' | 'discount_policy';  // set by /pending endpoint
+  _type?: 'price_list' | 'discount_policy';
 }
 
 export interface ActivePolicyResponse {
@@ -338,7 +315,6 @@ export interface ActivePolicyResponse {
 }
 
 export const policiesAPI = {
-  // PriceList
   listPriceLists: () => api.get<PriceList[]>('/policies/price-lists'),
   getPriceList: (id: string) => api.get<PriceList>(`/policies/price-lists/${id}`),
   createPriceList: (payload: Omit<PriceList, 'id' | 'status' | 'created_by' | 'created_at' | 'submitted_at' | 'approved_by' | 'approved_at' | 'rejection_note'>) =>
@@ -352,7 +328,6 @@ export const policiesAPI = {
   expirePriceList: (id: string, payload: { note?: string }) =>
     api.post<PriceList>(`/policies/price-lists/${id}/expire`, payload),
 
-  // DiscountPolicy
   listDiscountPolicies: () => api.get<DiscountPolicy[]>('/policies/discount-policies'),
   getDiscountPolicy: (id: string) => api.get<DiscountPolicy>(`/policies/discount-policies/${id}`),
   createDiscountPolicy: (payload: Omit<DiscountPolicy, 'id' | 'status' | 'created_by' | 'created_at' | 'submitted_at' | 'approved_by' | 'approved_at' | 'rejection_note' | '_type'>) =>
@@ -367,13 +342,11 @@ export const policiesAPI = {
   expireDiscountPolicy: (id: string, payload: { note?: string }) =>
     api.post<DiscountPolicy>(`/policies/discount-policies/${id}/expire`, payload),
 
-  // Rule Engine
   getActivePolicy: (productId: string, qty: number, categoryId?: string) =>
     api.get<ActivePolicyResponse>('/policies/active', {
       params: { product_id: productId, qty, ...(categoryId ? { category_id: categoryId } : {}) },
     }),
 
-  // Approval queue
   listPending: () => api.get<DiscountPolicy[]>('/policies/pending'),
 };
 
@@ -432,8 +405,6 @@ export const policyImportAPI = {
   commit: (kind: 'price_list' | 'discount_policy', rows: PolicyImportRow[]) =>
     api.post<PolicyImportResponse>('/ingestion/policy/commit', { kind, rows }),
   sampleExcel: (kind: 'price_list' | 'discount_policy') => {
-    // Tiny client-side sample generator — small enough to embed here so
-    // we don't add an extra dependency.
     const headers = kind === 'price_list'
       ? ['title', 'product_id', 'list_price', 'effective_from', 'effective_to', 'notes']
       : ['title', 'product_id', 'category_id', 'tiers', 'effective_from', 'effective_to'];
@@ -450,21 +421,12 @@ export const policyImportAPI = {
 };
 
 export const knowledgeAPI = {
-  // Group listing is consumed by DocumentManager and any other page
-  // that needs to resolve the canonical knowledge group. The legacy
-  // matrix endpoints and the per-cell generation helpers were
-  // removed together with the matrix tab.
   listGroups: () => api.get('/knowledge/groups'),
 };
 
 export const historyAPI = {
-  // GET /conversations — RBAC on the backend:
-  //   SALES          -> own messages only
-  //   SALES_MANAGER  -> all messages
-  //   SYSTEM_ADMIN   -> all messages
   list: (limit = 100) => api.get('/conversations', { params: { limit } }),
   detail: (messageId: string) => api.get(`/history/${messageId}`),
-  // RBAC-gated again: only SALES_MANAGER / SYSTEM_ADMIN may trace.
   getTrace: (messageId: string) => api.get(`/messages/${messageId}/trace`),
 };
 
@@ -551,7 +513,6 @@ export const aiAPI = {
   },
 };
 
-// Multi-format ingestion. Mirrors backend/api/v1/ingestion.py.
 export const ingestionAPI = {
   preview: (formData: FormData) => api.post('/ingestion/preview', formData, {
     headers: { 'Content-Type': 'multipart/form-data' },
@@ -665,12 +626,9 @@ export const dashboardAPI = {
   },
 };
 
-// ---------------------------------------------------------------------------
-// DOCX session upload / approval / knowledge base screen
-// ---------------------------------------------------------------------------
 export interface DocxSessionSummary {
   id: string;
-  code?: string;       // PB-YYYYMMDD-HHmmss-NNNN, new field
+  code?: string;
   session_no: number;
   session_name: string;
   status: string;
@@ -842,22 +800,11 @@ export const knowledgeBaseAPI = {
     }),
 };
 
-// ---------------------------------------------------------------------------
-// Authenticated file download helper
-// ---------------------------------------------------------------------------
-// Browsers strip the Authorization header when navigating to a URL via
-// href / window.open / location, so any file endpoint behind a JWT ends
-// up returning 401. This helper fetches the file with the shared
-// axios client (which carries the bearer token), pulls the filename
-// from Content-Disposition, and triggers a real save dialog.
-//
-// `url` may be either a relative API path (e.g. "/docx-sessions/x/download")
-// or an absolute URL that already includes the API base.
 function extractFilename(disposition: string | undefined, fallback: string): string {
   if (!disposition) return fallback;
   const utf8 = /filename\*=UTF-8''([^;]+)/i.exec(disposition);
   if (utf8 && utf8[1]) {
-    try { return decodeURIComponent(utf8[1]); } catch { /* fall through */ }
+    try { return decodeURIComponent(utf8[1]); } catch {  }
   }
   const quoted = /filename="([^"]+)"/i.exec(disposition);
   if (quoted && quoted[1]) return quoted[1];

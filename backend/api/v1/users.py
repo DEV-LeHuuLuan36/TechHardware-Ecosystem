@@ -43,11 +43,6 @@ async def create_user(payload: UserCreateByAdmin):
             detail=f"Invalid role {payload.role!r}. Allowed: {sorted(valid_roles)}",
         )
 
-    # Normalise + validate the username before we touch the DB. The
-    # admin form already enforces min_length=3, but a malicious
-    # client could send anything in JSON. Validate the raw input
-    # first so a leading/trailing-whitespace password is rejected
-    # with a clear error instead of being silently rewritten.
     try:
         validate_username(payload.username)
         validate_password_shape(payload.password)
@@ -109,7 +104,6 @@ async def update_user_role(
     if not target:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
 
-    # Self-role-change guard.
     if str(target["_id"]) == str(actor.get("id")) and payload.role != Role.SYSTEM_ADMIN.value:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,

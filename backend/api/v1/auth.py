@@ -28,9 +28,6 @@ router = APIRouter(prefix="/auth", tags=["auth"])
 async def register(user_in: UserCreate):
     """Register a new user with the lowest-privilege default role."""
 
-    # Validate the RAW username + password BEFORE normalisation so a
-    # request like "  Pwd12345678  " is rejected with a clear error
-    # (not silently rewritten to "Pwd12345678").
     try:
         validate_username(user_in.username)
         validate_password_shape(user_in.password)
@@ -99,20 +96,10 @@ async def login(
             detail="Account is deactivated",
         )
 
-    # Successful login — clear the counter so a legitimate user is
-    # not penalised by their next visit. The dep has already
                                                     
     await login_fail_limiter.reset(ip)
 
     user["id"] = str(user["_id"])
-    # ``credentials.remember`` controls the access token lifetime. The
-    # default is the short session (settings.JWT_EXPIRE_MINUTES); when
-    # the user opts in we mint a 30-day token so the FE can hold the
-    # session across browser restarts. We still cap it at 30 days so
-    # a stolen token cannot live forever — the operator must sign in
-    # again once a month. A previous, non-remembered token keeps its
-    # original short expiry: we never extend an already-minted token
-    # in place, the user just gets a fresh one on the next login.
     if getattr(credentials, "remember", False):
         expires_delta = timedelta(days=30)
     else:
@@ -148,13 +135,10 @@ async def change_password(payload: PasswordChange, current_user: dict = Depends(
         )
 
     db = get_database()
-    # Always re-fetch the freshest record; ``current_user`` may be a stale
-    # cache if the password was changed in another tab.
     user = await db["users"].find_one({"_id": __import__("bson").ObjectId(current_user["id"])})
     if not user:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
     if not verify_password(current_password, user.get("hashed_password", "")):
-        # Same code as login failure to avoid leaking whether the account exists.
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Current password is incorrect",
@@ -168,4 +152,3 @@ async def change_password(payload: PasswordChange, current_user: dict = Depends(
         {"_id": user["_id"]},
         {"$set": {"hashed_password": get_password_hash(new_password)}},
     )
-    # 204 -> FastAPI returns empty body; do not include any data.

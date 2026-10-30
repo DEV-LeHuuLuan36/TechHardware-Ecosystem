@@ -22,7 +22,6 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
   }
 
   componentDidCatch(error: Error, info: React.ErrorInfo): void {
-    // Surface the error in dev; do not leak details to the UI.
     // eslint-disable-next-line no-console
     console.error('[AdminLayout ErrorBoundary]', error, info);
   }
@@ -35,9 +34,6 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
 
   render(): React.ReactNode {
     if (this.state.error) {
-      // useTranslation is a hook and must run inside a function
-      // component, so we delegate the actual UI to one. The class
-      // component only owns the error state itself.
       return <ErrorFallback error={this.state.error} onReload={this.handleReload} />;
     }
     return this.props.children;

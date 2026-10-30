@@ -11,7 +11,7 @@ from typing import Any, Dict, Optional
 class WarrantyResult:
     product_id: str
     months: int
-    type: str  # "ChinhHang" | "NhapKhau"
+    type: str
     conditions_doc_id: Optional[str] = None
     source_version_no: Optional[int] = None
 

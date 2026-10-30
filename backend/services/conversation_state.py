@@ -49,9 +49,6 @@ logger = logging.getLogger(__name__)
 COLLECTION = "assistant_conversations"
 
 
-# ---------------------------------------------------------------------------
-# DTOs
-# ---------------------------------------------------------------------------
 
 
 class ConversationState:
@@ -76,8 +73,15 @@ class ConversationState:
         "pending_brand",
         "budget_min",
         "budget_max",
+        "exclude_brand",
+        "exclude_storage",
+        "exclude_color",
         "snapshot_version",
         "last_turn_kind",
+        "pending_qty",
+        "last_listed_products",
+        "pending_accessory",
+        "compare_pair",
         "created_at",
         "updated_at",
     )
@@ -90,42 +94,23 @@ class ConversationState:
         self.active_product_name: Optional[str] = None
         self.active_brand: Optional[str] = None
         self.active_model_family: Optional[str] = None
-        # List of dicts: [{"variant_sku": "...", "storage": "256GB",
-        #                   "color": "...", "price": ...}, ...]
-        # Always carried alongside the active product so a follow-up
-        # "512" can be resolved even when the user has not named a
-        # new attribute.
         self.candidate_variants: List[Dict[str, Any]] = []
         self.confirmed_storage: Optional[str] = None
         self.confirmed_color: Optional[str] = None
-        # The exact SKU the assistant already quoted (e.g.
-        # "RN15-6-128-VN"). A follow-up that names no product must
-        # answer about this row, not about whatever the retriever
-        # ranks first.
         self.confirmed_variant_sku: Optional[str] = None
-        # One of: None, "storage", "color", "ram", "variant".
-        # When set, the next user reply is interpreted as a choice
-        # against the candidate_variants (or against the
-        # active product's variant list if candidate_variants is
-        # empty).
         self.pending_clarification: Optional[str] = None
-        # Brand the assistant asked about but could not resolve yet
-        # ("OPPO dòng nào ok nhất?" → ask for the criteria). The next
-        # turn keeps this brand so the follow-up stays on topic.
         self.pending_brand: Optional[str] = None
-        # Budget the user last stated, in VND. "Có OPPO nào tầm 5 triệu"
-        # then "tăng lên tối đa 8 triệu" then "trong mức đó, ưu tiên pin"
-        # must all keep the ceiling — the follow-ups name no money of their
-        # own, so it would otherwise be lost and turn 3 would list phones
-        # far above the agreed limit.
         self.budget_min: Optional[int] = None
         self.budget_max: Optional[int] = None
+        self.exclude_brand: Optional[str] = None
+        self.exclude_storage: Optional[str] = None
+        self.exclude_color: Optional[str] = None
         self.snapshot_version: int = 0
-        # "ask" | "stock" | "warranty" | "compatibility" | "accessory"
-        # — what the user was asking about in the previous turn. Used
-        # so a follow-up like "còn hàng không?" after a price quote
-        # means stock-of-that-variant, not stock-of-the-whole-catalog.
         self.last_turn_kind: Optional[str] = None
+        self.pending_qty: Optional[int] = None
+        self.last_listed_products: List[Dict[str, Any]] = []
+        self.pending_accessory: Optional[bool] = None
+        self.compare_pair: Optional[List[Dict[str, Any]]] = None
         self.created_at: Optional[datetime] = None
         self.updated_at: Optional[datetime] = None
 
@@ -146,8 +131,15 @@ class ConversationState:
             "pending_brand": self.pending_brand,
             "budget_min": self.budget_min,
             "budget_max": self.budget_max,
+            "exclude_brand": self.exclude_brand,
+            "exclude_storage": self.exclude_storage,
+            "exclude_color": self.exclude_color,
             "snapshot_version": int(self.snapshot_version or 0),
             "last_turn_kind": self.last_turn_kind,
+            "pending_qty": self.pending_qty,
+            "last_listed_products": list(self.last_listed_products or []),
+            "pending_accessory": self.pending_accessory,
+            "compare_pair": list(self.compare_pair or []) if self.compare_pair else None,
             "created_at": self.created_at or datetime.utcnow(),
             "updated_at": datetime.utcnow(),
         }
@@ -170,16 +162,20 @@ class ConversationState:
         st.pending_brand = doc.get("pending_brand")
         st.budget_min = doc.get("budget_min")
         st.budget_max = doc.get("budget_max")
+        st.exclude_brand = doc.get("exclude_brand")
+        st.exclude_storage = doc.get("exclude_storage")
+        st.exclude_color = doc.get("exclude_color")
         st.snapshot_version = int(doc.get("snapshot_version") or 0)
         st.last_turn_kind = doc.get("last_turn_kind")
+        st.pending_qty = doc.get("pending_qty")
+        st.last_listed_products = list(doc.get("last_listed_products") or [])
+        st.pending_accessory = doc.get("pending_accessory")
+        st.compare_pair = doc.get("compare_pair")
         st.created_at = doc.get("created_at")
         st.updated_at = doc.get("updated_at")
         return st
 
 
-# ---------------------------------------------------------------------------
-# Repository helpers
-# ---------------------------------------------------------------------------
 
 
 def _collection():
@@ -247,10 +243,6 @@ def new_conversation_id() -> str:
     return uuid.uuid4().hex
 
 
-# ---------------------------------------------------------------------------
-# Resolver: turn a follow-up into a fully-resolved (product, variant)
-# when conversation state has enough information.
-# ---------------------------------------------------------------------------
 
 
 def _norm_storage(s: Optional[str]) -> str:
@@ -259,8 +251,6 @@ def _norm_storage(s: Optional[str]) -> str:
     s = str(s).strip().upper()
     if s.endswith(("GB", "TB", "MB", "KB")):
         return s
-    # bare digit, e.g. "256" -> "256GB" (storage default; RAM is rare
-    # without "RAM" / "bộ nhớ" keyword which we filter out below)
     if s.isdigit():
         return f"{s}GB"
     return s
@@ -289,13 +279,10 @@ def _storage_variants_match(variant_storage: Optional[str], target: Optional[str
         return False
     if vs == ts:
         return True
-    # Combined "RAM/STORAGE" — the larger suffix after the slash is
-    # what the user is naming.
     if "/" in vs:
         tail = vs.split("/")[-1]
         if tail == ts:
             return True
-    # Partial match: variant is a prefix of target or vice versa.
     if ts.endswith(vs) or vs.endswith(ts):
         return True
     return False
@@ -316,13 +303,17 @@ def _variants_of_product(product: Dict[str, Any]) -> List[Dict[str, Any]]:
     return out
 
 
-#: Heuristic to recognise a RAM mention. Vietnamese "RAM" / "bộ nhớ"
-#: / "bộ nhớ trong" is the strong signal; bare digit with a "RAM"
-#: lead-word. Without the lead-word a bare digit is treated as
-#: storage (the much more common phone attribute).
 _RAM_RE = re.compile(
     r"(?i)\b(ram|b[ôo]\s*nh[ớo]|b[ôo]\s*nh[ớo]\s*trong|b[ôo]\s*nh[ớo]\s*ram)\b"
 )
+
+
+_QTY_QUOTE_FOLLOWUP_RE = re.compile(
+    r"(?:\b\d{1,5}\s*(?:chiếc|cái|bộ|máy|sp)\b|"
+    r"\b(?:tính\s*tiền|tính\s*giá|tổng\s*tiền|thành\s*tiền|báo\s*giá)\b)",
+    re.IGNORECASE,
+)
+_EXPLICIT_STORAGE_RE = re.compile(r"\d\s*(?:GB|TB)\b", re.IGNORECASE)
 
 
 def _extract_ram_digits(text: str) -> Optional[str]:
@@ -379,26 +370,28 @@ async def resolve_followup(
     if state.active_product_name and not out.get("active_product_name"):
         out["active_product_name"] = state.active_product_name
 
-    # Load last assistant message to use the bot-mentioned variant as
-    # the default for follow-ups like "còn hàng không?".
-    # (messages are read by the caller; the resolver here only
-    # inspects the user's raw_query and the state.)
 
     text = (raw_query or "").strip()
     if not text:
         return out
 
-    # 1) RAM follow-up — separate from storage.
     ram = _extract_ram_digits(text)
     if ram:
         out["ram_override"] = ram
         out["resolved"] = True
         return out
 
-    # 2) Pending clarification path: the bot asked for storage, color,
-    # or variant and the user replies with a single token.
+    if (
+        state.confirmed_storage
+        and _QTY_QUOTE_FOLLOWUP_RE.search(text)
+        and not _EXPLICIT_STORAGE_RE.search(text)
+    ):
+        out["storage_override"] = state.confirmed_storage
+        out["color_override"] = state.confirmed_color
+        out["resolved"] = True
+        return out
+
     if state.pending_clarification in ("storage", "variant"):
-        # Bare digit  →  storage
         m = re.search(r"\b(\d{1,4})\b", text)
         if m:
             chosen_storage = _norm_storage(m.group(1))
@@ -410,16 +403,11 @@ async def resolve_followup(
                 None,
             )
             if match:
-                # Use the variant's actual storage label (e.g.
-                # "12GB/512GB") so downstream code can match the
-                # F-block + R-block rows.
                 actual = str(match.get("storage") or "").strip().upper()
                 out["storage_override"] = actual
                 out["color_override"] = state.confirmed_color
                 out["resolved"] = True
                 return out
-        # "bản đó" / "bản 256" / "đổi sang 256" — only meaningful if
-        # a storage token is present.
         m2 = re.search(r"(\d{1,4})\s*(GB|TB|MB)?", text, re.IGNORECASE)
         if m2 and m2.group(2):
             chosen_storage = _norm_storage(m2.group(1) + (m2.group(2) or ""))
@@ -436,8 +424,6 @@ async def resolve_followup(
                 out["color_override"] = state.confirmed_color
                 out["resolved"] = True
                 return out
-        # "bản đầu" / "bản đầu tiên" / "bản rẻ nhất" — pick the
-        # cheapest variant in the candidate set.
         if re.search(r"(b[ảa]n\s*đầu|đầu\s*tiên|rẻ\s*nhất|thấp\s*nhất)", text, re.IGNORECASE):
             cheapest = min(
                 (v for v in variants if isinstance(v.get("price"), (int, float))),
@@ -450,10 +436,7 @@ async def resolve_followup(
                 out["resolved"] = True
                 return out
 
-    # 3) Color follow-up.
     if state.pending_clarification == "color":
-        # find any token in the variant list whose color matches the
-        # user's reply.
         from services.context_assembly.extractor import _strip_diacritics_local
         target = _strip_diacritics_local(text).lower()
         for v in variants:
@@ -465,8 +448,6 @@ async def resolve_followup(
                 out["resolved"] = True
                 return out
 
-    # 4) No pending clarification: a bare "256" / "512" can still mean
-    # storage of the active product (most common conversational move).
     if not state.pending_clarification:
         m = re.fullmatch(r"\s*(\d{1,4})\s*", text)
         if m:
@@ -485,12 +466,6 @@ async def resolve_followup(
                 out["resolved"] = True
                 return out
 
-        # fix — "bao nhiêu GB?" / "có mấy dung lượng?" / "có những
-        # dung lượng nào?" all ask about the storage variants of the
-        # active product. Resolve the follow-up so the pipeline
-        # doesn't short-circuit to NO_DATA, and mark the question
-        # kind as ``capacity_list`` so the FE / LLM can render an
-        # enumeration rather than picking the first variant.
         if re.search(
             r"(bao\s*nhi[êe]u\s*(gb|tb|mb|kb)?|"
             r"dung\s*l[ưu][ợo]ng|"
@@ -502,19 +477,11 @@ async def resolve_followup(
             text,
             re.IGNORECASE,
         ):
-            # List mode — do NOT pin a single storage, but signal
-            # that the question is about the active product's
-            # variant storage. The orchestrator + R-block renderer
-            # can then enumerate all distinct storages.
             out["resolved"] = True
             out["storage_override"] = None
             out["capacity_list"] = True
             return out
 
-        # "đổi sang 256" / "chuyển sang 512" / "lấy bản 1TB" / "bản
-        # 256GB" / "bản 12GB/256GB" — explicit storage switch when the
-        # bot hasn't yet asked for clarification but the user picks a
-        # specific variant.
         m_sw = re.search(
             r"(?:đổi\s*sang|chuy[ểe]n\s*sang|l[ấa]y|"
             r"chuy[ểe]n|đ[ổo]i|sang)\s*"
@@ -543,9 +510,6 @@ async def resolve_followup(
     return out
 
 
-# ---------------------------------------------------------------------------
-# State update after each turn
-# ---------------------------------------------------------------------------
 
 
 async def update_state_from_turn(
@@ -562,7 +526,14 @@ async def update_state_from_turn(
     active_brand: Optional[str] = None,
     budget_min: Optional[int] = None,
     budget_max: Optional[int] = None,
+    exclude_brand: Optional[str] = None,
+    exclude_storage: Optional[str] = None,
+    exclude_color: Optional[str] = None,
     confirmed_variant_sku: Optional[str] = None,
+    pending_qty: Optional[int] = None,
+    last_listed_products: Optional[List[Dict[str, Any]]] = None,
+    pending_accessory: Optional[bool] = None,
+    compare_pair: Optional[List[Dict[str, Any]]] = None,
 ) -> ConversationState:
     """Persist the per-turn state into the conversation row."""
     if active_product:
@@ -574,17 +545,9 @@ async def update_state_from_turn(
         state.active_model_family = active_product.get("model_family")
         variants = _variants_of_product(active_product)
         state.candidate_variants = variants
-        # A quoted SKU stays pinned until the user names another
-        # product, so a follow-up without a product name resolves to
-        # the row that was actually quoted.
         if active_product.get("variant_sku"):
             state.confirmed_variant_sku = str(active_product["variant_sku"])
     elif active_brand is not None:
-        # Listing turns ("Có OPPO nào tầm 5 triệu?") never pick a single
-        # product, so active_product stays None — but the brand the user
-        # asked about must survive so a budget-only follow-up ("tăng lên
-        # tối đa 8 triệu") keeps the same brand instead of widening to
-        # the whole catalogue.
         state.active_brand = active_brand
     if confirmed_storage is not None:
         state.confirmed_storage = confirmed_storage
@@ -599,6 +562,21 @@ async def update_state_from_turn(
         state.budget_min = budget_min
     if budget_max is not None:
         state.budget_max = budget_max
+    for _attr, _val in (
+        ("exclude_brand", exclude_brand),
+        ("exclude_storage", exclude_storage),
+        ("exclude_color", exclude_color),
+    ):
+        if _val is not None:
+            setattr(state, _attr, _val if str(_val).strip() else None)
+    if pending_qty is not None:
+        state.pending_qty = pending_qty
+    if last_listed_products is not None:
+        state.last_listed_products = list(last_listed_products)
+    if pending_accessory is not None:
+        state.pending_accessory = pending_accessory
+    if compare_pair is not None:
+        state.compare_pair = list(compare_pair)
     state.last_turn_kind = last_turn_kind
     state.snapshot_version = int(snapshot_version or 0)
     state.updated_at = datetime.utcnow()
@@ -606,9 +584,6 @@ async def update_state_from_turn(
     return state
 
 
-# ---------------------------------------------------------------------------
-# Pre-pricing variant clarification (mục 5)
-# ---------------------------------------------------------------------------
 
 
 @dataclass
@@ -618,8 +593,6 @@ class VariantClarification:
     variants: List[Dict[str, Any]]
 
 
-# Local dataclass import shim (kept here so callers don't need to
-# import dataclasses — already imported at module top).
 
 
 @dataclass
@@ -631,9 +604,9 @@ class ClarificationNeed:
     needs_clarification: bool
     product_id: str = ""
     product_name: str = ""
-    field: str = ""             # "storage" | "color" | "ram" | "variant"
-    reason: str = ""            # human-readable explanation
-    candidates: List[Dict[str, Any]] = None  # [{storage, color, price, variant_sku}, ...]
+    field: str = ""
+    reason: str = ""
+    candidates: List[Dict[str, Any]] = None
 
     def __post_init__(self) -> None:
         if self.candidates is None:
@@ -674,14 +647,8 @@ def needs_pricing_clarification(
     if not intent_pricing or not product:
         return ClarificationNeed(needs_clarification=False)
 
-    # If the product is already the active product from the previous turn,
-    # the user is following up on a known product. Don't re-ask for storage
-    # if they just want the price. (E.g. "giá 8tr à?" after a previous
-    # OPPO quote — don't ask "Anh/chị muốn hỏi giá bản nào?")
     product_id = str(product.get("id") or product.get("_id") or "")
     if active_product_id and active_product_id == product_id:
-        # Product is already confirmed; user is asking a follow-up price question.
-        # Let the LLM answer directly.
         return ClarificationNeed(needs_clarification=False)
 
     variants = _variants_of_product(product)
@@ -706,11 +673,9 @@ def needs_pricing_clarification(
 
     product_name = str(product.get("name") or "")
 
-    # No storage variation → just answer.
     if len(storages) <= 1:
         return ClarificationNeed(needs_clarification=False)
 
-    # User named a storage that is NOT in the variant set.
     if storage:
         wanted = {s.upper() for s in storage}
         if not (wanted & set(storages)):
@@ -727,14 +692,12 @@ def needs_pricing_clarification(
                 candidates=variants,
             )
 
-    # User named a storage that exists.
     if storage:
         chosen = (storage[0] or "").upper()
         same_storage = [
             v for v in variants
             if (v.get("storage") or "").upper() == chosen
         ]
-        # Same price across the storage → no need to ask about color.
         same_prices = {
             float(v.get("price"))
             for v in same_storage
@@ -742,7 +705,6 @@ def needs_pricing_clarification(
         }
         if len(same_storage) == 1 or len(same_prices) == 1:
             return ClarificationNeed(needs_clarification=False)
-        # Multiple colors / prices remain → ask.
         if len({(v.get("color") or "").strip() for v in same_storage}) > 1:
             return ClarificationNeed(
                 needs_clarification=True,
@@ -770,7 +732,6 @@ def needs_pricing_clarification(
             )
         return ClarificationNeed(needs_clarification=False)
 
-    # No storage named and >1 storage exists → ask.
     return ClarificationNeed(
         needs_clarification=True,
         product_id=product_id,
@@ -784,6 +745,3 @@ def needs_pricing_clarification(
     )
 
 
-# ---------------------------------------------------------------------------
-# Misc helpers
-# ---------------------------------------------------------------------------

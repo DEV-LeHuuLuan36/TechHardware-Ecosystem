@@ -52,7 +52,7 @@ export const DocxSessions: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const [submittedNo, setSubmittedNo] = useState<number | null>(null);
 
-  const MAX_FILES = 11; // 1 session + up to 10 attachments (mục 3 keeps the old cap)
+  const MAX_FILES = 11;
   const MAX_BYTES = 10 * 1024 * 1024;
   const ALLOWED_EXT = ['.pdf', '.docx', '.txt', '.md'];
 
@@ -90,7 +90,6 @@ export const DocxSessions: React.FC = () => {
     .map((entry) => files.find((f) => f.name === entry.filename))
     .filter((f): f is File => Boolean(f));
 
-  // Block reasons surfaced in the UI (mục 3 server messages).
   const blockReason: string | null = (() => {
     if (!classify) return null;
     const sessions = classify.filter((c) => c.role === 'session');
@@ -236,10 +235,7 @@ export const DocxSessions: React.FC = () => {
             <p className="text-[11px] text-slate-500 mt-1">
               {t('docxSessions.filePickerHint')}
             </p>
-            {/* Custom button + hidden input. The button label is in
-                VI/EN via i18n; the browser-default "Choose File /
-                No file chosen" string never appears because the input
-                is hidden. */}
+            {}
             <div className="flex items-center gap-3 mt-2">
               <button
                 type="button"

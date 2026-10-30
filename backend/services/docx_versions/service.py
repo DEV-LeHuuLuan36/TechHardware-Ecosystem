@@ -39,9 +39,6 @@ from .reader import (
 
 logger = logging.getLogger(__name__)
 
-# ---------------------------------------------------------------------------
-# Status / role constants
-# ---------------------------------------------------------------------------
 STATUS_PENDING = "PendingApproval"
 STATUS_APPROVED = "Approved"
 STATUS_CURRENT = "Current"
@@ -93,9 +90,6 @@ def _oid(value: Any) -> Optional[ObjectId]:
         return None
 
 
-# ---------------------------------------------------------------------------
-# Repository helpers
-# ---------------------------------------------------------------------------
 class SessionRepository:
     """Thin wrapper around the ``docx_sessions`` collection."""
 
@@ -170,9 +164,6 @@ class SessionRepository:
 session_repo = SessionRepository()
 
 
-# ---------------------------------------------------------------------------
-# Errors
-# ---------------------------------------------------------------------------
 class SessionError(Exception):
     """Raised for business-rule violations. Carries a code+message."""
 
@@ -190,9 +181,6 @@ def _safe_str(value: Any, *, default: str = "") -> str:
     return str(value)
 
 
-# ---------------------------------------------------------------------------
-# Serialise <-> CatalogueData
-# ---------------------------------------------------------------------------
 def _count_summary(data: CatalogueData) -> Dict[str, int]:
     return {
         "products": sum(len(p.variants) for p in data.products),
@@ -467,9 +455,6 @@ def _diff_to_dict(report: Any) -> Dict[str, Any]:
     }
 
 
-# ---------------------------------------------------------------------------
-# Public service
-# ---------------------------------------------------------------------------
 class DocxSessionService:
     """Encapsulates the session lifecycle (mục 4)."""
 
@@ -513,9 +498,6 @@ class DocxSessionService:
             uploaded_by_role=_safe_str(actor.get("role")),
         )
         payload["session_no"] = int(session_no)
-        # Generate version code using the session's creation timestamp
-        # (uploaded_at = _utcnow() in _session_payload). Stable across all
-        # subsequent reads, approvals, rejections and exports.
         code = _generate_version_code(session_no, created_at=payload.get("uploaded_at") or _utcnow())
         payload["code"] = code
         created = await self.repo.create(payload)
@@ -587,17 +569,8 @@ class DocxSessionService:
 
         data = _dict_to_data(session.get("data") or {})
 
-        # Apply: idempotent. Marks previous Current -> Superseded; writes
-        # the new products, prices, knowledge, policies, combos.
         applied = await _apply_session(data, session=session, actor=actor)
 
-        # Status transitions: previous Current -> Superseded.
-        # The supersede step is selective: a new session that DOES NOT
-        # declare its own discount tiers must NOT touch the previous
-        # session's still-effective discount policy — otherwise the
-        # Rule Engine falls back to 0% for every quote. Same idea for
-        # knowledge, combos and price lists: only supersede a section
-        # when the new session actually replaces it.
         prev = await self.repo.find_current()
         if prev is not None and str(prev.get("_id")) != str(session.get("_id")):
             await self.repo.update(str(prev["_id"]), {
@@ -609,7 +582,6 @@ class DocxSessionService:
                 new_data_counts=applied.get("counts", {}),
             )
 
-        # Mark this session Current.
         await self.repo.update(session_id, {
             "status": STATUS_CURRENT,
             "approved_by": actor_username,
@@ -619,20 +591,12 @@ class DocxSessionService:
             "applied_counts": applied.get("counts", {}),
         })
 
-        # Clean up image files that are no longer referenced by ANY
-        # product. The new apply has finished writing
-        # ``<UPLOAD_DIR>/products/<sku>/<sha16>.<ext>`` and every
-        # previous content-addressable file that the new apply
-        # didn't keep is by definition orphaned. We run AFTER the
-        # status flip so the supersede step's reference scans see
-        # the freshly-upserted product rows.
         try:
             from .apply import purge_unreferenced_product_images
             await purge_unreferenced_product_images()
         except Exception as exc:
             logger.warning("approve: image cleanup failed: %s", exc)
 
-        # Rebuild the knowledge snapshot.
         from services.knowledge_builder import knowledge_builder
         snapshot: Optional[Dict[str, Any]] = None
         try:
@@ -706,9 +670,6 @@ class DocxSessionService:
         return await self.repo.get_by_id(session_id)
 
 
-# ---------------------------------------------------------------------------
-# Side-effecting apply
-# ---------------------------------------------------------------------------
 async def _apply_session(
     data: CatalogueData,
     *,
@@ -731,11 +692,6 @@ async def _apply_session(
 
     counts: Dict[str, Any] = {}
     session_id = str(session.get("id"))
-    # Pass through the people behind the session so apply_* can stamp
-    # created_by / approved_by / approved_at on every record. The
-    # legacy draft records (session #1) only stored these on the
-    # session row; the schemas (DiscountPolicyResponse, PriceListResponse)
-    # require them on the row itself.
     uploaded_by = str(session.get("uploaded_by") or "")
     approved_by = str(actor.get("username") or "docx_session")
 
@@ -809,39 +765,20 @@ async def _supersede_session_data(
     try:
         db = get_database()
         now = _utcnow()
-        # document_versions (knowledge) — only supersede when the new
-        # session declared any knowledge. Otherwise the previous
-        # session's approved guides / policies / others stay
-        # effective.
         if knowledge_in_new > 0:
             await db["document_versions"].update_many(
                 {"docx_session_id": session_id, "status": "Approved"},
                 {"$set": {"status": "Superseded", "superseded_at": now}},
             )
-        # discount_policies — only supersede when the new session
-        # brings its own tier table. A catalogue-only session must
-        # leave the existing tiers untouched so the Rule Engine
-        # keeps charging the agreed discounts.
         if tiers_in_new > 0:
             await db["discount_policies"].update_many(
                 {"session_id": session_id, "status": "Approved"},
                 {"$set": {"status": "Superseded", "superseded_at": now}},
             )
-            # discount_tiers (separate collection; status field is implicit
-            # via the parent policy, but for consistency we tag here as well)
             await db["discount_tiers"].update_many(
                 {"session_id": session_id},
                 {"$set": {"superseded_at": now}},
             )
-        # combo_rules — when the new session explicitly brings a new
-        # catalogue, its list of combos IS authoritative: a follow-up
-        # session that declares "no combos in PHẦN 3" must invalidate
-        # every combo carried by the previous session. We tie the
-        # supersede to ``products_in_new`` (the new catalogue is in
-        # effect) rather than ``combos_in_new`` (the new session's
-        # own combo count) — otherwise a session that omits PHẦN 3
-        # would leave the prior session's combos Approved and the
-        # Rule Engine would still apply them.
         if products_in_new > 0 and combos_in_new == 0:
             await db["combo_rules"].update_many(
                 {"session_id": session_id, "status": "Approved"},
@@ -852,9 +789,6 @@ async def _supersede_session_data(
                 {"session_id": session_id, "status": "Approved"},
                 {"$set": {"status": "Superseded", "superseded_at": now}},
             )
-        # price_lists — same rule: when the new catalogue is in
-        # effect, the previous session's promo prices are no longer
-        # valid because the new session didn't carry them forward.
         if products_in_new > 0 and price_lists_in_new == 0:
             await db["price_lists"].update_many(
                 {"session_id": session_id, "status": "Approved"},
@@ -881,7 +815,6 @@ async def _supersede_session_data(
         logger.warning("_supersede_session_data: %s", exc)
 
 
-# Backward-compat alias used by older callers / tests.
 async def _supersede_knowledge_for_session(session_id: str) -> None:
     """Legacy single-collection hook — superseded by
     :func:`_supersede_session_data` which covers all five

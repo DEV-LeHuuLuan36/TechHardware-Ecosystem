@@ -28,7 +28,7 @@ class Fact:
     """One verifiable line in the F-block."""
 
     text: str
-    source_kind: str                          # "product" | "price_list" | "discount_policy"
+    source_kind: str
     source_id: Optional[str] = None
     source_version_no: Optional[int] = None
 
@@ -68,13 +68,8 @@ def _product_version(product: Dict[str, Any]) -> Optional[int]:
 def _fmt_money(amount: Optional[float]) -> str:
     if amount is None:
         return "không áp dụng"
-    # switch the F-block to the Vietnamese dot-grouped format
                                                                      
-    # The validator reads numbers from the structured PricingResult list
                                                                   
-    # re-introduce the 2026-09-28 silent-breakage mode where the regex
-    # picked up the wrong numbers from unrelated products in the same
-    # F-block.
     return f"{amount:,.0f}".replace(",", ".") + "đ"
 
 
@@ -151,7 +146,6 @@ def _render_compatibility_section(
                 _render_issue_facts(issue, version_no=_product_version(prod))
             )
 
-    # 2) Accessory fits — pick accessory + target device
     accessory = _pick_first(products_by_id, build_items, "accessory") or \
                 _pick_first(products_by_id, build_items, "phu_kien")
     device = _pick_first(products_by_id, build_items, "phone") or \
@@ -167,20 +161,12 @@ def _render_compatibility_section(
                 _render_issue_facts(issue, version_no=_product_version(accessory))
             )
 
-    # Also test the OTHER direction (device → its own family must be in
                                                                         
-    # 18 Pro vs iPhone 18.
     if accessory and device:
         fits = accessory.get("accessory_fits") or []
         device_family = device.get("model_family") or ""
-        # Always emit at least one accessory-vs-device fact for the
-        # primary pair so the post-validator can re-trace.
-        # If accessory_fits is non-empty and includes device_family we already
-        # emitted an info via check_accessory_fits; if not, we already emitted
-        # an error. Nothing more to do here.
         _ = (fits, device_family)
 
-    # 3) Charger vs device
     charger = _pick_first(products_by_id, build_items, "charger") or \
               _pick_first(products_by_id, build_items, "sac")
     if charger and device:
@@ -190,7 +176,6 @@ def _render_compatibility_section(
                 _render_issue_facts(issue, version_no=_product_version(charger))
             )
 
-    # 4) Band vs watch
     band = _pick_first(products_by_id, build_items, "band") or \
            _pick_first(products_by_id, build_items, "day_watch")
     watch = _pick_first(products_by_id, build_items, "watch") or \
@@ -202,7 +187,6 @@ def _render_compatibility_section(
                 _render_issue_facts(issue, version_no=_product_version(band))
             )
 
-    # 5) Cable vs device
     cable = _pick_first(products_by_id, build_items, "cable") or \
             _pick_first(products_by_id, build_items, "cap")
     if cable and device:
@@ -253,7 +237,6 @@ def _render_stock_section(
         if prod.get("status") == "Discontinued":
             continue
                                                                         
-        # uses the product-level stock for now.
         variant_sku = None
         if isinstance(item, dict):
             variant_sku = item.get("variant_sku")
@@ -288,7 +271,6 @@ async def _render_pricing_section(
         no_match_sku: Optional[str] = None
         if isinstance(item, dict) and item.get("variant_sku"):
             wanted_sku = item["variant_sku"]
-            # Prefer the raw product dict so we get the full variant list.
             raw_prod = next(
                 (p for p in products if str(p.get("id") or p.get("_id") or "") == prod["id"]),
                 None,
@@ -299,11 +281,7 @@ async def _render_pricing_section(
                         selected_variant = v
                         break
             if selected_variant is None:
-                # The caller asked for an exact variant that doesn't exist
                                                                     
-                # no-match line instead of silently falling back to the
-                # generic variant enumeration (which would lie about a
-                # price that the user never asked for).
                 no_match_sku = wanted_sku
         if no_match_sku is not None:
             facts_out.append(
@@ -362,22 +340,12 @@ def _pricing_result_to_facts(result: PricingResult) -> List[Fact]:
         )
         return facts_out
 
-    # (a) Multi-variant: enumerate each variant with its own price.
                                                               
                                                                    
-    # to the QUANTITY, not to any specific variant, so we compute
-    # ``unit_after = price * (1 - discount/100)`` and
-    # ``total_after = unit_after * qty`` for each variant with a
-    # positive price.
     all_variants_attr = getattr(result, "all_variants", None) or []
     if all_variants_attr:
-        # Per-variant price + (when discount applies) unit-after + total-after.
-        rendered: List[Tuple[float, float]] = []  # (price, total_after)
+        rendered: List[Tuple[float, float]] = []
         for v in all_variants_attr:
-            # ``effective_price`` is the in-window PriceList price for
-            # this SKU (promo when the row carries one). Prefer it over
-            # the variant's stored ``price``, which is the pre-promo
-            # list price and would otherwise be quoted to the customer.
             v_price = v.get("effective_price")
             is_promo = bool(v.get("effective_price_is_promo"))
             if v_price is None:
@@ -427,13 +395,8 @@ def _pricing_result_to_facts(result: PricingResult) -> List[Fact]:
             return facts_out
 
         if not result.can_emit_price_line:
-            # Discontinued → no price lines after the bare listing.
             return facts_out
 
-        # Discount line for the qty, shared by all variants of this product.
-        # natural Vietnamese phrasing, no internal codes (no
-        # policy title, no ``vN``, no bracket). The validator reads
-        # numbers from the structured PricingResult list, not this prose.
         if result.has_discount:
             facts_out.append(
                 Fact.make(
@@ -466,12 +429,6 @@ def _pricing_result_to_facts(result: PricingResult) -> List[Fact]:
             )
         return facts_out
 
-    # (b) or (c) — one representative price.
-    #
-    # ``result.list_price`` is NOT always the niêm yết price: pricing.py
-    # overwrites it with the in-window promo when the PriceList carries
-    # one, so calling it "Giá niêm yết" quoted the promo amount under
-    # the wrong label. Name the line after what the number actually is.
     price_label = "Giá khuyến mãi" if result.price_list_promo else "Giá niêm yết"
     product_fact = Fact.make(
         f"{price_label}: {_fmt_money(result.list_price)}/sp",
@@ -501,9 +458,6 @@ def _pricing_result_to_facts(result: PricingResult) -> List[Fact]:
     if not result.can_emit_price_line:
         return facts_out                                       
 
-    # same natural Vietnamese phrasing as in the multi-variant
-    # branch. ``_format_discount_line`` is the single source of truth
-    # so the two branches cannot drift apart.
     if result.has_discount:
         facts_out.append(
             Fact.make(
@@ -610,9 +564,6 @@ async def render_facts_structured(
     )
 
 
-# ---------------------------------------------------------------------------
-# Synchronous public helpers (used by sync callers / tests)
-# ---------------------------------------------------------------------------
 
 def collect_compatibility_facts(
     build_items: Sequence[Any],

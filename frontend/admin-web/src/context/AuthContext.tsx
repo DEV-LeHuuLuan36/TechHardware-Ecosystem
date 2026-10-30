@@ -37,9 +37,6 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 
                                                                                                                                                                                                                                                                                                                                                                                                                           
 export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
-  // The active store on first paint depends on the persisted remember
-  // flag (so a remembered session continues to live in localStorage and
-  // a non-remembered one in sessionStorage).
   const initialRemember = authStorage.readRememberFlag();
   const [user, setUser] = useState<AdminUser | null>(() => authStorage.readUser<AdminUser>(initialRemember));
   const [token, setToken] = useState<string | null>(() => authStorage.readToken(initialRemember));
@@ -50,13 +47,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   const [rememberMe, setRememberMeState] = useState<boolean>(initialRemember);
   const setRememberMe = useCallback((value: boolean) => {
     setRememberMeState(value);
-    // Persist the *choice* even before the next successful login
-    // so a logout keeps the operator's checkbox state.
     authStorage.writeRememberFlag(value);
-    // If there is already a live session, but its token lives in the
-    // *other* storage, drop it so toggling the checkbox cannot leave
-    // two contradictory sessions behind. The next request will redirect
-    // the operator to /login.
     if (value === rememberMe) return;
     const tokenInNewStore = (value ? localStorage : sessionStorage).getItem('th_admin_token');
     if (!tokenInNewStore) {
@@ -70,8 +61,6 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     if (nextToken && nextUser) {
       authStorage.writeSession(remember, nextToken, nextUser);
     } else {
-      // Wipe both stores so a stale token from a previous mode can't
-      // self-restore in a future tab.
       authStorage.clearAll();
     }
     setUser(nextUser);
@@ -86,16 +75,10 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         const { access_token, user: u } = res.data;
         const role = (u as AdminUser | undefined)?.role;
         if (role === 'SALES') {
-          // Don't persist the session — Sales users must use the Sales Portal.
-          // Throw a typed error so the login page can render the notice.
           const err: any = new Error('USE_SALES_PORTAL');
           err.code = 'USE_SALES_PORTAL';
           throw err;
         }
-        // Persist credentials to the storage that matches the operator's
-        // remember choice. No-remember uses sessionStorage so the token
-        // survives F5 in the same tab but vanishes on tab close; the
-        // username + checkbox state still live in localStorage.
         persist(remember, u as AdminUser, access_token);
         authStorage.writeRememberFlag(remember);
         authStorage.writeRememberedUsername(username);
@@ -108,12 +91,10 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   );
 
   const logout = useCallback(() => {
-    // Wipe every in-flight AI run so the next login starts clean.
     adminRunStore.reset();
     authStorage.clearAll();
     setUser(null);
     setToken(null);
-    // Use a hash-only route so we don't depend on react-router here.
     if (typeof window !== 'undefined' && window.location.pathname !== '/login') {
       window.location.href = '/login';
     }
@@ -130,14 +111,11 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     try {
       const res = await authAPI.getMe();
       const u = res.data as AdminUser;
-      // refreshMe should not switch storage mid-session; keep the
-      // same store that the current session was created on.
       if (token) {
         authStorage.writeUser(rememberMe, u);
       }
       setUser(u);
     } catch {
-      // 401 will be caught by the interceptor; nothing to do here.
     }
   }, [token, rememberMe]);
 
@@ -149,10 +127,8 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     [user]
   );
 
-  // Listen for 401 events from the axios interceptor.
   useEffect(() => {
     const handler = () => {
-      // Silent logout; the next page load will show /login.
       adminRunStore.reset();
       authStorage.clearAll();
       setUser(null);

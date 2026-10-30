@@ -53,9 +53,7 @@ def _build_to_response(row: dict) -> ContextBuildResponse:
         P_size=int(row.get("P_size") or 0),
         D_size=int(row.get("D_size") or 0),
         C=row.get("C") or "",
-        # both chat halves, as actually sent. Absent on rows
                                                                  
-        # the viewer falls back to showing ``C`` alone.
         system_prompt=row.get("system_prompt"),
         user_prompt=row.get("user_prompt"),
         system_tokens=int(row.get("system_tokens") or 0),
@@ -89,8 +87,6 @@ async def preview_context(
             detail=f"context budget exceeded: {exc}",
         )
 
-    # NO_DATA builds are NOT persisted (orchestrator skips), so build.id
-    # is None — synthesise a transient id for the response.
     row = {
         "id": build.id or "no_data",
         "snapshot_version": build.snapshot_version,
@@ -130,7 +126,6 @@ async def get_context_for_message(
 ) -> ContextBuildResponse:
     """Load the persisted context for an existing message."""
 
-    # Step 1: load the message.
     message = await messages_repo.get_by_id(message_id)
     if not message:
         raise HTTPException(
@@ -145,7 +140,6 @@ async def get_context_for_message(
             detail=f"Không có dữ liệu ngữ cảnh cho tin nhắn {message_id!r}.",
         )
 
-    # Step 2: load the ContextBuild.
     row = await context_build_repo.get_by_id(ctx_id)
     if not row:
         raise HTTPException(
@@ -153,7 +147,6 @@ async def get_context_for_message(
             detail=f"context_build {ctx_id!r} not found",
         )
 
-    # Step 3: return in the same shape as /context/preview.
     return _build_to_response(row)
 
 

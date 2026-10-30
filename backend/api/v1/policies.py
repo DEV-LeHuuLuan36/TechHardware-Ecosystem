@@ -44,9 +44,6 @@ def _parse_dt(value: Optional[str]) -> Optional[datetime]:
         return None
 
 
-# =====================================================================
-# PriceList endpoints
-# =====================================================================
 
 @router.get("/price-lists", response_model=List[PriceListResponse])
 async def list_price_lists(
@@ -94,13 +91,11 @@ async def update_price_list(
     payload: PriceListCreate,
     actor: dict = Depends(_policy_admin()),
 ):
-    # Only Draft or Rejected can be re-edited
     row = await policy_service.get_price_list(policy_id)
     if not row:
         raise HTTPException(404, "PriceList not found")
     if row["status"] not in ("Draft", "Rejected"):
         raise HTTPException(400, "Can only edit Draft or Rejected policies")
-    # Re-create as new Draft
     new_row = await policy_service.create_price_list(
         title=payload.title,
         product_id=payload.product_id,
@@ -183,9 +178,6 @@ async def delete_price_list(
     return {"message": "PriceList deleted"}
 
 
-# =====================================================================
-# DiscountPolicy endpoints
-# =====================================================================
 
 @router.get("/discount-policies", response_model=List[DiscountPolicyResponse])
 async def list_discount_policies(
@@ -291,7 +283,6 @@ async def decide_discount_policy(
         actor=actor,
     )
     response = DiscountPolicyResponse(**result)
-    # If auto-supersede happened, attach the warning so the caller knows
     if "_overlap_warning" in result:
         response._extra = {"overlap_warning": result["_overlap_warning"]}  # type: ignore
     return response
@@ -332,9 +323,6 @@ async def delete_discount_policy(
     return {"message": "DiscountPolicy deleted"}
 
 
-# =====================================================================
-# Rule Engine — get_active_policy
-# =====================================================================
 
 @router.get("/active", response_model=ActivePolicyResponse)
 async def get_active_policy(
@@ -362,9 +350,6 @@ async def get_active_policy(
     return ActivePolicyResponse(**result)
 
 
-# =====================================================================
-# Approval queue
-# =====================================================================
 
 @router.get("/pending")
 async def list_pending(
@@ -372,6 +357,4 @@ async def list_pending(
 ):
     """Combined PendingApproval queue for PriceLists and DiscountPolicies."""
     items = await policy_service.list_pending_for_approval()
-    # The service returns raw dicts (one ObjectId per row). Serialise
-    # them here so jsonable_encoder doesn't 500 on `id`/`_id`.
     return [serialize_for_response(item) for item in items]

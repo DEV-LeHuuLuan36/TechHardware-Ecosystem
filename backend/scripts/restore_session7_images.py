@@ -30,7 +30,6 @@ import sys
 from datetime import datetime
 from typing import Dict, List
 
-# Add backend to path.
 _backend_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, _backend_dir)
 
@@ -56,7 +55,6 @@ async def main():
     await connect_to_mongo()
     db = get_database()
 
-    # 1. Find the Current session.
     session_doc = await db["docx_sessions"].find_one({"status": "Current"})
     if not session_doc:
         print("ERROR: No Current session found.")
@@ -65,21 +63,14 @@ async def main():
     session_id = str(session_doc["_id"])
     file_path = session_doc.get("file_path") or ""
 
-    # 2. Resolve DOCX path.
-    # file_path stored as "uploads\\docx_sessions\\1791719663224_TechStore_phien_du_lieu_10-2026.docx"
-    # (backslash on Windows). Strip "uploads/" prefix and resolve.
     if file_path:
-        # Normalise backslashes to forward slashes, strip "uploads/" prefix.
         normalized = file_path.replace("\\", "/")
         PREFIX = "uploads/"
         if normalized.startswith(PREFIX):
             rel = normalized[len(PREFIX):]
         else:
             rel = normalized
-        # Resolve from backend root / UPLOAD_DIR.
-        backend_root = os.path.dirname(_backend_dir)  # goes up one level from backend dir... wait
-        # Actually _backend_dir IS the backend directory. UPLOAD_DIR is inside it.
-        # So resolve: <backend_dir>/<UPLOAD_DIR>/<rel>
+        backend_root = os.path.dirname(_backend_dir)
         file_path = os.path.normpath(os.path.join(_backend_dir, settings.UPLOAD_DIR, rel))
     else:
         print("ERROR: No file_path on Current session.")
@@ -92,7 +83,6 @@ async def main():
     print(f"Current session #{session_doc.get('session_no')}: {session_doc.get('session_name')}")
     print(f"DOCX source: {file_path}")
 
-    # 3. Parse DOCX to get catalogue + images.
     reader = ReaderDocCatalogue()
     result = reader.read(file_path)
     print(f"Parsed: {len(result.data.products)} product groups, {len(result.data.images)} images in DOCX")
@@ -102,7 +92,6 @@ async def main():
         for e in result.errors[:5]:
             print(f"  ERROR {e.section}:{e.row} {e.column}: {e.message}")
 
-    # 4. Build SKU -> (image_bytes, mime_type) map from image assignments.
     sku_image_map: Dict[str, tuple] = {}
     for img in result.data.images or []:
         if not img.sku or not img.image_bytes:
@@ -112,7 +101,6 @@ async def main():
 
     print(f"SKU->image assignments: {len(sku_image_map)}")
 
-    # 5. Collect broken thumbnails from DB.
     product_cursor = db["products"].find(
         {"thumbnail": {"$ne": None, "$ne": ""}},
         {"_id": 1, "sku": 1, "thumbnail": 1, "name": 1},
@@ -130,7 +118,6 @@ async def main():
     for b in broken[:5]:
         print(f"  {b['sku']}: {b['thumbnail']}")
 
-    # 6. Restore images.
     upload_dir = os.path.normpath(os.path.join(_backend_dir, settings.UPLOAD_DIR))
     os.makedirs(os.path.join(upload_dir, "products"), exist_ok=True)
 
@@ -156,7 +143,6 @@ async def main():
                 f.write(img_bytes)
             written += 1
 
-        # If any broken product has this thumbnail path, fix the DB.
         for b in broken:
             if b.get("thumbnail") == expected_rel:
                 await db["products"].update_one(
@@ -173,7 +159,6 @@ async def main():
     print(f"  DB thumbnail paths fixed: {db_updates}")
     print(f"  Remaining broken thumbnails: {len(broken) - db_updates}")
 
-    # 7. Verify: re-check that all product thumbnails now exist on disk.
     still_broken = 0
     check_cursor = db["products"].find(
         {"thumbnail": {"$ne": None, "$ne": ""}},

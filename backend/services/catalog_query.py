@@ -39,9 +39,6 @@ from services.rule_engine.effective_price import effective_price_for_variant
 logger = logging.getLogger(__name__)
 
 
-# ---------------------------------------------------------------------------
-# Data shapes
-# ---------------------------------------------------------------------------
 
 
 @dataclass
@@ -107,9 +104,6 @@ class QuerySummary:
     explanation: str = ""
 
 
-# ---------------------------------------------------------------------------
-# Session + category helpers (mirrors deterministic layer)
-# ---------------------------------------------------------------------------
 
 
 async def _current_docx_session_id() -> Optional[str]:
@@ -151,16 +145,10 @@ async def _category_index() -> Dict[str, str]:
     return out
 
 
-# Categories the deterministic layer treats as "phones" — kept in
-# sync with ``deterministic._resolve_category_values("phone")``.
 _PHONE_CATEGORY_ALIASES = (
     "điện thoại", "dien thoai", "phone",
 )
 
-#: Maps the normaliser's canonical category keys onto the names the
-#: ``categories`` collection actually stores. Without this the ranking
-#: path received ``"phone"``, matched no category row, and reported
-#: "không tìm thấy sản phẩm" while the catalogue held 41 phones.
 _CATEGORY_NAME_ALIASES: Dict[str, Tuple[str, ...]] = {
     "phone": ("điện thoại", "dien thoai", "phone"),
     "tablet": ("máy tính bảng", "may tinh bang", "tablet"),
@@ -200,9 +188,6 @@ def _category_is_accessory_like(name: str) -> bool:
     return True
 
 
-# ---------------------------------------------------------------------------
-# Price index (mirrors deterministic._effective_price_for_variant)
-# ---------------------------------------------------------------------------
 
 
 _PRICE_INDEX: Dict[str, Dict[str, Dict[str, Any]]] = {}
@@ -264,9 +249,6 @@ def invalidate_price_index() -> None:
     _PRICE_INDEX = {}
 
 
-# ---------------------------------------------------------------------------
-# Flattening: products → FlatVariant rows
-# ---------------------------------------------------------------------------
 
 
 def _name_matches_diacritics(haystack: str, needle: str) -> bool:
@@ -282,8 +264,6 @@ def _name_matches_diacritics(haystack: str, needle: str) -> bool:
             if ch in ("đ", "Đ", "𝓭"):
                 out.append("d")
             elif 0x1EA0 <= ord(ch) <= 0x1EF9:
-                # Combining diacritics U+1EA0 – U+1EF9 map to ASCII base letters.
-                # We rewrite only ones we care about below.
                 continue
             elif ch in "ạấầậẹếềọốộợụứừ":
                 out.append({"ạ": "a", "ấ": "a", "ầ": "a", "ậ": "a",
@@ -342,9 +322,6 @@ async def fetch_products(
         products.append(p)
         p["_category_name"] = cat_index.get(str(p.get("category_id") or ""), "")
     if search:
-        # Post-filter by name substring (diacritics-tolerant) so the
-        # helper also covers keyword-style searches without forcing
-        # callers to use a separate code path.
         needle = search.strip().lower()
         products = [
             p for p in products
@@ -411,9 +388,6 @@ async def flatten_variants(
     return out
 
 
-# ---------------------------------------------------------------------------
-# Public ranking / listing helpers
-# ---------------------------------------------------------------------------
 
 
 async def rank_by_price(

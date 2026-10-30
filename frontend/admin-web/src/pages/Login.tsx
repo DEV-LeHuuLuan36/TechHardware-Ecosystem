@@ -19,11 +19,8 @@ export const Login: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const [salesNotice, setSalesNotice] = useState<boolean>(noticeFlag === 'useSalesPortal');
 
-  // If already authenticated, bounce away from /login immediately.
   useEffect(() => {
     if (isAuthenticated) {
-      // Use a navigate-replacement effect via React Router. We use Navigate
-      // below for the initial render; this effect handles updates.
     }
   }, [isAuthenticated]);
 
@@ -46,7 +43,6 @@ export const Login: React.FC = () => {
       console.error('Login error:', err);
       const code = err?.code || err?.response?.data?.error?.code;
       if (code === 'USE_SALES_PORTAL') {
-        // Clear any stale credentials so a refresh lands clean.
         logout();
         setSalesNotice(true);
       } else {
@@ -60,7 +56,7 @@ export const Login: React.FC = () => {
   return (
     <div className="min-h-screen bg-slate-950 flex items-center justify-center p-4">
       <div className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-2xl shadow-2xl p-8 space-y-6">
-        {/* Brand */}
+        {}
         <div className="text-center space-y-2">
           <div className="w-12 h-12 rounded-xl bg-gradient-to-br from-blue-600 to-cyan-500 flex items-center justify-center text-white mx-auto shadow-lg shadow-blue-500/20">
             <Cpu className="w-7 h-7" />

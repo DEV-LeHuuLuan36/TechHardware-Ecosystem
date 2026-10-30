@@ -13,13 +13,6 @@ import {
 } from '../services/api';
 import { useTranslation } from '../context/I18nContext';
 
-// Knowledge page now opens directly to the overview (current DOCX
-// session, snapshot, capacity, included / excluded documents,
-// context preview, session history). The legacy doc×prompt matrix
-// tab and its background-fill flow were removed because the
-// production AI context builder reads from document_versions /
-// discount_policies / products — it never consumed the
-// ``knowledge_items`` collection that the matrix rendered.
 
 export const Knowledge: React.FC = () => {
   const { t } = useTranslation();
@@ -39,10 +32,6 @@ export const Knowledge: React.FC = () => {
   );
 };
 
-// ---------------------------------------------------------------------------
-// Knowledge base overview (formerly the "Tổng quan" tab — now the
-// only content on the Knowledge page).
-// ---------------------------------------------------------------------------
 const KnowledgeBaseOverview: React.FC = () => {
   const { t } = useTranslation();
   const [overview, setOverview] = useState<KBOverviewResponse | null>(null);
@@ -67,7 +56,6 @@ const KnowledgeBaseOverview: React.FC = () => {
         const histRes = await docxSessionsAPI.list();
         setHistory(histRes.data || []);
       } catch (e) {
-        // History is informational — don't fail the whole tab.
         console.warn('Failed to load session history', e);
         setHistory([]);
       }
@@ -187,9 +175,6 @@ const CapacityCard: React.FC<{
 }> = ({ capacity, rebuilding, onRebuild }) => {
   const { t } = useTranslation();
   if (!capacity) return <InfoCard title="…">{null}</InfoCard>;
-  // Width is capped at 100% so the bar stays inside its frame, but the
-  // numeric label still shows the real percentage so the user can see
-  // when the snapshot blows past the configured context window.
   const pct = Math.min(100, Math.max(0, capacity.usage_percent));
   return (
     <InfoCard title={t('knowledgeBase.capacityLabel')}>

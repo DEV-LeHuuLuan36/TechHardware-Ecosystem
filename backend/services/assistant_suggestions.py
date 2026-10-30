@@ -44,31 +44,20 @@ from bson import ObjectId
 from core.database import get_database
 
 
-# ---------------------------------------------------------------------------
-# Mode / template registry
-# ---------------------------------------------------------------------------
 
 VALID_MODES = ("qa", "customer_reply", "sales_script", "marketing")
 DEFAULT_MODE = "qa"
 
-# Weights applied to the two source pools. A historical query that has
-# been asked 10 times has effective weight 10 × LOG_HISTORY_WEIGHT; a
-# template always carries TEMPLATE_WEIGHT.
 LOG_HISTORY_WEIGHT = 1.0
 TEMPLATE_WEIGHT = 1.0
 
-# Window for the historical query log. 30 days is what the spec asks
-# for; this is configurable so tests can shrink it.
 LOG_WINDOW_DAYS = 30
 
-# Phone numbers (vn + intl), email, long digit runs — PII that must
-# not leak into a suggestion. Patterns are intentionally loose: we'd
-# rather drop a benign query than surface a phone number.
 _PII_PATTERNS: Tuple[re.Pattern[str], ...] = (
-    re.compile(r"\b0[1-9][\d\.\-\s]{8,}\b"),                    # vn phone
+    re.compile(r"\b0[1-9][\d\.\-\s]{8,}\b"),
     re.compile(r"\+?\d{1,3}[\s\-]?\(?\d{2,4}\)?[\s\-]?\d{3,}[\s\-]?\d{3,}"),
     re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}"),
-    re.compile(r"\b\d{8,}\b"),                                  # 8+ consecutive digits
+    re.compile(r"\b\d{8,}\b"),
     re.compile(r"\b\d[\d\-\s]{6,}\d\b"),
 )
 
@@ -89,9 +78,6 @@ def _normalise_query(text: str) -> str:
     return t
 
 
-# ---------------------------------------------------------------------------
-# Public API
-# ---------------------------------------------------------------------------
 
 async def build_suggestions(
     *,
@@ -122,19 +108,16 @@ async def build_suggestions(
     )
     combos = await _active_combos(db)
 
-    # 1) historical queries that landed on an in-snapshot answer
     log_pool = await _log_pool(
         db, now=now, eligible_product_ids=eligible_product_ids,
         eligible_product_names=eligible_product_names,
     )
-    # 2) template pool, mode-specific
     template_pool = _template_pool(
         mode=mode,
         product_names=eligible_product_names,
         combos=combos,
     )
 
-    # 3) merge with weights, then sample without replacement
     pool: List[Dict[str, Any]] = []
     for entry in log_pool:
         pool.append({
@@ -185,9 +168,6 @@ def _empty(snapshot_version: int, mode: str, limit: int) -> Dict[str, Any]:
     }
 
 
-# ---------------------------------------------------------------------------
-# Snapshot -> session id helper
-# ---------------------------------------------------------------------------
 
 _SNAPSHOT_SESSION_KEYS = ("docx_session_id", "session_id", "active_session_id")
 
@@ -241,9 +221,6 @@ async def _current_session_product_count(db) -> int:
         return 0
 
 
-# ---------------------------------------------------------------------------
-# Catalog eligibility
-# ---------------------------------------------------------------------------
 
 async def _eligible_product_ids(db, snapshot_version: int) -> Set[str]:
     """Products that are in the current session AND active AND not
@@ -328,9 +305,6 @@ async def _eligible_product_names(
     return items
 
 
-# ---------------------------------------------------------------------------
-# Historical query log
-# ---------------------------------------------------------------------------
 
 async def _log_pool(
     db,
@@ -377,9 +351,6 @@ async def _log_pool(
             norm = _normalise_query(text)
             if not norm:
                 continue
-            # Require the query to mention at least one in-snapshot
-            # product name (case-insensitive substring). Drop generic
-            # questions like "bạn tên gì".
             if not _mentions_any(norm, eligible_product_names):
                 continue
             counts[norm] = counts.get(norm, 0) + n
@@ -395,9 +366,6 @@ async def _log_pool(
     return pool
 
 
-# ---------------------------------------------------------------------------
-# Template pool (mode-specific)
-# ---------------------------------------------------------------------------
 
 _PII_NAME_TOKENS = ("test", "demo", "fixture", "mock", "placeholder")
 
@@ -425,7 +393,6 @@ def _template_pool(
     drawn from the current session.
     """
     items: List[Dict[str, Any]] = []
-    # Normalise entries to ``{"id", "name", "brand", "category"}``.
     norm: List[Dict[str, str]] = []
     for p in product_names:
         if "name" in p:
@@ -446,7 +413,6 @@ def _template_pool(
     accessories = [p for p in norm if _is_accessory(p)]
     others = [p for p in norm if not _is_phone(p) and not _is_accessory(p)]
 
-    # --- shared templates (qa + customer_reply + sales_script) ----------
     for p in phones[:3]:
         n = _safe_name(p)
         if not n:
@@ -470,7 +436,6 @@ def _template_pool(
             "text": f"Mua {an} kèm {bn} có được giảm thêm không?",
             "weight": 1.0,
         })
-    # customer_reply
     for p in others[:2] + phones[:1]:
         n = _safe_name(p)
         if not n:
@@ -480,7 +445,6 @@ def _template_pool(
             "text": f"Khách hỏi thêm về {n}, trả lời sao cho thuyết phục?",
             "weight": 1.0,
         })
-    # sales_script
     for p in others[:2]:
         n = _safe_name(p)
         if not n:
@@ -490,7 +454,6 @@ def _template_pool(
             "text": f"Soạn kịch bản tư vấn {n} trong 5 phút.",
             "weight": 1.0,
         })
-    # marketing
     for p in (phones + others)[:3]:
         n = _safe_name(p)
         if not n:
@@ -500,7 +463,6 @@ def _template_pool(
             "text": f"Viết bài Facebook ngắn quảng bá {n}.",
             "weight": 1.0,
         })
-    # combo rule (mode-agnostic, the rule itself is what we surface)
     for rule in combos[:2]:
         main = str(rule.get("main") or "").strip()
         acc = str(rule.get("accessory") or "").strip()
@@ -515,10 +477,6 @@ def _template_pool(
     return items
 
 
-# ---------------------------------------------------------------------------
-# Mode-specific template banks (used as fallback when the catalogue
-# does not provide enough material to ground a template)
-# ---------------------------------------------------------------------------
 
 STATIC_TEMPLATES: Dict[str, List[str]] = {
     "qa": [
@@ -545,9 +503,6 @@ STATIC_TEMPLATES: Dict[str, List[str]] = {
 }
 
 
-# ---------------------------------------------------------------------------
-# Sampling
-# ---------------------------------------------------------------------------
 
 def _seeded_rng(user_id: str, mode: str, snapshot_version: int, now: datetime) -> random.Random:
     seed_str = f"{user_id}|{mode}|{snapshot_version}|{int(now.timestamp()) // 60}"
@@ -583,9 +538,6 @@ def _weighted_sample_without_replacement(
     return [{"id": e["id"], "text": e["text"], "weight": e["weight"], "source": e["source"]} for e in chosen]
 
 
-# ---------------------------------------------------------------------------
-# Misc helpers
-# ---------------------------------------------------------------------------
 
 def _is_phone(p: Dict[str, str]) -> bool:
     cat = (p.get("category") or "").lower()
@@ -629,7 +581,6 @@ def _dedupe_preserve_order(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     for it in items:
         key = it.get("id") or it.get("text", "")
         if key in seen:
-            # keep the higher weight
             for existing in out:
                 if existing.get("id") == key:
                     if it["weight"] > existing["weight"]:

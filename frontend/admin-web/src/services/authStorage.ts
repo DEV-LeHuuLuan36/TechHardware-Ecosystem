@@ -37,9 +37,6 @@ export const authStorage = {
   },
 
   readToken(remember: boolean): string | null {
-    // Read from the active store first; if empty, also check the other
-    // store so a stale localStorage token can't be silently upgraded
-    // back to active after a "remember=false" login (defensive).
     const primary = pickStore(remember).getItem(TOKEN_KEY);
     if (primary) return primary;
     return null;
@@ -59,8 +56,6 @@ export const authStorage = {
     const store = pickStore(remember);
     store.setItem(TOKEN_KEY, token);
     store.setItem(USER_KEY, JSON.stringify(user));
-    // Always wipe the other store: a previous-mode token must not
-    // self-restore in a future tab/session.
     otherStore(remember).removeItem(TOKEN_KEY);
     otherStore(remember).removeItem(USER_KEY);
   },
@@ -76,8 +71,6 @@ export const authStorage = {
     window.sessionStorage.removeItem(USER_KEY);
   },
 
-  // Username + checkbox state live in localStorage; they survive
-  // logouts and are intentionally NOT touched by clearAll().
   readRememberedUsername(): string | null {
     return window.localStorage.getItem(REMEMBER_USERNAME_KEY);
   },

@@ -15,9 +15,6 @@ export const api = axios.create({
 });
 
 api.interceptors.request.use((config) => {
-  // Read from both stores: a "remembered" login lives in localStorage;
-  // a tab-scoped one lives in sessionStorage. Either must satisfy an
-  // authenticated request.
   const token =
     localStorage.getItem(TOKEN_KEY) || sessionStorage.getItem(TOKEN_KEY);
   if (token) {
@@ -30,8 +27,6 @@ api.interceptors.response.use(
   (response) => response,
   (error) => {
     if (error.response?.status === 401) {
-      // Wipe BOTH stores so a stale token from the other mode can
-      // never self-restore on the next request.
       localStorage.removeItem(TOKEN_KEY);
       localStorage.removeItem(USER_KEY);
       sessionStorage.removeItem(TOKEN_KEY);
@@ -42,12 +37,7 @@ api.interceptors.response.use(
   }
 );
 
-// every backend error follows the unified envelope
                                                          
-// — see backend/app/main.py::exception handlers. Old code read
-// `error.response.data.detail`; that key no longer exists at the top
-// level. Use these helpers everywhere instead of rolling the path
-// by hand, so future shape changes only need one edit.
 export interface ApiErrorEnvelope {
   code: string;
   message: string;
@@ -101,13 +91,6 @@ export function getRetryAfterSeconds(err: unknown): number | null {
   return null;
 }
 
-// ---------------------------------------------------------------------------
-// Input normalisation.
-//
-// Mirrors backend/core/security.py:normalize_username / normalize_password.
-// The FE normalises BEFORE posting so the user gets immediate visual
-// feedback (the auto-trimmed input) and the server only sees one form.
-// ---------------------------------------------------------------------------
 const _USERNAME_TRIM_RE = /[\s\u00a0\u200b\u200c\u200d\u2060\ufeff]/g;
 
 export function normalizeUsername(value: string | null | undefined): string {
@@ -178,8 +161,6 @@ export const aiAPI = {
   refreshContext: () => api.post('/ai/refresh-context'),
 };
 
-// Sales Copilot backed by the Context Assembly + LLM Gateway.
-// Mirrors ``POST /api/v1/assistant/ask`` and the two new companion
                                                         
 export const assistantAPI = {
   ask: (data: {
@@ -187,20 +168,126 @@ export const assistantAPI = {
     qty?: number;
     product_keywords?: string[];
     mode?: 'assistant' | 'qa';
+    tone?: 'friendly' | 'formal' | 'concise';
     conversation_id?: string | null;
+    request_id?: string | null;
   }, options?: { signal?: AbortSignal }) => api.post('/assistant/ask', data, options),
+  askStream: async (
+    data: {
+      query: string;
+      qty?: number;
+      product_keywords?: string[];
+      mode?: 'assistant' | 'qa';
+      tone?: 'friendly' | 'formal' | 'concise';
+      conversation_id?: string | null;
+      request_id?: string | null;
+    },
+    options?: {
+      signal?: AbortSignal;
+      onCitations?: (items: unknown[]) => void;
+      onStatus?: (phase: string) => void;
+    },
+  ): Promise<any> => {
+    const token =
+      localStorage.getItem(TOKEN_KEY) || sessionStorage.getItem(TOKEN_KEY);
+    const request_id =
+      data.request_id || Math.random().toString(16).slice(2) + Date.now().toString(16);
+    const res = await fetch(`${API_BASE_URL}/api/v1/assistant/ask/stream`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        Accept: 'text/event-stream',
+      },
+      body: JSON.stringify({ ...data, request_id }),
+      signal: options?.signal,
+    });
+    if (!res.ok || !res.body) {
+      let detail: unknown = null;
+      try {
+        detail = await res.json();
+      } catch {
+      }
+      const retryAfter = res.headers.get('retry-after');
+      const err: any = new Error(
+        (detail as any)?.error?.message || `Request failed with status ${res.status}`,
+      );
+      err.response = {
+        status: res.status,
+        data: detail ?? { error: { message: err.message } },
+        headers: { 'retry-after': retryAfter },
+      };
+      err.code = res.status === 429 ? 'ERR_RATE_LIMITED' : 'ERR_BAD_RESPONSE';
+      throw err;
+    }
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buf = '';
+    let finalResponse: any = null;
+    const pump = async (): Promise<any> => {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (value) buf += decoder.decode(value, { stream: !done });
+        let idx: number;
+        while ((idx = buf.indexOf('\n\n')) >= 0) {
+          const block = buf.slice(0, idx);
+          buf = buf.slice(idx + 2);
+          if (!block.trim() || block.startsWith(':')) continue;
+          let event = '';
+          const dataLines: string[] = [];
+          for (const line of block.split('\n')) {
+            if (line.startsWith('event:')) event = line.slice(6).trim();
+            else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim());
+          }
+          if (!event || !dataLines.length) continue;
+          let payload: any = null;
+          try {
+            payload = JSON.parse(dataLines.join('\n'));
+          } catch {
+            continue;
+          }
+          if (event === 'citations') {
+            options?.onCitations?.(payload.items || []);
+          } else if (event === 'status') {
+            options?.onStatus?.(payload.phase || event);
+          } else if (event === 'final') {
+            finalResponse = payload.response || payload;
+          } else if (event === 'error') {
+            const err: any = new Error(payload.message || 'Assistant stream failed.');
+            const retryable = payload.retryable === true;
+            const status = payload.code === 'ALREADY_RUNNING' ? 429 : 500;
+            err.response = {
+              status,
+              data: { error: { code: payload.code, message: payload.message, detail: payload } },
+              headers: {},
+            };
+            err.code = payload.code || 'ERR_STREAM';
+            err.retryable = retryable;
+            throw err;
+          }
+        }
+        if (done) break;
+        if (finalResponse) break;
+      }
+      return finalResponse;
+    };
+    try {
+      const out = await pump();
+      if (!out) throw new Error('Assistant stream closed without a final response.');
+      return out;
+    } finally {
+      try {
+        reader.cancel();
+      } catch {
+      }
+    }
+  },
   getCitations: (messageId: string) =>
     api.get(`/assistant/messages/${messageId}/citations`),
   sendFeedback: (
     messageId: string,
     data: { rating: 'up' | 'down' | null; comment?: string },
   ) => api.post(`/assistant/messages/${messageId}/feedback`, data),
-  // In-context question prompts for the Assistant empty state. The
-  // backend computes them from the current catalogue snapshot — the
-  // LLM is NOT called on this path. The response shape is
-  // { snapshot_version, mode, suggestions: [{id,text,weight,source}] }.
-  // ``mode`` selects the template bank; ``user_id`` varies the set
-  // between calls (the user id is auto-attached by the backend).
   suggestions: (
     mode: string = 'qa',
     limit: number = 3,
@@ -213,8 +300,6 @@ export const assistantAPI = {
 };
 
                                                       
-// Trace is RBAC-gated: SALES_MANAGER and SYSTEM_ADMIN only. The
-// caller of ``getTrace`` should check the user's role first.
 export const historyAPI = {
   list: (limit = 50) =>
     api.get('/conversations', { params: { limit } }),
@@ -222,9 +307,6 @@ export const historyAPI = {
     api.get(`/history/${messageId}`),
   getTrace: (messageId: string) =>
     api.get(`/messages/${messageId}/trace`),
-  // Reopen one chat: ordered turns plus the conversation pointers
-  // (active product, confirmed storage/colour, pending clarification)
-  // so a follow-up after a reload is still understood.
   restore: (conversationId: string) =>
     api.get(`/conversations/${conversationId}`),
 };
@@ -245,13 +327,9 @@ export const contentAPI = {
       | 'cskh_script'
       | 'marketing_post'
       | 'marketing_description';
-    // new simplified marketing shape:
     product_id?: string;
     topic?: string;
-    // Article from the previous turn so "rút gọn"/"đổi giọng" edits it
-    // instead of writing a new draft from scratch.
     previous_content?: string;
-    // legacy shape kept for backward compatibility:
     source_query?: string;
     tone?:
       | 'friendly'
@@ -264,11 +342,7 @@ export const contentAPI = {
     selected_product_ids?: string[];
     target_product_id?: string;
     context_build_id?: string;
-    // "Trả lời khách hàng": let the server read the message and pick
-    // customer_reply / quote_email / cskh_script. The response echoes
-    // the concrete `content_type` it used.
     infer_content_type?: boolean;
-    // Rule Engine figures for quote_email drafts.
     quote_unit_price_before_discount?: number;
     quote_discount_percent?: number;
     quote_unit_price_after_discount?: number;
@@ -281,32 +355,19 @@ export const contentAPI = {
   patch: (id: string, data: { content: string; title?: string }) =>
     api.patch(`/content/consult/${id}`, data),
   list: (limit = 20) => api.get('/content/consult', { params: { limit } }),
-  // Feedback for a generated draft (content / marketing). Same
-  // contract as assistantAPI.sendFeedback but targets the
-  // /content/consult/{id}/feedback endpoint so the rating is
-  // persisted on the ``generated_contents`` row.
   sendFeedback: (
     draftId: string,
     data: { rating: 'up' | 'down' | null; comment?: string },
   ) => api.post(`/content/consult/${draftId}/feedback`, data),
 };
 
-// Marketing-only target-product picker. Returns Active + in-stock
-// products that have at least one Approved document version somewhere
-// in the catalog, plus the per-reason exclusion counts.
 export const marketingAPI = {
   listTargetProducts: () => api.get('/content/products'),
 };
 
-// Sales-portal quote. Used by Content Studio's quote_email flow to
-// compute Rule Engine figures and draft the AI intro/outro that
-// flanks the deterministic body.
 export const quoteAPI = {
   compute: (data: { query: string; qty: number; variant_sku?: string | null }) =>
     api.post('/sales-tools/quote/compute', data),
-  // Multi-line bulk quote. The Rule Engine runs once per line and
-  // then the server evaluates active combo rules; the LLM is never
-  // called on this path.
   computeBulk: (data: {
     lines: Array<{ product_id: string; qty: number; variant_sku?: string | null }>;
   }) => api.post('/sales-tools/quote/compute-bulk', data),
@@ -325,10 +386,6 @@ export const quoteAPI = {
   }) => api.post('/sales-tools/quote/answer', data),
 };
 
-// Sales-portal product picker. Returns the same shape as
-// /content/products but does NOT require a current session — the FE
-// uses it for bulk-quote line editors that work as soon as the
-// operator is signed in.
 export const productPickerAPI = {
   list: (limit = 200) =>
     api.get('/products/', { params: { limit, in_stock_only: false } }),

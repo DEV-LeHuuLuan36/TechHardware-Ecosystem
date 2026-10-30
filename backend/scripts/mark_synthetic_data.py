@@ -57,9 +57,7 @@ def main() -> None:
     client = MongoClient(settings.MONGODB_URI)
     db = client[db_name]
 
-    # ── 1. Mark synthetic documents ─────────────────────────────────────
     docs_marked = 0
-    # Heuristic A: title patterns
     for doc in db["documents"].find(
         {"title": {"$regex": "|".join(SYNTHETIC_TITLE_PATTERNS), "$options": "i"}}
     ):
@@ -69,8 +67,6 @@ def main() -> None:
         )
         docs_marked += 1
 
-    # Heuristic B: explicit ingest_source (seed_data writes this for
-    # synthetic corpus docs created for TN-05 DOS_RAG padding).
     res = db["documents"].update_many(
         {"ingest_source": {"$regex": "synthetic", "$options": "i"}, "is_synthetic": {"$ne": True}},
         {"$set": {"is_synthetic": True}},
@@ -78,7 +74,6 @@ def main() -> None:
     docs_marked += res.modified_count
     print(f"[mark_synthetic_data] documents marked synthetic: {docs_marked}")
 
-    # Mirror the flag onto every document_version of those documents
     docs_syn = list(db["documents"].find({"is_synthetic": True}, {"_id": 1}))
     doc_ids_syn = [str(d["_id"]) for d in docs_syn]
     vers_marked = 0
@@ -90,18 +85,14 @@ def main() -> None:
         vers_marked = res2.modified_count
     print(f"[mark_synthetic_data] document_versions marked synthetic: {vers_marked}")
 
-    # ── 2. Mark test messages ────────────────────────────────────────────
     msgs_marked = 0
 
-    # Heuristic A: explicit _test_marker (used by verify_*.py scripts)
     res = db["messages"].update_many(
         {"_test_marker": True, "source": {"$exists": False}},
         {"$set": {"source": "test"}},
     )
     msgs_marked += res.modified_count
 
-    # Heuristic B: messages whose user_id / username is a test sentinel
-    # (verify scripts use "test-user-t51", "test-user", etc.)
     res = db["messages"].update_many(
         {
             "source": {"$exists": False},
@@ -115,8 +106,6 @@ def main() -> None:
     )
     msgs_marked += res.modified_count
 
-    # Heuristic C: messages whose content contains synthetic markers
-    # (some verify scripts left these in with no test marker).
     res = db["messages"].update_many(
         {
             "source": {"$exists": False},
@@ -134,7 +123,6 @@ def main() -> None:
 
     print(f"[mark_synthetic_data] messages marked source='test': {msgs_marked}")
 
-    # ── 3. Sanity dump ──────────────────────────────────────────────────
     docs_total = db["documents"].count_documents({})
     docs_syn = db["documents"].count_documents({"is_synthetic": True})
     msgs_total = db["messages"].count_documents({"role": "assistant"})

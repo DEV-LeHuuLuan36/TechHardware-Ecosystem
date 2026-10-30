@@ -28,12 +28,6 @@ class ProductRepository(BaseRepository):
         query: Dict[str, Any] = {}
 
         if category_id:
-            # The category filter on the FE carries the option's
-            # ``id`` / ``slug`` / ``name`` interchangeably (the page
-            # stores whatever the category-row item gave back).
-            # Match whichever form is present on the product so the
-            # count returned matches the Knowledge Base overview
-            # (mục 3c).
             from repositories.base import get_database
             db = get_database()
             cat_keys: list[str] = [category_id]
@@ -86,19 +80,15 @@ class ProductRepository(BaseRepository):
             if current_session_id:
                 if session_filter == "current":
                     query["current_session_id"] = current_session_id
-                else:  # out_of_session: either no field or different id
+                else:
                     query["$or"] = [
                         {"current_session_id": {"$exists": False}},
                         {"current_session_id": None},
                         {"current_session_id": {"$ne": current_session_id}},
                     ]
             else:
-                # No current session — "current" filter returns nothing
-                # and "out_of_session" returns everything that is not
-                # associated with a future session (none).
                 if session_filter == "current":
-                    query["current_session_id"] = None  # impossible to match
-                # else: leave query as-is (no extra filter)
+                    query["current_session_id"] = None
 
         if search:
             query["$or"] = [
@@ -165,7 +155,6 @@ class ProductRepository(BaseRepository):
         if not key:
             return None
         key = str(key)
-        # 1) Try as Mongo _id (most common for segments).
         try:
             from bson import ObjectId
 
@@ -174,20 +163,11 @@ class ProductRepository(BaseRepository):
             doc = None
         if doc:
             return str(doc.get("_id"))
-        # 2) Fall back to sku.
         doc = await self.collection.find_one({"sku": key})
         if doc:
             return str(doc.get("_id"))
         return None
 
-    # ------------------------------------------------------------------
-    # Marketing target picker — only show products that are Active,
-    # have at least one variant in stock AND belong to the current
-    # DOCX session (i.e. ``current_session_id == the current session
-    # _id`` OR the catalog has NO current session — legacy fallback).
-    # The exclusion reasons are counted so the FE can report them in
-    # the "Báo cáo số sản phẩm bị loại theo từng lý do" line.
-    # ------------------------------------------------------------------
     async def list_for_marketing_target(self) -> Tuple[List[Dict[str, Any]], Dict[str, int]]:
         """Return ``(eligible_products, exclusion_counts)``.
 
@@ -244,10 +224,6 @@ class ProductRepository(BaseRepository):
             if total_stock <= 0:
                 counts["out_of_stock"] += 1
                 continue
-            # New rule: the product must belong to the current DOCX
-            # session. If no session is current we accept the legacy
-            # fallback (no exclusion counted). The DB column is
-            # ``current_session_id`` (set by the apply path).
             if current_session_id is not None:
                 prod_session = doc.get("current_session_id")
                 if prod_session is None or str(prod_session) != current_session_id:
@@ -260,8 +236,6 @@ class ProductRepository(BaseRepository):
                 "model_family": str(doc.get("model_family") or ""),
             })
 
-        # Stable order: brand asc, then name asc — predictable for the
-        # FE search box. Empty strings sort last.
         eligible.sort(
             key=lambda p: (
                 str(p.get("brand") or "").lower(),

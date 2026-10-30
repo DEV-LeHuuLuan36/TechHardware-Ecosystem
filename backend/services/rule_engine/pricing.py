@@ -10,9 +10,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from services.rule_engine.effective_price import price_from_row
 
 
-# ---------------------------------------------------------------------------
                                                                    
-# ---------------------------------------------------------------------------
 
 def dt_overlaps(
     a_from: Optional[datetime],
@@ -89,9 +87,7 @@ def scope_matches(
     return 0
 
 
-# ---------------------------------------------------------------------------
                       
-# ---------------------------------------------------------------------------
 
 @dataclass
 class PricingResult:
@@ -103,7 +99,7 @@ class PricingResult:
     """
     product_id: str
     qty: int
-    list_price: float                       # never 0 for a known product
+    list_price: float
                                                                          
                                                                         
                                                                       
@@ -114,13 +110,9 @@ class PricingResult:
     total_price: Optional[float] = None                              
     discontinued: bool = False
 
-    # Source traceability — all three MUST be set for any line emitted
                              
     price_list_id: Optional[str] = None
     price_list_version_no: Optional[int] = None
-    # True when the price came from the PriceList's ``promo_price``
-    # field rather than its base ``list_price``. Exposed so the FE
-    # can tag the row as "khuyến mãi" when rendering.
     price_list_promo: bool = False
     discount_policy_id: Optional[str] = None
     discount_policy_title: Optional[str] = None
@@ -128,13 +120,9 @@ class PricingResult:
     tier_min_qty: Optional[int] = None
     tier_max_qty: Optional[int] = None
 
-    # Optional carry-through for callers that want the raw lookup result.
     raw_price_list: Optional[Dict[str, Any]] = field(default=None, repr=False)
     raw_discount_policy: Optional[Dict[str, Any]] = field(default=None, repr=False)
 
-    # ------------------------------------------------------------------
-    # Convenience predicates used by facts.py
-    # ------------------------------------------------------------------
     @property
     def has_discount(self) -> bool:
         return self.discount_percent > 0 and self.tier_min_qty is not None
@@ -145,21 +133,16 @@ class PricingResult:
         return not self.discontinued
 
                                                                   
-    #: (e.g. "iPhone 18 Pro 256GB"), this carries the exact variant
                                                                     
-    #: price line with the variant's SKU/color/storage label.
     selected_variant: Optional[Dict[str, Any]] = None
 
                                                                         
                                                                          
-    #: ``facts.py`` can enumerate each with its own price line instead
                                                       
     all_variants: List[Dict[str, Any]] = field(default_factory=list)
 
 
-# ---------------------------------------------------------------------------
                                
-# ---------------------------------------------------------------------------
 
 def _utcnow() -> datetime:
     return datetime.utcnow()
@@ -173,9 +156,6 @@ async def compute_pricing(
     as_of: Optional[datetime] = None,
                                                                            
                                                                              
-    #: we price the EXACT variant rather than the first positive price in
-    #: ``variants[]``. When ``None`` the function falls back to the old
-    #: first-positive-price behaviour.
     selected_variant: Optional[Dict[str, Any]] = None,
 ) -> PricingResult:
     """Compute the PricingResult for a (product, quantity) pair."""
@@ -185,26 +165,13 @@ async def compute_pricing(
     if not product:
         raise ValueError("product is required")
 
-    # Lazy import to keep this module free of MongoDB driver at import time.
-    # Tests that don't actually call compute_pricing never touch the driver.
     from repositories.policies import price_list_repo, discount_policy_repo
 
     product_id = str(product.get("id") or product.get("_id") or "")
     if not product_id:
         raise ValueError("product.id is required")
 
-    # fix — read list_price from the right place.
-    #
-    # Two product shapes coexist in the corpus:
-    #   (a) legacy/seed-data: ``product["price"]`` is the root-level list price
-    #   (b) canonical (T1.x): the price lives inside ``product["variants"]``
-    #       and there is NO root-level ``price`` field at all
-    #
-    # The old code only knew about (a) and silently returned 0 for every
                                                                            
-    # and made the LLM echo "0" verbatim. Try (a) first, then walk
-    # ``variants`` for the first valid price; if both paths are empty
-    # flag the product as a data error and force ``list_price = 0``
                                                                  
                                                    
     root_price = product.get("price")
@@ -231,14 +198,13 @@ async def compute_pricing(
                 list_price = candidate
                 break
 
-    # fix: resolve which variant to price
     all_product_variants = list(product.get('variants') or [])
     variant_skus = [
         v.get("variant_sku") for v in all_product_variants
         if isinstance(v, dict) and v.get("variant_sku")
     ]
     resolved_variant = None
-    data_error = False  # set explicitly below for each branch
+    data_error = False
 
     if selected_variant is not None:
                                      
@@ -254,13 +220,11 @@ async def compute_pricing(
         if data_error:
             list_price = 0.0
         resolved_variant = selected_variant
-        result_all_variants = []  # one variant priced; no enumeration
+        result_all_variants = []
     elif list_price is not None and list_price > 0:
-        # (c) root price found, no narrowing needed; enumerate all variants
         data_error = False
         resolved_variant = None
     else:
-        # (d) no selected variant, no root price; enumerate all variants
         for v in all_product_variants:
             vp = v.get('price')
             if vp is None:
@@ -275,10 +239,7 @@ async def compute_pricing(
         data_error = list_price is None or list_price <= 0
         if data_error:
             list_price = 0.0
-        # resolved_variant stays None: enumerate all variants in F-block
 
-    # Populate all_variants: when resolved_variant is None AND we have
-    # variants, enumerate all so the LLM sees the full range.
     result_all_variants = all_product_variants if resolved_variant is None and all_product_variants else []
 
     result = PricingResult(
@@ -290,36 +251,16 @@ async def compute_pricing(
         all_variants=result_all_variants,
     )
 
-    # ------------------------------------------------------------------
-    # Discontinued products keep their list_price but no discount
-    # is queried and no total is computed.
-    # ------------------------------------------------------------------
     if product.get('status') == 'Discontinued':
         result.discontinued = True
         result.discount_percent = 0.0
         return result
 
-    # fix: if the product has no real price anywhere
     if data_error:
         return result
 
     now = as_of or _utcnow()
 
-    # ------------------------------------------------------------------
-    # PriceList lookup
-    #
-    # PriceList rows are written per ``variant_sku`` and may hold a
-    # different price per storage/colour, so resolve the row for the
-    # variant actually being priced. Falling back to the product-level
-    # row keeps legacy products (whose rows carry no ``variant_sku``)
-    # working as before.
-    #
-    # The rows are scoped to the session the product belongs to
-    # (``current_session_id``) and priced through
-    # ``services.rule_engine.effective_price`` — the same module the
-    # budget filter reads — so the quoted price and the price the
-    # filter judged can never disagree.
-    # ------------------------------------------------------------------
     session_id = product.get("current_session_id")
 
     async def price_list_for_variant(sku: Optional[str]) -> Optional[Dict[str, Any]]:
@@ -356,11 +297,6 @@ async def compute_pricing(
     )
     pl = await price_list_for_variant(priced_sku)
     if pl is None and priced_sku is None:
-        # No variant narrowed down: fall back to the product-level row
-        # (legacy products carry rows with no ``variant_sku``). A row
-        # that names a SKU prices THAT SKU only — it must never be
-        # borrowed for the whole product. The per-variant pass below
-        # still corrects each enumerated variant.
         try:
             product_rows = await price_list_repo.get_active_for_products(
                 product_ids=[product_id], as_of=now, session_id=session_id,
@@ -371,15 +307,6 @@ async def compute_pricing(
     apply_price_list(pl)
     tag_price_list(pl)
 
-    # ------------------------------------------------------------------
-    # Per-variant effective prices for F-block rendering
-    #
-    # ``all_variants`` still holds each variant's STORED price, so facts.py
-    # would print that raw number and ignore the approved promo. Overlay the
-    # in-window PriceList price per SKU so the rendered line matches what is
-    # billed. Runs before the discount lookup because the no-policy branch
-    # returns early.
-    # ------------------------------------------------------------------
     if result_all_variants and variant_skus:
         try:
             rows = await price_list_repo.get_active_by_variant_sku(
@@ -406,9 +333,6 @@ async def compute_pricing(
             )
             v["price_list_id"] = priced.price_list_id
 
-    # ------------------------------------------------------------------
-    # DiscountPolicy lookup
-    # ------------------------------------------------------------------
     candidates = await discount_policy_repo.get_active(
         product_id=product_id, category_id=category_id, as_of=now
     )
@@ -417,7 +341,6 @@ async def compute_pricing(
         result.total_price = round(list_price * qty, 2)
         return result
 
-    # Rank: scope priority then newest created_at first.
     scored = []
     for p in candidates:
         score = scope_matches(p, product_id, category_id)

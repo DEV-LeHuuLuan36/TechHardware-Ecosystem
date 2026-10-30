@@ -13,7 +13,6 @@ from pathlib import Path
 
 from zoneinfo import ZoneInfo
 
-# Ensure backend package is importable
 backend_root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(backend_root))
 

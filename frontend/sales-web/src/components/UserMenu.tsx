@@ -59,8 +59,7 @@ export const UserMenu: React.FC = () => {
 
   return (
     <div className="relative">
-      {/* Avatar-style trigger — the approved design uses a circular
-          glyph rather than the old hamburger square. */}
+      {}
       <button
         ref={triggerRef}
         type="button"
@@ -144,10 +143,6 @@ export const UserMenu: React.FC = () => {
   );
 };
 
-// ---------------------------------------------------------------------------
-// Change-password dialog — re-uses the same backend endpoint the
-// admin-web key icon uses, so the same password rules apply.
-// ---------------------------------------------------------------------------
 const ChangePasswordDialog: React.FC<{
   onClose: () => void;
   onSubmit: (current: string, next: string) => Promise<void>;
