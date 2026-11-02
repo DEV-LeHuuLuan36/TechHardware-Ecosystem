@@ -229,14 +229,27 @@ async def restore_conversation(
 
     state_payload = ConversationStatePayload()
     if state is not None:
+        _cands = []
+        for _c in list(state.candidate_variants or []):
+            if not isinstance(_c, dict):
+                continue
+            _cands.append({
+                "option_id": str(_c.get("option_id") or _c.get("variant_sku") or ""),
+                "variant_sku": str(_c.get("variant_sku") or ""),
+                "storage": str(_c.get("storage") or ""),
+                "color": str(_c.get("color") or ""),
+                "price": _c.get("price"),
+                "stock_qty": _c.get("stock_qty"),
+            })
         state_payload = ConversationStatePayload(
             active_product_id=state.active_product_id,
             active_product_name=state.active_product_name,
             confirmed_storage=state.confirmed_storage,
             confirmed_color=state.confirmed_color,
             pending_clarification=state.pending_clarification,
+            pending_clarification_id=state.pending_clarification_id,
             last_turn_kind=state.last_turn_kind,
-            candidate_variants=list(state.candidate_variants or []),
+            candidate_variants=_cands,
         )
 
     return ConversationRestoreResponse(

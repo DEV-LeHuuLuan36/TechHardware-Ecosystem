@@ -52,6 +52,7 @@ import FunctionMenu, {
 } from '../components/FunctionMenu';
 import {
   RUN_SLOT_KEYS,
+  runStore,
   AssistantChatRequest,
   AssistantChatResult,
   ContentConsultRequest,
@@ -352,6 +353,8 @@ export const Assistant: React.FC = () => {
   const [catalogueProductCount, setCatalogueProductCount] = useState<number | null>(null);
   const [conversationId, setConversationId] = useState<string | null>(null);
   const [clarificationData, setClarificationData] = useState<NonNullable<AssistantAskResponse['needs_clarification']> | null>(null);
+  const [clarCustomOpen, setClarCustomOpen] = useState(false);
+  const [clarCustomText, setClarCustomText] = useState('');
   // Marketing product candidates awaiting confirmation. Kept separate
   // from the Q&A clarification block so neither clobbers the other.
   const [marketingCandidates, setMarketingCandidates] = useState<MarketingProductOption[]>([]);
@@ -578,14 +581,18 @@ export const Assistant: React.FC = () => {
             setContentTone(lastDraft.draftTone as ContentTone);
           }
         }
-        // The pending question (storage or colour) survives the reload, so
-        // the Sales still sees which attribute the thread is waiting for.
-        const pending = data.state?.pending_clarification;
+        // The pending question survives reload: restore ids so the
+        // next choice continues the same clarification step.
+        const pending = (data.state as any)?.pending_clarification;
         if (pending) {
           setClarificationData({
             field: pending,
-            reason: '',
+            reason: (data.state as any)?.pending_reason || '',
+            clarification_id: (data.state as any)?.pending_clarification_id || null,
+            product_id: (data.state as any)?.active_product_id || null,
+            product_name: (data.state as any)?.active_product_name || null,
             candidates: (data.state?.candidate_variants || []).map((c) => ({
+              option_id: (c as any).option_id || c.variant_sku || '',
               variant_sku: c.variant_sku || '',
               storage: c.storage || '',
               color: c.color || '',
@@ -640,24 +647,69 @@ export const Assistant: React.FC = () => {
   }, [draftAppendNotice]);
 
   // ---- QA send ----
-  const sendQa = async (text: string) => {
+  const sendQa = async (
+    text: string,
+    extra?: {
+      clarification_id?: string | null;
+      option_id?: string | null;
+      is_skip?: boolean;
+      custom_input?: string | null;
+    },
+  ) => {
     const query = text.trim();
-    if (!query) return;
+    if (!query && !extra?.is_skip) return;
     setError(null);
     setInput('');
 
     const started = actions.begin(RUN_SLOT_KEYS.assistant, { query } as AssistantChatRequest);
     if (!started) return;
-    // A freshly sent question always pulls the view to the bottom, even
-    // when the operator had scrolled up to re-read an older answer.
+    const slotKey = RUN_SLOT_KEYS.assistant;
+    const requestSnapshot = runStore.getSlot(slotKey).request;
     forceScrollRef.current = true;
-    setTurns((prev) => [...prev, { kind: 'qa', role: 'user', content: query }]);
+    const userLabel = extra?.is_skip
+      ? `${query} (bỏ qua lựa chọn)`
+      : extra?.custom_input
+        ? `${query} (nhập khác: ${extra.custom_input})`
+        : query;
+    setTurns((prev) => [...prev, { kind: 'qa', role: 'user', content: userLabel }]);
+    const assistantIdxRef: { idx: number | null } = { idx: null };
+    setTurns((prev) => {
+      assistantIdxRef.idx = prev.length;
+      return [...prev, { kind: 'qa', role: 'assistant', content: '' } as ChatTurn];
+    });
+    let settled = false;
+    const finishSlot = (fn: () => void) => {
+      if (runStore.getSlot(slotKey).request !== requestSnapshot) return;
+      if (settled) return;
+      settled = true;
+      fn();
+    };
     try {
-      // SSE shares the pipeline with REST, so live progress (HTTP error
-      // statuses) and the AbortSignal stop button work identically.
       const data = (await assistantAPI.askStream(
-        { query, qty: 1, mode: 'assistant', tone: contentTone, conversation_id: conversationId },
-        { signal: started.abortController.signal },
+        {
+          query, qty: 1, mode: 'assistant', tone: contentTone, conversation_id: conversationId,
+          clarification_id: extra?.clarification_id ?? null,
+          option_id: extra?.option_id ?? null,
+          is_skip: extra?.is_skip ?? false,
+          custom_input: extra?.custom_input ?? null,
+        },
+        {
+          signal: started.abortController.signal,
+          onDelta: (delta: string) => {
+            if (!delta) return;
+            if (runStore.getSlot(slotKey).request !== requestSnapshot) return;
+            runStore.appendStream(slotKey, delta);
+            const idx = assistantIdxRef.idx;
+            if (idx == null) return;
+            setTurns((prev) => {
+              const next = [...prev];
+              const cur = next[idx];
+              if (!cur || cur.kind !== 'qa' || cur.role !== 'assistant') return prev;
+              next[idx] = { ...cur, content: (cur.content || '') + delta };
+              return next;
+            });
+          },
+        },
       )) as AssistantAskResponse;
       if (data.conversation_id) {
         setConversationId(data.conversation_id);
@@ -684,36 +736,44 @@ export const Assistant: React.FC = () => {
         message_id: data.message_id,
         outcome: data.outcome,
       };
-      actions.finish(RUN_SLOT_KEYS.assistant, result);
+      finishSlot(() => actions.finish(RUN_SLOT_KEYS.assistant, result));
+      const idx = assistantIdxRef.idx;
       setTurns((prev) => {
-        if (prev.length > 0 && prev[prev.length - 1].role === 'assistant') return prev;
-        return [
-          ...prev,
-          {
-            kind: 'qa',
-            role: 'assistant',
-            content: data.answer,
-            data,
-            citations: enriched,
-          },
-        ];
+        const next = [...prev];
+        if (idx == null || !next[idx]) return prev;
+        const cur = next[idx];
+        if (cur.kind !== 'qa' || cur.role !== 'assistant') return prev;
+        next[idx] = {
+          kind: 'qa',
+          role: 'assistant',
+          content: data.answer,
+          data,
+          citations: enriched,
+        };
+        return next;
       });
     } catch (e: any) {
       if (e?.code === 'ERR_CANCELED' || e?.name === 'CanceledError' || e?.name === 'AbortError') {
-        setTurns((prev) => prev.slice(0, -1));
+        // Stop keeps what already streamed; drop only an empty placeholder.
+        setTurns((prev) => {
+          if (assistantIdxRef.idx == null) return prev.slice(0, -1);
+          const next = [...prev];
+          const cur = next[assistantIdxRef.idx];
+          if (cur && cur.kind === 'qa' && cur.role === 'assistant' && !(cur.content || '').trim()) {
+            return prev.filter((_, i) => i !== assistantIdxRef.idx);
+          }
+          return next;
+        });
+        finishSlot(() => actions.cancel(RUN_SLOT_KEYS.assistant));
         return;
       }
-      // A queued slot means the previous turn is still running.
       if (e?.code === 'ALREADY_RUNNING') {
         const msg = t('assistant.busyRetry', 'Trợ lý đang bận, bạn gửi lại sau 2 giây nhé.');
         setError(msg);
-        actions.fail(RUN_SLOT_KEYS.assistant, msg);
+        finishSlot(() => actions.fail(RUN_SLOT_KEYS.assistant, msg));
         setTurns((prev) => prev.slice(0, -1));
         return;
       }
-      // A 429 is a throttle, not a missing answer. Say so (with the
-      // server's retry hint) instead of showing the generic "cannot
-      // reach backend" text, which reads like an outage.
       const retryAfter = getRetryAfterSeconds(e);
       if (retryAfter !== null) {
         const msg = t(
@@ -721,7 +781,7 @@ export const Assistant: React.FC = () => {
           'Bạn hỏi hơi nhanh. Vui lòng thử lại sau {n} giây.',
         ).replace('{n}', String(retryAfter));
         setError(msg);
-        actions.fail(RUN_SLOT_KEYS.assistant, msg);
+        finishSlot(() => actions.fail(RUN_SLOT_KEYS.assistant, msg));
         setTurns((prev) => prev.slice(0, -1));
         return;
       }
@@ -732,8 +792,10 @@ export const Assistant: React.FC = () => {
           detail,
         ),
       );
-      actions.fail(RUN_SLOT_KEYS.assistant, detail);
+      finishSlot(() => actions.fail(RUN_SLOT_KEYS.assistant, detail));
       setTurns((prev) => [...prev, { kind: 'qa', role: 'assistant', content: t('assistant.fallbackError') }]);
+    } finally {
+      finishSlot(() => actions.fail(RUN_SLOT_KEYS.assistant, ''));
     }
   };
 
@@ -1644,18 +1706,22 @@ onClick={() => setTurns((prev) => {
                 .filter(Boolean)
                 .join(' · ');
               const disabled = c.price == null || c.price <= 0;
+              const optId = (c as any).option_id || (c as any).variant_sku || '';
               return (
                 <button
-                  key={i}
+                  key={(c as any).option_id || (c as any).variant_sku || i}
                   type="button"
                   disabled={disabled || isRunning}
                   onClick={() => {
-                    setClarificationData(null);
+                    if (isRunning) return;
+                    const clarId = (clarificationData as any)?.clarification_id ?? null;
                     sendQa(
                       (c.storage ? 'bản ' + c.storage + ' ' : '') +
+                      (c.color ? c.color + ' ' : '') +
                       (c.price != null && c.price > 0
                         ? 'giá ' + c.price.toLocaleString('vi-VN') + 'đ'
                         : ''),
+                      { clarification_id: clarId, option_id: optId || null },
                     );
                   }}
                   className="px-3.5 py-2 bg-th-surface-2 hover:bg-th-surface-2 disabled:bg-th-bg disabled:text-th-text-faint text-th-text text-xs rounded-full border border-th-border-strong font-medium transition-colors disabled:cursor-not-allowed cursor-pointer"
@@ -1664,6 +1730,55 @@ onClick={() => setTurns((prev) => {
                 </button>
               );
             })}
+          </div>
+          <div className="flex flex-wrap gap-2 pt-1">
+            <button
+              type="button"
+              disabled={isRunning}
+              onClick={() => {
+                if (isRunning) return;
+                const clarId = (clarificationData as any)?.clarification_id ?? null;
+                sendQa('Bỏ qua lựa chọn', { clarification_id: clarId, is_skip: true });
+              }}
+              className="px-3 py-1.5 text-xs rounded-full border border-th-border-strong text-th-text-muted hover:text-th-text disabled:cursor-not-allowed cursor-pointer"
+            >
+              {t('assistant.clarificationSkip', 'Bỏ qua')}
+            </button>
+            {!clarCustomOpen ? (
+              <button
+                type="button"
+                disabled={isRunning}
+                onClick={() => setClarCustomOpen(true)}
+                className="px-3 py-1.5 text-xs rounded-full border border-th-border-strong text-th-text-muted hover:text-th-text disabled:cursor-not-allowed cursor-pointer"
+              >
+                {t('assistant.clarificationCustom', 'Nhập khác')}
+              </button>
+            ) : (
+              <div className="flex gap-2 items-center w-full">
+                <input
+                  value={clarCustomText}
+                  onChange={(e) => setClarCustomText(e.target.value)}
+                  placeholder={t('assistant.clarificationCustomPh', 'Nhập dung lượng / màu / nhu cầu khác…')}
+                  className="flex-1 px-3 py-1.5 text-xs rounded-full bg-th-bg border border-th-border-strong text-th-text outline-none"
+                />
+                <button
+                  type="button"
+                  disabled={isRunning || !clarCustomText.trim()}
+                  onClick={() => {
+                    if (isRunning) return;
+                    const v = clarCustomText.trim();
+                    if (!v) return;
+                    const clarId = (clarificationData as any)?.clarification_id ?? null;
+                    setClarCustomOpen(false);
+                    setClarCustomText('');
+                    sendQa(v, { clarification_id: clarId, custom_input: v });
+                  }}
+                  className="px-3 py-1.5 text-xs rounded-full bg-th-primary text-white disabled:opacity-50 cursor-pointer"
+                >
+                  {t('common.send', 'Gửi')}
+                </button>
+              </div>
+            )}
           </div>
         </div>
       )}

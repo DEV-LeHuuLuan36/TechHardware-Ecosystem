@@ -3,9 +3,12 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
 import logging
 import re
 import time
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
@@ -40,6 +43,19 @@ class LLMRequest:
     stream: bool = False
 
     timeout_seconds: Optional[float] = None
+
+
+@dataclass
+class LLMStreamEvent:
+    """One chunk from a streaming Ollama call."""
+
+    delta: str = ""
+    done: bool = False
+    prompt_tokens: Optional[int] = None
+    completion_tokens: Optional[int] = None
+    ttft_ms: Optional[int] = None
+    model_used: str = ""
+    error_class: Optional[str] = None
 
 
 @dataclass
@@ -346,6 +362,91 @@ class LLMGateway:
     def model_label(self, model: Optional[str] = None) -> str:
         return self.DEFAULT_MODEL_LABEL_TEMPLATE.format(model=model or self.model)
 
+    def _build_chat_payload(self, req: LLMRequest, model: str) -> Dict[str, Any]:
+        payload: Dict[str, Any] = {
+            "model": model,
+            "messages": self._normalise_messages(req),
+            "stream": True,
+            "keep_alive": settings.OLLAMA_KEEP_ALIVE,
+            "options": {
+                "temperature": float(req.temperature),
+                "top_p": float(req.top_p),
+                "num_ctx": int(self.num_ctx),
+                "num_predict": int(req.num_predict),
+            },
+        }
+        if req.stop:
+            payload["options"]["stop"] = list(req.stop)
+        return payload
+
+    async def ask_stream(self, req: LLMRequest) -> AsyncIterator[LLMStreamEvent]:
+        """Yield raw deltas from Ollama ``/api/chat`` as they arrive."""
+        model = req.model or self.model
+        timeout = float(
+            req.timeout_seconds if req.timeout_seconds is not None
+            else self.default_timeout_seconds
+        )
+        messages = self._normalise_messages(req)
+        if not messages:
+            yield LLMStreamEvent(
+                done=True, model_used=self.model_label(model),
+                error_class="empty",
+            )
+            return
+        payload = self._build_chat_payload(req, model)
+        url = f"{self.base_url}/api/chat"
+        t0 = time.perf_counter()
+        ttft_ms: Optional[int] = None
+        first_token = True
+        try:
+            async with self._make_client(timeout) as client:
+                async with client.stream("POST", url, json=payload) as res:
+                    if res.status_code != 200:
+                        yield LLMStreamEvent(
+                            done=True, model_used=self.model_label(model),
+                            error_class="http",
+                        )
+                        return
+                    async for data in _parse_ollama_chat_stream(res):
+                        content = ((data.get("message") or {}).get("content")) or ""
+                        if content:
+                            if first_token:
+                                ttft_ms = int((time.perf_counter() - t0) * 1000)
+                                first_token = False
+                            yield LLMStreamEvent(
+                                delta=content, done=False, ttft_ms=None,
+                                model_used=self.model_label(model),
+                            )
+                        if data.get("done"):
+                            yield LLMStreamEvent(
+                                done=True,
+                                prompt_tokens=data.get("prompt_eval_count")
+                                if isinstance(data.get("prompt_eval_count"), int) else None,
+                                completion_tokens=data.get("eval_count")
+                                if isinstance(data.get("eval_count"), int) else None,
+                                ttft_ms=ttft_ms,
+                                model_used=self.model_label(model),
+                            )
+                            return
+        except asyncio.CancelledError:
+            raise
+        except httpx.TimeoutException:
+            yield LLMStreamEvent(
+                done=True, model_used=self.model_label(model),
+                error_class="timeout",
+            )
+            return
+        except Exception:
+            yield LLMStreamEvent(
+                done=True, model_used=self.model_label(model),
+                error_class="connect",
+            )
+            return
+        # EOF without done:true — still terminate the SSE turn.
+        yield LLMStreamEvent(
+            done=True, ttft_ms=ttft_ms, model_used=self.model_label(model),
+        )
+
 
     def _make_client(self, timeout: float) -> httpx.AsyncClient:
 
@@ -455,9 +556,36 @@ class LLMGateway:
 llm_gateway = LLMGateway()
 
 
+async def _parse_ollama_chat_stream(
+    response: httpx.Response,
+) -> AsyncIterator[Dict[str, Any]]:
+    """Yield one parsed dict per Ollama ``/api/chat`` stream line."""
+    buffer = b""
+    async for chunk in response.aiter_bytes():
+        if not chunk:
+            continue
+        buffer += chunk
+        while b"\n" in buffer:
+            line, buffer = buffer.split(b"\n", 1)
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                yield json.loads(line.decode("utf-8"))
+            except (UnicodeDecodeError, ValueError):
+                continue
+    tail = buffer.strip()
+    if tail:
+        try:
+            yield json.loads(tail.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            pass
+
+
 __all__ = [
     "LLMRequest",
     "LLMResult",
+    "LLMStreamEvent",
     "LLMGateway",
     "llm_gateway",
 ]

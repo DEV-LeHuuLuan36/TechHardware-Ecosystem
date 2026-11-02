@@ -107,6 +107,7 @@ class ConversationStatePayload(BaseModel):
     confirmed_storage: Optional[str] = None
     confirmed_color: Optional[str] = None
     pending_clarification: Optional[str] = None
+    pending_clarification_id: Optional[str] = None
     last_turn_kind: Optional[str] = None
     candidate_variants: List[dict[str, Any]] = Field(default_factory=list)
 

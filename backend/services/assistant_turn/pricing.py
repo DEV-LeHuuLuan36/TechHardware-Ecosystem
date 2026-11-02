@@ -413,9 +413,8 @@ def _select_variant(
                 candidates.append(v)
         if len(candidates) == 1:
             return candidates[0]
-        if candidates:
-            return candidates[0]
-    return variants[0] if isinstance(variants[0], dict) else None
+        return None
+    return None
 
 
 def _base_list_price(

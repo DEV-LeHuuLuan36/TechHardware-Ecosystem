@@ -99,7 +99,9 @@ export interface AssistantAskResponse {
   needs_clarification?: {
     field: string;
     reason: string;
+    clarification_id?: string;
     candidates: Array<{
+      option_id?: string;
       variant_sku?: string;
       storage?: string;
       color?: string;

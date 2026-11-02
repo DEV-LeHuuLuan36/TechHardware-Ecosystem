@@ -497,11 +497,6 @@ def _score_doc(
                 score += 10
                 break
 
-    if not best_sku and variants:
-        v0 = variants[0]
-        if isinstance(v0, dict):
-            best_sku = v0.get("variant_sku") or v0.get("sku")
-
     return score, best_sku, chosen_capacity, chosen_color
 
 

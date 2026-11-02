@@ -70,6 +70,7 @@ class ConversationState:
         "confirmed_color",
         "confirmed_variant_sku",
         "pending_clarification",
+        "pending_clarification_id",
         "pending_brand",
         "budget_min",
         "budget_max",
@@ -99,6 +100,7 @@ class ConversationState:
         self.confirmed_color: Optional[str] = None
         self.confirmed_variant_sku: Optional[str] = None
         self.pending_clarification: Optional[str] = None
+        self.pending_clarification_id: Optional[str] = None
         self.pending_brand: Optional[str] = None
         self.budget_min: Optional[int] = None
         self.budget_max: Optional[int] = None
@@ -128,6 +130,7 @@ class ConversationState:
             "confirmed_color": self.confirmed_color,
             "confirmed_variant_sku": self.confirmed_variant_sku,
             "pending_clarification": self.pending_clarification,
+            "pending_clarification_id": self.pending_clarification_id,
             "pending_brand": self.pending_brand,
             "budget_min": self.budget_min,
             "budget_max": self.budget_max,
@@ -159,6 +162,7 @@ class ConversationState:
         st.confirmed_color = doc.get("confirmed_color")
         st.confirmed_variant_sku = doc.get("confirmed_variant_sku")
         st.pending_clarification = doc.get("pending_clarification")
+        st.pending_clarification_id = doc.get("pending_clarification_id")
         st.pending_brand = doc.get("pending_brand")
         st.budget_min = doc.get("budget_min")
         st.budget_max = doc.get("budget_max")
@@ -375,6 +379,26 @@ async def resolve_followup(
     if not text:
         return out
 
+    if state.pending_clarification == "qty" or (
+        state.confirmed_variant_sku
+        and re.fullmatch(
+            r"\s*\d{1,4}\s*(chiếc|cái|bộ|máy|sp|con)?\s*[.?]*\s*",
+            text,
+            re.IGNORECASE,
+        )
+    ):
+        m_qty = re.search(r"\d{1,4}", text)
+        if m_qty:
+            try:
+                out["qty_override"] = max(int(m_qty.group(0)), 1)
+            except ValueError:
+                out["qty_override"] = 1
+            out["storage_override"] = state.confirmed_storage
+            out["color_override"] = state.confirmed_color
+            out["resolved"] = True
+            out["pending_clarification"] = "qty"
+            return out
+
     ram = _extract_ram_digits(text)
     if ram:
         out["ram_override"] = ram
@@ -534,6 +558,7 @@ async def update_state_from_turn(
     last_listed_products: Optional[List[Dict[str, Any]]] = None,
     pending_accessory: Optional[bool] = None,
     compare_pair: Optional[List[Dict[str, Any]]] = None,
+    pending_clarification_id: Optional[str] = None,
 ) -> ConversationState:
     """Persist the per-turn state into the conversation row."""
     if active_product:
@@ -555,7 +580,16 @@ async def update_state_from_turn(
         state.confirmed_color = confirmed_color
     if confirmed_variant_sku is not None:
         state.confirmed_variant_sku = confirmed_variant_sku
+    _prev_pending = state.pending_clarification
     state.pending_clarification = pending_clarification
+    if pending_clarification_id is not None:
+        state.pending_clarification_id = pending_clarification_id
+    elif pending_clarification is None:
+        state.pending_clarification_id = None
+    elif pending_clarification != _prev_pending:
+        # Pending field moved on without a fresh id: drop the old one
+        # so a later option_id can never match a stale box.
+        state.pending_clarification_id = None
     if pending_brand is not None:
         state.pending_brand = pending_brand
     if budget_min is not None:

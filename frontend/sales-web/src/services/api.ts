@@ -181,11 +181,20 @@ export const assistantAPI = {
       tone?: 'friendly' | 'formal' | 'concise';
       conversation_id?: string | null;
       request_id?: string | null;
+      clarification_id?: string | null;
+      option_id?: string | null;
+      selected_variant_sku?: string | null;
+      selected_storage?: string | null;
+      selected_color?: string | null;
+      selected_product_id?: string | null;
+      is_skip?: boolean;
+      custom_input?: string | null;
     },
     options?: {
       signal?: AbortSignal;
       onCitations?: (items: unknown[]) => void;
       onStatus?: (phase: string) => void;
+      onDelta?: (delta: string) => void;
     },
   ): Promise<any> => {
     const token =
@@ -250,6 +259,12 @@ export const assistantAPI = {
             options?.onCitations?.(payload.items || []);
           } else if (event === 'status') {
             options?.onStatus?.(payload.phase || event);
+          } else if (event === 'delta') {
+            if (typeof payload.delta === 'string' && payload.delta) {
+              options?.onDelta?.(payload.delta);
+            } else if (typeof (payload as any).text === 'string' && (payload as any).text) {
+              options?.onDelta?.((payload as any).text);
+            }
           } else if (event === 'final') {
             finalResponse = payload.response || payload;
           } else if (event === 'error') {

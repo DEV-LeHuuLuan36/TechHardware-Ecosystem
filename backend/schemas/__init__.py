@@ -499,6 +499,10 @@ class AssistantAskRequest(BaseModel):
     selected_storage: str | None = Field(default=None, max_length=32)
     selected_color: str | None = Field(default=None, max_length=64)
     selected_product_id: str | None = Field(default=None, max_length=64)
+    clarification_id: str | None = Field(default=None, max_length=64)
+    option_id: str | None = Field(default=None, max_length=128)
+    is_skip: bool = Field(default=False)
+    custom_input: str | None = Field(default=None, max_length=500)
     conversation_id: str | None = Field(
         default=None,
         max_length=64,

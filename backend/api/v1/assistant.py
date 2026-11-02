@@ -35,7 +35,7 @@ from services.answer_validator import (
     validate_answer,
 )
 from services.assistant_queue import AssistantQueue
-from services.llm_gateway import LLMRequest, llm_gateway
+from services.llm_gateway import LLMRequest, LLMStreamEvent, llm_gateway
 
 logger = logging.getLogger("ipksa.assistant")
 
@@ -333,12 +333,44 @@ async def _resolve_pending_selection(
     selected_color: str | None = None,
     selected_product_id: str | None = None,
     product_repo: Any = None,
+    clarification_id: str | None = None,
+    option_id: str | None = None,
+    is_skip: bool = False,
+    custom_input: str | None = None,
 ) -> tuple[str, dict[str, Any] | None]:
     """Match this turn against the candidates waiting in state.
 
-    Returns (resolved|ambiguous|no_match|none, payload). Money here is a
-    pick from the shown options, never a new budget search.
+    Returns (resolved|ambiguous|no_match|none|stale|skipped, payload).
+    Money here is a pick from the shown options, never a new budget
+    search. ``option_id`` aliases ``selected_variant_sku`` (FE sends
+    both); ``clarification_id`` must match the stored pending id or
+    the box is treated as stale.
     """
+    if is_skip:
+        return "skipped", None
+    if option_id and not selected_variant_sku:
+        selected_variant_sku = option_id
+    stored_clar_id = str(getattr(state, "pending_clarification_id", None) or "")
+    if clarification_id and stored_clar_id and clarification_id != stored_clar_id:
+        return "stale", {"pool": list(getattr(state, "candidate_variants", None) or [])}
+    pending_now = str(getattr(state, "pending_clarification", None) or "")
+    if pending_now == "qty" and not any(
+        (selected_variant_sku, selected_storage, selected_color,
+         selected_product_id, clarification_id, option_id)
+    ):
+        import re as _re_qty
+        if _re_qty.fullmatch(
+            r"\s*\d{1,4}\s*(chi[eế]c|c[aá]i|b[oộ]|m[aá]y|sp|con)?\s*[.?]*\s*",
+            raw_query or "", _re_qty.IGNORECASE,
+        ):
+            return "none", None
+    if custom_input and str(custom_input).strip():
+        raw_query = f"{raw_query} {str(custom_input).strip()}"
+        try:
+            from services.context_assembly.extractor import extract as _extract_custom
+            entities = _extract_custom(raw_query)
+        except Exception:
+            pass
     cands = list(getattr(state, "candidate_variants", None) or [])
     # Reload the pinned product's variants when a prior turn cleared candidates.
     if not cands and product_repo is not None:
@@ -1525,6 +1557,37 @@ _ATTRIBUTE_TOKEN_RE = re.compile(
     r"\d{1,4}\s*(?:gb|tb|mb|ram)\b", re.IGNORECASE
 )
 
+_IDENTITY_NAME_RE = re.compile(
+    r"(bạn\s*tên\s*(gì|là\s*gì)|tên\s*(bạn|của\s*bạn)|bạn\s*là\s*ai)",
+    re.IGNORECASE,
+)
+_IDENTITY_CREATOR_RE = re.compile(
+    r"(ai\s*tạo|người\s*tạo|do\s*ai\s*(tạo|phát\s*triển|làm)|nhà\s*phát\s*triển)",
+    re.IGNORECASE,
+)
+
+
+def _is_identity_query(query: str) -> str | None:
+    """Return 'name' | 'creator' | None for bare identity questions."""
+    q = _norm_lower(query or "")
+    if not q:
+        return None
+    if re.search(r"\d", q):
+        return None
+    if any(
+        kw in q
+        for kw in (
+            "giá", "bao nhiêu", "còn hàng", "bảo hành", "dung lượng",
+            "gb", "tb", "màu", "sku", "mua", "so sánh", "chính sách",
+        )
+    ):
+        return None
+    if _IDENTITY_CREATOR_RE.search(query or ""):
+        return "creator"
+    if _IDENTITY_NAME_RE.search(query or ""):
+        return "name"
+    return None
+
 
 def _format_vnd(amount: Optional[int]) -> str:
     """Render a VND amount in the short user-facing form.
@@ -1905,10 +1968,77 @@ async def _maybe_handle_smalltalk_or_overview(
         return None
     if _SCOPE_COUNT_RE.search(query):
         return None
+    _identity_kind = _is_identity_query(query)
+    if _identity_kind is not None:
+        latency_ms = int((time.perf_counter() - t_start) * 1000)
+        try:
+            from config.assistant_identity import (
+                ASSISTANT_CREATOR,
+                ASSISTANT_NAME,
+                ASSISTANT_ROLE,
+            )
+            _id_name, _id_role, _id_creator = ASSISTANT_NAME, ASSISTANT_ROLE, ASSISTANT_CREATOR
+        except Exception:
+            _id_name, _id_role = "Trợ lý bán hàng Tech Store", "trợ lý bán hàng của Tech Store"
+            _id_creator = "đội ngũ Tech Store"
+        if _identity_kind == "creator":
+            answer = (
+                f"Mình là {_id_name} — {_id_role}, "
+                f"do {_id_creator} phát triển để hỗ trợ bán hàng. "
+                "Bạn cần hỏi về sản phẩm, giá hay báo giá không?"
+            )
+            _warn = "identity_creator"
+        else:
+            answer = (
+                f"Mình là {_id_name} — {_id_role}. "
+                "Bạn cần hỗ trợ về sản phẩm, giá, bảo hành hay phụ kiện?"
+            )
+            _warn = "identity_name"
+        identity_resp = AssistantAskResponse(
+            answer=answer,
+            citations=[],
+            context_build_id="identity",
+            outcome="OK",
+            mode="FALLBACK",
+            snapshot_version=1,
+            latency_ms=latency_ms,
+            model_used=None,
+            warnings=[_warn],
+            conversation_id=state.conversation_id,
+        )
+        message_id = await _persist_message(
+            user=user, payload=payload, response=identity_resp,
+            conversation_id=state.conversation_id,
+        )
+        if message_id:
+            identity_resp.message_id = message_id
+        try:
+            await update_state_from_turn(
+                state=state,
+                raw_query=payload.query,
+                active_product=None,
+                confirmed_storage=state.confirmed_storage,
+                confirmed_color=state.confirmed_color,
+                pending_clarification=state.pending_clarification,
+                last_turn_kind="smalltalk",
+                snapshot_version=1,
+            )
+        except Exception:
+            pass
+
+        async def _gen_identity():
+            yield {"type": "citations", "items": []}
+            yield {"type": "final", "response": identity_resp}
+        return _gen_identity()
     if _is_pure_greeting(query):
         latency_ms = int((time.perf_counter() - t_start) * 1000)
+        try:
+            from config.assistant_identity import ASSISTANT_NAME, ASSISTANT_ROLE
+            _id_name, _id_role = ASSISTANT_NAME, ASSISTANT_ROLE
+        except Exception:
+            _id_name, _id_role = "Trợ lý bán hàng Tech Store", "trợ lý bán hàng của Tech Store"
         answer = (
-            "Xin chào bạn! Mình là trợ lý bán hàng. "
+            f"Xin chào bạn! Mình là {_id_name} — {_id_role}. "
             "Bạn đang cần hỗ trợ về sản phẩm, giá, bảo hành hay phụ kiện?"
         )
         greeting_resp = AssistantAskResponse(
@@ -2234,6 +2364,7 @@ async def _run_ask_pipeline(
         state.confirmed_storage = None
         state.confirmed_color = None
         state.pending_clarification = None
+        state.pending_clarification_id = None
         state.candidate_variants = []
         state.confirmed_variant_sku = None
         state.exclude_brand = None
@@ -2252,6 +2383,16 @@ async def _run_ask_pipeline(
         state=state, raw_query=payload.query,
     )
     effective_query = payload.query
+    if followup_resolution.get("qty_override"):
+        try:
+            _qov = max(int(followup_resolution["qty_override"]), 1)
+        except (TypeError, ValueError):
+            _qov = 1
+        try:
+            payload.qty = _qov
+        except Exception:
+            pass
+        effective_query = f"{effective_query} {_qov} chiếc"
     if followup_resolution.get("resolved"):
         if followup_resolution.get("storage_override"):
             tok = followup_resolution["storage_override"]
@@ -2408,7 +2549,56 @@ async def _run_ask_pipeline(
         selected_color=getattr(payload, "selected_color", None),
         selected_product_id=getattr(payload, "selected_product_id", None),
         product_repo=product_repo,
+        clarification_id=getattr(payload, "clarification_id", None),
+        option_id=getattr(payload, "option_id", None),
+        is_skip=bool(getattr(payload, "is_skip", False)),
+        custom_input=getattr(payload, "custom_input", None),
     )
+    if _sel_status == "stale":
+        _pool = list((_sel_info or {}).get("pool") or [])
+        _stale_cands = [
+            {
+                "option_id": str(v.get("option_id") or v.get("variant_sku") or ""),
+                "variant_sku": str(v.get("variant_sku") or ""),
+                "storage": str(v.get("storage") or ""),
+                "color": str(v.get("color") or ""),
+                "price": v.get("price"),
+                "stock_qty": v.get("stock_qty"),
+            }
+            for v in _pool if isinstance(v, dict)
+        ]
+        resp = await _short_answer(
+            "Lựa chọn trước đó đã hết hiệu lực do bạn đổi sang yêu cầu mới. "
+            "Anh/chị chọn lại trong danh sách hiện tại giúp em nhé.",
+            outcome="NEEDS_CLARIFICATION",
+            warnings=["variant_selection_stale"],
+            needs_clar={
+                "field": state.pending_clarification or "variant",
+                "reason": "Lựa chọn cũ đã hết hiệu lực.",
+                "clarification_id": state.pending_clarification_id or "",
+                "product_id": str(getattr(state, "active_product_id", None) or ""),
+                "product_name": str(getattr(state, "active_product_name", None) or ""),
+                "candidates": _stale_cands,
+            },
+            kind="variant_selection",
+        )
+        yield {"type": "citations", "items": []}
+        yield {"type": "final", "response": resp}
+        return
+    if _sel_status == "skipped":
+        try:
+            await update_state_from_turn(
+                state=state, raw_query=payload.query,
+                active_product=None,
+                confirmed_storage=state.confirmed_storage,
+                confirmed_color=state.confirmed_color,
+                pending_clarification=None,
+                pending_clarification_id=None,
+                last_turn_kind="variant_selection_skipped",
+                snapshot_version=int(build.snapshot_version or 0),
+            )
+        except Exception:
+            pass
     if _sel_status == "ambiguous":
         _pool = list((_sel_info or {}).get("pool") or [])
         _missing: list[str] = []
@@ -2431,6 +2621,42 @@ async def _run_ask_pipeline(
         if len(_colors_left) > 1:
             _missing.append(f"màu ({', '.join(_colors_left)})")
         _ask_attr = " và ".join(_missing) or "thông tin còn thiếu"
+        _amb_clar_id = uuid.uuid4().hex
+        try:
+            _amb_active = None
+            _amb_pid = str(getattr(state, "active_product_id", None) or "")
+            if _amb_pid:
+                try:
+                    _amb_active = await product_repo.get_by_id(_amb_pid)
+                except Exception:
+                    _amb_active = None
+            await update_state_from_turn(
+                state=state, raw_query=payload.query,
+                active_product=(
+                    {
+                        "id": str(_amb_active.get("_id") or _amb_pid),
+                        "_id": str(_amb_active.get("_id") or _amb_pid),
+                        "name": _amb_active.get("name"),
+                        "brand": _amb_active.get("brand"),
+                        "model_family": _amb_active.get("model_family"),
+                        "variants": _pool,
+                    } if isinstance(_amb_active, dict) else None
+                ),
+                confirmed_storage=state.confirmed_storage,
+                confirmed_color=state.confirmed_color,
+                pending_clarification="variant",
+                pending_clarification_id=_amb_clar_id,
+                last_turn_kind="variant_selection",
+                snapshot_version=int(build.snapshot_version or 0),
+            )
+            try:
+                state.candidate_variants = list(_pool)
+                from services.conversation_state import upsert_state as _upsert_amb
+                await _upsert_amb(state)
+            except Exception:
+                pass
+        except Exception:
+            pass
         resp = await _short_answer(
             f"Có {len(_pool)} lựa chọn khớp. Anh/chị cho em biết {_ask_attr} để em chốt đúng bản nhé.",
             outcome="NEEDS_CLARIFICATION",
@@ -2438,7 +2664,18 @@ async def _run_ask_pipeline(
             needs_clar={
                 "field": "variant",
                 "reason": f"Còn {len(_pool)} ứng viên, thiếu {_ask_attr}.",
-                "candidates": _pool,
+                "clarification_id": _amb_clar_id,
+                "candidates": [
+                    {
+                        "option_id": str(v.get("variant_sku") or ""),
+                        "variant_sku": str(v.get("variant_sku") or ""),
+                        "storage": str(v.get("storage") or ""),
+                        "color": str(v.get("color") or ""),
+                        "price": v.get("price"),
+                        "stock_qty": v.get("stock_qty"),
+                    }
+                    for v in _pool
+                ],
             },
             kind="variant_selection",
         )
@@ -2498,7 +2735,8 @@ async def _run_ask_pipeline(
                     confirmed_storage=str(_sel_variant.get("storage") or "") or None,
                     confirmed_color=str(_sel_variant.get("color") or "") or None,
                     confirmed_variant_sku=_sel_sku or None,
-                    pending_clarification=None,
+                    pending_clarification="qty",
+                    pending_clarification_id=None,
                     last_turn_kind="variant_selection",
                     snapshot_version=int(build.snapshot_version or 0),
                 )
@@ -2528,9 +2766,23 @@ async def _run_ask_pipeline(
             outcome="NEEDS_CLARIFICATION",
             warnings=["variant_selection_no_match"],
             needs_clar={
-                "field": "variant",
+                "field": state.pending_clarification or "variant",
                 "reason": "Thông tin chưa khớp lựa chọn đang chờ.",
-                "candidates": list((_sel_info or {}).get("pool") or []),
+                "clarification_id": state.pending_clarification_id or "",
+                "product_id": str(getattr(state, "active_product_id", None) or ""),
+                "product_name": str(getattr(state, "active_product_name", None) or ""),
+                "candidates": [
+                    {
+                        "option_id": str(v.get("option_id") or v.get("variant_sku") or ""),
+                        "variant_sku": str(v.get("variant_sku") or ""),
+                        "storage": str(v.get("storage") or ""),
+                        "color": str(v.get("color") or ""),
+                        "price": v.get("price"),
+                        "stock_qty": v.get("stock_qty"),
+                    }
+                    for v in (list((_sel_info or {}).get("pool") or []))
+                    if isinstance(v, dict)
+                ],
             },
             kind="variant_selection",
         )
@@ -4242,6 +4494,7 @@ async def _run_ask_pipeline(
     )
     if variant_resolution.needs_clarification and (intent_pricing or in_pending_pricing_session) and not skip_clarification:
         latency_ms = int((time.perf_counter() - t_start) * 1000)
+        _clar_id = uuid.uuid4().hex
         clr_resp = AssistantAskResponse(
             answer=variant_resolution.reason,
             citations=[],
@@ -4252,7 +4505,7 @@ async def _run_ask_pipeline(
             latency_ms=latency_ms,
             model_used=None,
             warnings=["variant_clarification_needed"],
-            needs_clarification=variant_resolution.to_payload(),
+            needs_clarification=variant_resolution.to_payload(_clar_id),
             conversation_id=conversation_id,
         )
         await update_state_from_turn(
@@ -4266,6 +4519,7 @@ async def _run_ask_pipeline(
                 entities.colors[0] if entities.colors else state.confirmed_color
             ),
             pending_clarification=variant_resolution.field_name,
+            pending_clarification_id=_clar_id,
             last_turn_kind="pricing",
             snapshot_version=int(build.snapshot_version or 0),
         )
@@ -4589,18 +4843,66 @@ async def _run_ask_pipeline(
         messages_list.append({"role": "system", "content": system_rules.strip()})
     if user_content and user_content.strip():
         messages_list.append({"role": "user", "content": user_content.strip()})
-    llm_result = await llm_gateway.ask(LLMRequest(
+    _stream_req = LLMRequest(
         messages=messages_list,
         model=None,
         num_predict=600,
-        stream=False,
+        stream=True,
         stop=[
             "<|start_header_id|>",
             "<|eot_id|>",
             "<|end_of_text|>",
             "assistant:",
         ],
-    ))
+    )
+    # True upstream streaming; deltas stay gated here because
+    # pricing/policy answers need full validation before display.
+    _streamed_parts: list[str] = []
+    _stream_prompt_tokens: Any = None
+    _stream_completion_tokens: Any = None
+    _stream_ttft_ms: Any = None
+    _stream_model_used: Any = None
+    _stream_error: str | None = None
+    async for _ev in llm_gateway.ask_stream(_stream_req):
+        assert isinstance(_ev, LLMStreamEvent)
+        if _ev.delta:
+            _streamed_parts.append(_ev.delta)
+        if _ev.done:
+            _stream_prompt_tokens = _ev.prompt_tokens
+            _stream_completion_tokens = _ev.completion_tokens
+            _stream_ttft_ms = _ev.ttft_ms
+            _stream_model_used = _ev.model_used or llm_gateway.model_label(None)
+            _stream_error = _ev.error_class
+            break
+    _streamed_answer = "".join(_streamed_parts)
+    if _stream_error is not None or not _streamed_answer.strip():
+        from services.llm_gateway import LLMResult as _LLMResult
+        llm_result = _LLMResult(
+            ok=False, answer=None,
+            prompt_tokens=None, completion_tokens=None, total_tokens=None,
+            ttft_ms=_stream_ttft_ms,
+            total_latency_ms=int((time.perf_counter() - t_start) * 1000),
+            truncated=False,
+            model_used=_stream_model_used or llm_gateway.model_label(None),
+            error_class=_stream_error or "empty",
+        )
+    else:
+        from services.llm_gateway import LLMResult as _LLMResult
+        _total = None
+        if isinstance(_stream_prompt_tokens, int) and isinstance(_stream_completion_tokens, int):
+            _total = _stream_prompt_tokens + _stream_completion_tokens
+        llm_result = _LLMResult(
+            ok=True, answer=_streamed_answer,
+            prompt_tokens=_stream_prompt_tokens,
+            completion_tokens=_stream_completion_tokens,
+            total_tokens=_total,
+            ttft_ms=_stream_ttft_ms,
+            total_latency_ms=int((time.perf_counter() - t_start) * 1000),
+            truncated=False,
+            model_used=_stream_model_used or llm_gateway.model_label(None),
+            error_class=None,
+            raw=None,
+        )
 
     latency_ms = int((time.perf_counter() - t_start) * 1000)
     raw_citations = _build_citations(build.segments)
@@ -5002,6 +5304,13 @@ async def assistant_ask_stream(
                     yield _sse_frame("citations", {
                         "request_id": request_id,
                         "items": ev.get("items") or [],
+                    })
+                    continue
+
+                if ev_type == "delta":
+                    yield _sse_frame("delta", {
+                        "request_id": request_id,
+                        "delta": ev.get("delta") or "",
                     })
                     continue
 

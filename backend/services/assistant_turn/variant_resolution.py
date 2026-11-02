@@ -156,15 +156,17 @@ class VariantResolution:
         return self.status in (STATUS_NEEDS_STORAGE, STATUS_NEEDS_COLOR,
                                STATUS_NO_MATCH)
 
-    def to_payload(self) -> Dict[str, Any]:
+    def to_payload(self, clarification_id: str | None = None) -> Dict[str, Any]:
         """Shape the FE expects on ``AssistantAskResponse.needs_clarification``."""
         return {
             "field": self.field_name,
             "reason": self.reason,
             "product_id": self.product_id,
             "product_name": self.product_name,
+            "clarification_id": clarification_id or "",
             "candidates": [
                 {
+                    "option_id": str(c.get("variant_sku") or ""),
                     "variant_sku": str(c.get("variant_sku") or ""),
                     "storage": str(c.get("storage") or ""),
                     "color": str(c.get("color") or ""),
