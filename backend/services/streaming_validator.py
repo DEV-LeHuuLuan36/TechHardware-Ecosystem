@@ -17,6 +17,39 @@ _TEMPLATE_ECHO_RE = re.compile(
     r"(<\|start_header_id\|>|<\|eot_id\|>|<\|end_of_text\|>|assistant\s*:)",
     re.IGNORECASE,
 )
+_CONDITIONAL_RE = re.compile(
+    r"(n[eê]u|tr[ừu] khi|trong tr[ưo][ờo]ng h[ợo]p|ch[ỉi] khi|"
+    r"v[ớo]i [ñd]i[êề]u ki[ệe]n|mi[êễ]n l[àa]|\bap dung khi|\bvoi dieu kien)",
+    re.IGNORECASE,
+)
+_CROSS_NEGATION_RE = re.compile(
+    r"(nh[ưung]+g|tuy nhi[êe]n|tuy v[ậa]y|ngo[ạa]i tr[ừu]|"
+    r"kh[ôo]ng [aá]p d[ụu]ng|[ñd][ií]nh ch[íi]nh|th[ựu]c ra kh[ôo]ng|xin l[ôỗ]i)",
+    re.IGNORECASE,
+)
+_CROSS_REF_RE = re.compile(
+    r"(m[âẫ]u n[àa]y|s[ảa]n ph[ẩâ]m n[àa]y|s[ảa]n ph[ẩâ]m tr[êe]n|"
+    r"[ñd]i[êề]u n[àa]y|c[òo]n l[ạa]i|ngo[àa]i ra)",
+    re.IGNORECASE,
+)
+_QTY_WORD_RE = re.compile(
+    r"(\bchiec\b|\bchiec\b|\bcai\b|\bso luong\b|\bx\s?\d|\d\s?x\b)",
+    re.IGNORECASE,
+)
+_MONEY_ASCII_RE = re.compile(r"\d[\d\.,]*\s*(d\b|dong|vnd|%)")
+_CONDITIONAL_ASCII_RE = re.compile(
+    r"(neu|tru khi|trong truong hop|chi khi|voi dieu kien|mien la|ap dung khi)",
+    re.IGNORECASE,
+)
+_CROSS_NEGATION_ASCII_RE = re.compile(
+    r"(nhung|tuy nhien|tuy vay|ngoai tru|khong ap dung|dinh chinh|"
+    r"thuc ra khong|xin loi)",
+    re.IGNORECASE,
+)
+_CROSS_REF_ASCII_RE = re.compile(
+    r"(mau nay|san pham nay|san pham tren|dieu nay|con lai|ngoai ra)",
+    re.IGNORECASE,
+)
 
 
 def extract_complete_units(buffer: str) -> tuple[list[str], str]:
@@ -38,7 +71,98 @@ def _is_cart_dependent(unit: str) -> bool:
     from services.answer_validator import _strip_diacritics
 
     norm = _strip_diacritics((unit or "").lower())
-    return bool(re.search(r"\b(tong|thanh tien|tong cong|tong tien)\b", norm))
+    if bool(re.search(r"\b(tong|thanh tien|tong cong|tong tien)\b", norm)):
+        return True
+    # Multi-line cart total: a quantity word plus money in one unit
+    # depends on the whole basket, not on this sentence alone.
+    if _QTY_WORD_RE.search(norm) and _MONEY_ASCII_RE.search(norm):
+        return True
+    return False
+
+
+def _has_money(text: str) -> bool:
+    from services.answer_validator import _PERCENT_RE, _VND_RE
+
+    if _VND_RE.search(text or "") or _PERCENT_RE.search(text or ""):
+        return True
+    from services.answer_validator import _strip_diacritics
+
+    norm = _strip_diacritics((text or "").lower())
+    # ASCII fallback: tests and some model outputs use plain "d"
+    # instead of "đ" (stripped to "d" either way).
+    return bool(re.search(r"\d[\d\.,]*\s*(d\b|dong|vnd|%)", norm))
+
+
+def _mentions_off_target_product(unit: str, ctx: StreamCheckContext) -> bool:
+    from services.answer_validator import _candidate_model_families
+
+    try:
+        valid = _candidate_model_families(ctx.build)
+    except Exception:
+        return False
+    if not valid:
+        return False
+    low = (unit or "").lower()
+    mentioned = [n for n in valid if n and n.strip() and n.lower() in low]
+    if not mentioned:
+        return False
+    target_ids = {str(x or "") for x in (ctx.target_product_ids or []) if x}
+    if not target_ids:
+        return False
+    try:
+        segs = list(getattr(ctx.build, "segments", None) or [])
+    except Exception:
+        segs = []
+    target_names = set()
+    for seg in segs:
+        try:
+            sid = str(getattr(seg, "source_id", "") or "")
+        except Exception:
+            continue
+        if sid in target_ids:
+            title = str(getattr(seg, "title", "") or "").strip().lower()
+            if title:
+                target_names.add(title)
+    if not target_names:
+        return False
+    for name in mentioned:
+        if name.lower() not in target_names:
+            return True
+    return False
+
+
+def _cross_unit_hold_reason(unit: str) -> str | None:
+    """HOLD units needing another sentence (condition/negation/reference)."""
+    from services.answer_validator import _strip_diacritics
+
+    text = unit or ""
+    norm = _strip_diacritics(text.lower())
+    if _CONDITIONAL_RE.search(text) or _CONDITIONAL_ASCII_RE.search(norm):
+        return "conditional_needs_full"
+    if _CROSS_NEGATION_RE.search(text) or _CROSS_NEGATION_ASCII_RE.search(norm):
+        return "negation_needs_full"
+    if _CROSS_REF_RE.search(text) or _CROSS_REF_ASCII_RE.search(norm):
+        return "anaphora_needs_full"
+    return None
+
+
+def remainder_negates_prefix(final_answer: str, emitted_prefix: str) -> bool:
+    """True when the validator suffix negates shown text."""
+    if not emitted_prefix:
+        return False
+    final = final_answer or ""
+    if not final.startswith(emitted_prefix):
+        return False
+    remainder = final[len(emitted_prefix):]
+    if not remainder.strip():
+        return False
+    from services.answer_validator import _strip_diacritics
+
+    norm = _strip_diacritics(remainder.lower())
+    return bool(
+        _CROSS_NEGATION_RE.search(remainder)
+        or _CROSS_NEGATION_ASCII_RE.search(norm)
+    )
 
 
 @dataclass
@@ -60,8 +184,6 @@ def check_unit(unit: str, ctx: StreamCheckContext) -> tuple[str, str, str]:
     """
     from services.answer_validator import (
         _INTERNAL_LABEL_PATTERNS,
-        _PERCENT_RE,
-        _VND_RE,
         _detect_hallucinated_products,
         _detect_hallucinated_specs,
         _normalize_answer_numeric_consistency,
@@ -85,9 +207,14 @@ def check_unit(unit: str, ctx: StreamCheckContext) -> tuple[str, str, str]:
     if not scrubbed.strip():
         return "HOLD", text, "scaffolding_only"
 
-    if _is_cart_dependent(scrubbed) and (
-        _VND_RE.search(scrubbed) or _PERCENT_RE.search(scrubbed)
-    ):
+    cross = _cross_unit_hold_reason(scrubbed)
+    if cross is not None:
+        return "HOLD", text, cross
+
+    if _mentions_off_target_product(scrubbed, ctx):
+        return "HOLD", text, "product_switch_needs_full"
+
+    if _is_cart_dependent(scrubbed) and _has_money(scrubbed):
         return "HOLD", text, "cart_total_needs_full"
 
     corrected, findings = _normalize_answer_numeric_consistency(
@@ -131,9 +258,89 @@ def corrected_prefix_matches(final_answer: str, emitted_prefix: str) -> bool:
     return (final_answer or "").startswith(emitted_prefix)
 
 
+def partition_in_order(
+    units: Sequence[str], ctx: StreamCheckContext
+) -> tuple[list[str], list[str]]:
+    """Split units into (emitted, held); stop at first non-PASS."""
+    emitted: list[str] = []
+    for i, unit in enumerate(units):
+        try:
+            status, text, _ = check_unit(unit, ctx)
+        except Exception:
+            return emitted, list(units[i:])
+        if status in ("PASS", "CORRECTED") and (text or "").strip():
+            emitted.append(text)
+        else:
+            return emitted, list(units[i:])
+    return emitted, []
+
+
 __all__ = [
     "StreamCheckContext",
     "check_unit",
     "corrected_prefix_matches",
     "extract_complete_units",
+    "remainder_negates_prefix",
+    "resolve_stream_final",
+    "STREAM_FALLBACK_NOTICE",
+    "STREAM_MISMATCH_NOTICE",
+    "STREAM_NEGATION_NOTICE",
 ]
+
+
+STREAM_FALLBACK_NOTICE = (
+    "[Lưu ý: hệ thống chưa kiểm chứng đủ toàn bộ đáp án nên dừng "
+    "phần tiếp theo; nội dung đã hiện giữ nguyên để đối chiếu, "
+    "không coi là đáp án đã xác minh.]"
+)
+STREAM_MISMATCH_NOTICE = (
+    "[Lưu ý: đáp án sau kiểm tra toàn bộ khác với phần đã hiện; "
+    "phần đã hiện giữ nguyên để đối chiếu, phần tiếp theo được giữ "
+    "lại để kiểm tra thêm.]"
+)
+STREAM_NEGATION_NOTICE = (
+    "[Lưu ý: phần kiểm tra bổ sung có nội dung phủ định/điều chỉnh "
+    "phần đã hiện; phần đã hiện giữ nguyên để đối chiếu, không coi "
+    "phần đã hiện là kết luận cuối.]"
+)
+
+
+def resolve_stream_final(
+    emitted_prefix: str,
+    validator_outcome: str,
+    validator_answer: str,
+    validator_warnings: Sequence[str] | None = None,
+) -> tuple[str, str, list[str]]:
+    """Resolve display text; keep audit answer untouched on conflict."""
+    warnings = list(validator_warnings or [])
+    if not emitted_prefix:
+        return validator_answer, "none", []
+    if validator_outcome == "FALLBACK":
+        return (
+            f"{emitted_prefix}\n\n{STREAM_FALLBACK_NOTICE}",
+            "fallback",
+            [
+                *warnings,
+                "stream_conflict:fallback_shown_kept_remainder_held",
+                "stream_validator_outcome:FALLBACK",
+            ],
+        )
+    if not corrected_prefix_matches(validator_answer, emitted_prefix):
+        return (
+            f"{emitted_prefix}\n\n{STREAM_MISMATCH_NOTICE}",
+            "prefix_mismatch",
+            [
+                *warnings,
+                "stream_conflict:prefix_mismatch_shown_kept_remainder_held",
+            ],
+        )
+    if remainder_negates_prefix(validator_answer, emitted_prefix):
+        return (
+            f"{emitted_prefix}\n\n{STREAM_NEGATION_NOTICE}",
+            "suffix_negation",
+            [
+                *warnings,
+                "stream_conflict:suffix_negates_shown_text_held",
+            ],
+        )
+    return validator_answer, "none", list(warnings)

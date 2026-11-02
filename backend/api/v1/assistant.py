@@ -5282,8 +5282,9 @@ async def _run_ask_pipeline(
     from services.streaming_validator import (
         StreamCheckContext as _StreamCheckContext,
         check_unit as _check_unit,
-        corrected_prefix_matches as _prefix_matches,
         extract_complete_units as _split_units,
+        remainder_negates_prefix as _suffix_negates,
+        resolve_stream_final as _resolve_stream_final,
     )
     _stream_f_block = _extract_f_block(build.C or "")
     if _grounded_supplement:
@@ -5318,6 +5319,7 @@ async def _run_ask_pipeline(
     _streamed_parts: list[str] = []
     _verify_buffer = ""
     _emitted_parts: list[str] = []
+    _live_blocked = False
     _stream_start = time.perf_counter()
     _first_delta_ms: int | None = None
     _stream_prompt_tokens: Any = None
@@ -5340,11 +5342,16 @@ async def _run_ask_pipeline(
             if _allow_live_delta:
                 _verify_buffer += _ev.delta
                 _units, _verify_buffer = _split_units(_verify_buffer)
-                for _u in _units:
+                for _i, _u in enumerate(_units):
+                    if _live_blocked:
+                        _verify_buffer = "".join(_units[_i:]) + _verify_buffer
+                        break
                     try:
                         _status, _text, _reason = _check_unit(_u, _stream_ctx)
                     except Exception:
-                        continue
+                        _live_blocked = True
+                        _verify_buffer = "".join(_units[_i:]) + _verify_buffer
+                        break
                     if _status in ("PASS", "CORRECTED") and (_text or "").strip():
                         if _first_delta_ms is None:
                             _first_delta_ms = int(
@@ -5352,6 +5359,10 @@ async def _run_ask_pipeline(
                             )
                         _emitted_parts.append(_text)
                         yield {"type": "delta", "delta": _text}
+                    else:
+                        _live_blocked = True
+                        _verify_buffer = "".join(_units[_i:]) + _verify_buffer
+                        break
         if _ev.done:
             _stream_prompt_tokens = _ev.prompt_tokens
             _stream_completion_tokens = _ev.completion_tokens
@@ -5362,15 +5373,16 @@ async def _run_ask_pipeline(
             _ollama_done_ms = int((time.perf_counter() - _stream_start) * 1000)
             break
     if _allow_live_delta and (_verify_buffer or "").strip() and _stream_error is None:
-        try:
-            _status, _text, _reason = _check_unit(_verify_buffer, _stream_ctx)
-        except Exception:
-            _status, _text = "HOLD", ""
-        if _status in ("PASS", "CORRECTED") and (_text or "").strip():
-            if _first_delta_ms is None:
-                _first_delta_ms = int((time.perf_counter() - _stream_start) * 1000)
-            _emitted_parts.append(_text)
-            yield {"type": "delta", "delta": _text}
+        if not _live_blocked:
+            try:
+                _status, _text, _reason = _check_unit(_verify_buffer, _stream_ctx)
+            except Exception:
+                _status, _text = "HOLD", ""
+            if _status in ("PASS", "CORRECTED") and (_text or "").strip():
+                if _first_delta_ms is None:
+                    _first_delta_ms = int((time.perf_counter() - _stream_start) * 1000)
+                _emitted_parts.append(_text)
+                yield {"type": "delta", "delta": _text}
         _verify_buffer = ""
     _emitted_prefix = "".join(_emitted_parts)
     yield {
@@ -5473,24 +5485,40 @@ async def _run_ask_pipeline(
         )
         _final_answer = validation.corrected_answer or ""
         _final_warnings = list(validation.warnings)
+        _stream_conflict: str | None = None
         if _emitted_prefix:
-            if validation.outcome == "FALLBACK" or not _prefix_matches(
-                _final_answer, _emitted_prefix
-            ):
-                _final_answer = (
-                    f"{_emitted_prefix}\n\n[Lưu ý: hệ thống dừng phần tiếp theo "
-                    "vì chưa kiểm chứng đủ; nội dung đã hiện giữ nguyên.]"
-                )
+            _final_answer, _stream_conflict, _extra = _resolve_stream_final(
+                _emitted_prefix,
+                validation.outcome,
+                validation.corrected_answer or "",
+                list(validation.warnings),
+            )
+            if _stream_conflict != "none":
                 response_outcome = "FALLBACK"
-                _final_warnings = [
-                    *_final_warnings,
-                    "stream_prefix_conflict:shown_text_kept_validator_remainder_held",
-                ]
+                _final_warnings = list(_extra)
                 logger.warning(
-                    "[assistant] stream prefix conflict: kept %d shown chars, "
+                    "[assistant] stream conflict %s: kept %d shown chars, "
                     "held validator remainder (outcome=%s).",
-                    len(_emitted_prefix), validation.outcome,
+                    _stream_conflict, len(_emitted_prefix), validation.outcome,
                 )
+                try:
+                    from repositories.documents import audit_log_repo as _stream_audit_repo
+                    await _stream_audit_repo.create({
+                        "actor_username": user.get("username", ""),
+                        "actor_role": user.get("role", ""),
+                        "action": "stream_prefix_conflict",
+                        "target_type": "assistant_message",
+                        "target_id": str(build.id or "unknown"),
+                        "details": {
+                            "conflict": _stream_conflict,
+                            "shown_prefix": _emitted_prefix,
+                            "validator_outcome": validation.outcome,
+                            "validator_answer": validation.corrected_answer or "",
+                        },
+                        "created_at": datetime.utcnow(),
+                    })
+                except Exception:
+                    pass
         ok_resp = AssistantAskResponse(
             answer=_final_answer,
             citations=citations,
