@@ -102,6 +102,8 @@ export interface AssistantAskResponse {
     clarification_id?: string;
     candidates: Array<{
       option_id?: string;
+      product_id?: string;
+      product_name?: string;
       variant_sku?: string;
       storage?: string;
       color?: string;

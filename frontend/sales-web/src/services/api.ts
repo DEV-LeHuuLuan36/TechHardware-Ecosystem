@@ -233,6 +233,47 @@ export const assistantAPI = {
     const decoder = new TextDecoder();
     let buf = '';
     let finalResponse: any = null;
+    const handleBlock = (block: string) => {
+      if (!block.trim() || block.startsWith(':')) return;
+      let event = '';
+      const dataLines: string[] = [];
+      for (const line of block.split('\n')) {
+        if (line.startsWith('event:')) event = line.slice(6).trim();
+        else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim());
+      }
+      if (!event || !dataLines.length) return;
+      let payload: any = null;
+      try {
+        payload = JSON.parse(dataLines.join('\n'));
+      } catch {
+        return;
+      }
+      if (event === 'citations') {
+        options?.onCitations?.(payload.items || []);
+      } else if (event === 'status') {
+        options?.onStatus?.(payload.phase || event);
+      } else if (event === 'delta') {
+        if (typeof payload.delta === 'string' && payload.delta) {
+          options?.onDelta?.(payload.delta);
+        } else if (typeof (payload as any).text === 'string' && (payload as any).text) {
+          options?.onDelta?.((payload as any).text);
+        }
+      } else if (event === 'final') {
+        finalResponse = payload.response || payload;
+      } else if (event === 'error') {
+        const err: any = new Error(payload.message || 'Assistant stream failed.');
+        const retryable = payload.retryable === true;
+        const status = payload.code === 'ALREADY_RUNNING' ? 429 : 500;
+        err.response = {
+          status,
+          data: { error: { code: payload.code, message: payload.message, detail: payload } },
+          headers: {},
+        };
+        err.code = payload.code || 'ERR_STREAM';
+        err.retryable = retryable;
+        throw err;
+      }
+    };
     const pump = async (): Promise<any> => {
       for (;;) {
         const { done, value } = await reader.read();
@@ -241,49 +282,14 @@ export const assistantAPI = {
         while ((idx = buf.indexOf('\n\n')) >= 0) {
           const block = buf.slice(0, idx);
           buf = buf.slice(idx + 2);
-          if (!block.trim() || block.startsWith(':')) continue;
-          let event = '';
-          const dataLines: string[] = [];
-          for (const line of block.split('\n')) {
-            if (line.startsWith('event:')) event = line.slice(6).trim();
-            else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim());
-          }
-          if (!event || !dataLines.length) continue;
-          let payload: any = null;
-          try {
-            payload = JSON.parse(dataLines.join('\n'));
-          } catch {
-            continue;
-          }
-          if (event === 'citations') {
-            options?.onCitations?.(payload.items || []);
-          } else if (event === 'status') {
-            options?.onStatus?.(payload.phase || event);
-          } else if (event === 'delta') {
-            if (typeof payload.delta === 'string' && payload.delta) {
-              options?.onDelta?.(payload.delta);
-            } else if (typeof (payload as any).text === 'string' && (payload as any).text) {
-              options?.onDelta?.((payload as any).text);
-            }
-          } else if (event === 'final') {
-            finalResponse = payload.response || payload;
-          } else if (event === 'error') {
-            const err: any = new Error(payload.message || 'Assistant stream failed.');
-            const retryable = payload.retryable === true;
-            const status = payload.code === 'ALREADY_RUNNING' ? 429 : 500;
-            err.response = {
-              status,
-              data: { error: { code: payload.code, message: payload.message, detail: payload } },
-              headers: {},
-            };
-            err.code = payload.code || 'ERR_STREAM';
-            err.retryable = retryable;
-            throw err;
-          }
+          handleBlock(block);
         }
         if (done) break;
         if (finalResponse) break;
       }
+      // A final frame split across the last TCP chunk has no trailing
+      // blank line; parse the tail instead of dropping it.
+      if (buf.trim() && !finalResponse) handleBlock(buf);
       return finalResponse;
     };
     try {

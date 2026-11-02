@@ -559,26 +559,35 @@ llm_gateway = LLMGateway()
 async def _parse_ollama_chat_stream(
     response: httpx.Response,
 ) -> AsyncIterator[Dict[str, Any]]:
-    """Yield one parsed dict per Ollama ``/api/chat`` stream line."""
-    buffer = b""
+    """Yield one parsed dict per Ollama stream line, reassembling split UTF-8 bytes."""
+    import codecs
+
+    decoder = codecs.getincrementaldecoder("utf-8")(errors="strict")
+    text_buf = ""
     async for chunk in response.aiter_bytes():
         if not chunk:
             continue
-        buffer += chunk
-        while b"\n" in buffer:
-            line, buffer = buffer.split(b"\n", 1)
+        try:
+            text_buf += decoder.decode(chunk)
+        except UnicodeDecodeError:
+            continue
+        while "\n" in text_buf:
+            line, text_buf = text_buf.split("\n", 1)
             line = line.strip()
             if not line:
                 continue
             try:
-                yield json.loads(line.decode("utf-8"))
-            except (UnicodeDecodeError, ValueError):
+                yield json.loads(line)
+            except ValueError:
                 continue
-    tail = buffer.strip()
+    try:
+        tail = (text_buf + decoder.decode(b"", final=True)).strip()
+    except UnicodeDecodeError:
+        tail = ""
     if tail:
         try:
-            yield json.loads(tail.decode("utf-8"))
-        except (UnicodeDecodeError, ValueError):
+            yield json.loads(tail)
+        except ValueError:
             pass
 
 

@@ -355,6 +355,11 @@ export const Assistant: React.FC = () => {
   const [clarificationData, setClarificationData] = useState<NonNullable<AssistantAskResponse['needs_clarification']> | null>(null);
   const [clarCustomOpen, setClarCustomOpen] = useState(false);
   const [clarCustomText, setClarCustomText] = useState('');
+  // A new clarification step invalidates the previous custom draft.
+  useEffect(() => {
+    setClarCustomOpen(false);
+    setClarCustomText('');
+  }, [(clarificationData as any)?.clarification_id ?? null, conversationId]);
   // Marketing product candidates awaiting confirmation. Kept separate
   // from the Q&A clarification block so neither clobbers the other.
   const [marketingCandidates, setMarketingCandidates] = useState<MarketingProductOption[]>([]);
@@ -481,10 +486,17 @@ export const Assistant: React.FC = () => {
   const newChatNonce = new URLSearchParams(search).get('new');
   useEffect(() => {
     if (!newChatNonce) return;
+    try {
+      actions.cancel(RUN_SLOT_KEYS.assistant);
+    } catch {
+      // Slot already settled — nothing to release.
+    }
     setTurns([]);
     setError(null);
     setConversationId(null);
     setClarificationData(null);
+    setClarCustomOpen(false);
+    setClarCustomText('');
     setSuggestionNonce((n) => n + 1);
     setMode('qa');
     try {
@@ -529,6 +541,7 @@ export const Assistant: React.FC = () => {
             pending_clarification?: string | null;
             last_turn_kind?: string | null;
             candidate_variants?: Array<{
+              option_id?: string; product_id?: string; product_name?: string;
               variant_sku?: string; storage?: string; color?: string;
               price?: number; stock_qty?: number;
             }>;
@@ -592,7 +605,9 @@ export const Assistant: React.FC = () => {
             product_id: (data.state as any)?.active_product_id || null,
             product_name: (data.state as any)?.active_product_name || null,
             candidates: (data.state?.candidate_variants || []).map((c) => ({
-              option_id: (c as any).option_id || c.variant_sku || '',
+              option_id: (c as any).option_id || (c as any).product_id || c.variant_sku || '',
+              product_id: (c as any).product_id || null,
+              product_name: (c as any).product_name || null,
               variant_sku: c.variant_sku || '',
               storage: c.storage || '',
               color: c.color || '',
@@ -623,6 +638,17 @@ export const Assistant: React.FC = () => {
     else actions.cancel(RUN_SLOT_KEYS.marketing);
   };
 
+  // Release the slot on unmount so a late disconnect never leaves Send stuck as Stop.
+  useEffect(() => {
+    return () => {
+      try {
+        actions.cancel(RUN_SLOT_KEYS.assistant);
+      } catch {
+        // Slot already settled — nothing to release.
+      }
+    };
+  }, []);
+
   // A suggestion chip fills the composer so the Sales can read and edit
   // it. It never sends on its own: sending stays an explicit action.
   // An existing unsent draft is appended to rather than discarded, so a
@@ -652,6 +678,7 @@ export const Assistant: React.FC = () => {
     extra?: {
       clarification_id?: string | null;
       option_id?: string | null;
+      selected_product_id?: string | null;
       is_skip?: boolean;
       custom_input?: string | null;
     },
@@ -690,6 +717,7 @@ export const Assistant: React.FC = () => {
           query, qty: 1, mode: 'assistant', tone: contentTone, conversation_id: conversationId,
           clarification_id: extra?.clarification_id ?? null,
           option_id: extra?.option_id ?? null,
+          selected_product_id: extra?.selected_product_id ?? null,
           is_skip: extra?.is_skip ?? false,
           custom_input: extra?.custom_input ?? null,
         },
@@ -1698,23 +1726,34 @@ onClick={() => setTurns((prev) => {
           </div>
           <div className="flex flex-wrap gap-2">
             {clarificationData.candidates.map((c, i) => {
-              const label = [
+              const isProductPick = (clarificationData as any)?.field === 'product';
+              const label = isProductPick
+                ? ((c as any).product_name || `Tùy chọn ${i + 1}`)
+                : [
                 c.storage || '',
                 c.color || '',
                 c.price != null ? c.price.toLocaleString('vi-VN') + 'đ' : '',
               ]
                 .filter(Boolean)
                 .join(' · ');
-              const disabled = c.price == null || c.price <= 0;
-              const optId = (c as any).option_id || (c as any).variant_sku || '';
+              const disabled = isProductPick ? false : (c.price == null || c.price <= 0);
+              const optId = (c as any).option_id || (c as any).product_id || (c as any).variant_sku || '';
               return (
                 <button
-                  key={(c as any).option_id || (c as any).variant_sku || i}
+                  key={(c as any).option_id || (c as any).product_id || (c as any).variant_sku || i}
                   type="button"
                   disabled={disabled || isRunning}
                   onClick={() => {
                     if (isRunning) return;
                     const clarId = (clarificationData as any)?.clarification_id ?? null;
+                    if (isProductPick) {
+                      sendQa((c as any).product_name || label, {
+                        clarification_id: clarId,
+                        option_id: optId || null,
+                        selected_product_id: (c as any).product_id || optId || null,
+                      });
+                      return;
+                    }
                     sendQa(
                       (c.storage ? 'bản ' + c.storage + ' ' : '') +
                       (c.color ? c.color + ' ' : '') +

@@ -71,6 +71,7 @@ class ConversationState:
         "confirmed_variant_sku",
         "pending_clarification",
         "pending_clarification_id",
+        "pending_reason",
         "pending_brand",
         "budget_min",
         "budget_max",
@@ -101,6 +102,7 @@ class ConversationState:
         self.confirmed_variant_sku: Optional[str] = None
         self.pending_clarification: Optional[str] = None
         self.pending_clarification_id: Optional[str] = None
+        self.pending_reason: Optional[str] = None
         self.pending_brand: Optional[str] = None
         self.budget_min: Optional[int] = None
         self.budget_max: Optional[int] = None
@@ -131,6 +133,7 @@ class ConversationState:
             "confirmed_variant_sku": self.confirmed_variant_sku,
             "pending_clarification": self.pending_clarification,
             "pending_clarification_id": self.pending_clarification_id,
+            "pending_reason": self.pending_reason,
             "pending_brand": self.pending_brand,
             "budget_min": self.budget_min,
             "budget_max": self.budget_max,
@@ -163,6 +166,7 @@ class ConversationState:
         st.confirmed_variant_sku = doc.get("confirmed_variant_sku")
         st.pending_clarification = doc.get("pending_clarification")
         st.pending_clarification_id = doc.get("pending_clarification_id")
+        st.pending_reason = doc.get("pending_reason")
         st.pending_brand = doc.get("pending_brand")
         st.budget_min = doc.get("budget_min")
         st.budget_max = doc.get("budget_max")
@@ -559,6 +563,7 @@ async def update_state_from_turn(
     pending_accessory: Optional[bool] = None,
     compare_pair: Optional[List[Dict[str, Any]]] = None,
     pending_clarification_id: Optional[str] = None,
+    pending_reason: Optional[str] = None,
 ) -> ConversationState:
     """Persist the per-turn state into the conversation row."""
     if active_product:
@@ -582,6 +587,10 @@ async def update_state_from_turn(
         state.confirmed_variant_sku = confirmed_variant_sku
     _prev_pending = state.pending_clarification
     state.pending_clarification = pending_clarification
+    if pending_reason is not None:
+        state.pending_reason = pending_reason
+    elif pending_clarification is None:
+        state.pending_reason = None
     if pending_clarification_id is not None:
         state.pending_clarification_id = pending_clarification_id
     elif pending_clarification is None:
@@ -590,6 +599,7 @@ async def update_state_from_turn(
         # Pending field moved on without a fresh id: drop the old one
         # so a later option_id can never match a stale box.
         state.pending_clarification_id = None
+        state.pending_reason = None
     if pending_brand is not None:
         state.pending_brand = pending_brand
     if budget_min is not None:

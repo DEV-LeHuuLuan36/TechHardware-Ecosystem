@@ -234,7 +234,9 @@ async def restore_conversation(
             if not isinstance(_c, dict):
                 continue
             _cands.append({
-                "option_id": str(_c.get("option_id") or _c.get("variant_sku") or ""),
+                "option_id": str(_c.get("option_id") or _c.get("product_id") or _c.get("variant_sku") or ""),
+                "product_id": str(_c.get("product_id") or ""),
+                "product_name": str(_c.get("product_name") or ""),
                 "variant_sku": str(_c.get("variant_sku") or ""),
                 "storage": str(_c.get("storage") or ""),
                 "color": str(_c.get("color") or ""),
@@ -248,6 +250,7 @@ async def restore_conversation(
             confirmed_color=state.confirmed_color,
             pending_clarification=state.pending_clarification,
             pending_clarification_id=state.pending_clarification_id,
+            pending_reason=getattr(state, "pending_reason", None),
             last_turn_kind=state.last_turn_kind,
             candidate_variants=_cands,
         )
