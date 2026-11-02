@@ -2973,6 +2973,18 @@ async def _run_ask_pipeline(
         yield {"type": "final", "response": resp}
         return
     if _sel_status == "resolved" and (_sel_info or {}).get("variant") is not None:
+        _res_var = dict((_sel_info or {}).get("variant") or {})
+        _res_sku = str(_res_var.get("variant_sku") or "")
+        # A fully-specified bulk quote ("bao gia 3 chiec ... 256GB Den")
+        # already carries qty + variant; fall through to the quote path.
+        if (
+            int(getattr(entities, "qty", 1) or 1) > 1
+            and _res_sku
+            and _res_sku == str(getattr(state, "confirmed_variant_sku", None) or "")
+        ):
+            _sel_status = "none"
+            _sel_info = None
+    if _sel_status == "resolved" and (_sel_info or {}).get("variant") is not None:
         from services.assistant_turn.variant_resolution import (
             variants_of as _cands_of,
         )
@@ -4504,11 +4516,20 @@ async def _run_ask_pipeline(
         })
 
     intent_pricing = IntentKind.PRICING in entities.intents
+    # A bare quantity ("2 chiec") after variant selection is a bulk quote.
+    _qty_followup = (
+        str(getattr(state, "pending_clarification", None) or "") == "qty"
+        and int(getattr(entities, "qty", 1) or 1) > 1
+        and getattr(state, "active_product_id", None) is not None
+    )
+    if _qty_followup and IntentKind.PRICING not in entities.intents:
+        entities.intents = [IntentKind.PRICING, *list(entities.intents)]
+        intent_pricing = True
     in_pending_pricing_session = (
         state.active_product_id is not None
         and state.last_turn_kind == "pricing"
         and state.pending_clarification is not None
-    )
+    ) or _qty_followup
     needs_variant_facts = intent_pricing or in_pending_pricing_session
 
     primary_product: Optional[Dict[str, Any]] = None
