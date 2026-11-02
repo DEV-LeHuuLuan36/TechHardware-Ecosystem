@@ -61,6 +61,7 @@ import {
   MarketingConsultResult,
 } from '../context/RunStore/store';
 import { useRunSlot, useRunActions } from '../context/RunStore/useRunStore';
+import { useTypewriterQueue } from '../hooks/useTypewriterQueue';
 
 type ChatTurn =
   | {
@@ -77,6 +78,9 @@ type ChatTurn =
       progressiveFull?: string | null;
       progressiveShown?: number;
       progressiveDone?: boolean;
+      /** True while the smooth typewriter queue owns this turn. Drives the
+       *  Dừng / Hiện toàn bộ controls even before any text arrives. */
+      typewriterActive?: boolean;
     }
   | {
       kind: 'content' | 'marketing';
@@ -413,43 +417,39 @@ export const Assistant: React.FC = () => {
   /** True while an IME (Vietnamese Telex / English) is composing - Enter
    *  must insert a newline instead of submitting until composition ends. */
   const composingRef = useRef(false);
-  /** Branch B progressive timers per turn; cleared on unmount/new chat. */
-  const progressiveTimers = useRef(new Map<number, number>());
+  /** Per-turn smooth typewriter queue (RAF + grapheme split). Queue state
+   *  lives in refs; each frame flushes at most one React update. */
+  const turnSeqRef = useRef(0);
+  const turnKeysRef = useRef(new Map<number, string>());
+  const flushTurn = useCallback((idx: number, displayed: string, full: string, done: boolean, key: string) => {
+    if (turnKeysRef.current.get(idx) !== key) return;
+    setTurns((prev) => {
+      const next = [...prev];
+      const cur = next[idx];
+      if (!cur || cur.kind !== 'qa' || cur.role !== 'assistant') return prev;
+      next[idx] = { ...cur, content: displayed, progressiveFull: full, progressiveShown: displayed.length, progressiveDone: done, typewriterActive: !done };
+      return next;
+    });
+  }, []);
+  const tw = useTypewriterQueue(flushTurn);
+  const twRef = useRef(tw);
+  twRef.current = tw;
   const clearProgressiveTurn = useCallback((idx: number) => {
-    const timer = progressiveTimers.current.get(idx);
-    if (timer) {
-      window.clearInterval(timer);
-      progressiveTimers.current.delete(idx);
-    }
+    const key = turnKeysRef.current.get(idx);
+    if (key != null) twRef.current.dropKey(key);
   }, []);
   const showAllProgressiveTurn = useCallback((idx: number) => {
-    const timer = progressiveTimers.current.get(idx);
-    if (timer) {
-      window.clearInterval(timer);
-      progressiveTimers.current.delete(idx);
-    }
-    setTurns((prev) => {
-      const next = [...prev];
-      const cur = next[idx];
-      if (!cur || cur.kind !== 'qa' || cur.role !== 'assistant') return prev;
-      const full = cur.progressiveFull || cur.content || '';
-      next[idx] = { ...cur, content: full, progressiveShown: full.length, progressiveDone: true };
-      return next;
-    });
+    const key = turnKeysRef.current.get(idx);
+    if (key != null) twRef.current.showAll(key);
   }, []);
   const stopProgressiveTurn = useCallback((idx: number) => {
-    const timer = progressiveTimers.current.get(idx);
-    if (timer) {
-      window.clearInterval(timer);
-      progressiveTimers.current.delete(idx);
+    const key = turnKeysRef.current.get(idx);
+    if (key != null) twRef.current.stop(key);
+    try {
+      runStore.cancel(RUN_SLOT_KEYS.assistant);
+    } catch {
+      // Slot already settled — nothing to release.
     }
-    setTurns((prev) => {
-      const next = [...prev];
-      const cur = next[idx];
-      if (!cur || cur.kind !== 'qa' || cur.role !== 'assistant') return prev;
-      next[idx] = { ...cur, progressiveDone: true };
-      return next;
-    });
   }, []);
 
   // App-level slot: keeps the QA request alive across route navigation.
@@ -560,8 +560,8 @@ export const Assistant: React.FC = () => {
     setError(null);
     setConversationId(null);
     setClarificationData(null);
-    progressiveTimers.current.forEach((timer) => window.clearInterval(timer));
-    progressiveTimers.current.clear();
+    twRef.current.cancelAll();
+    turnKeysRef.current.clear();
     setClarCustomOpen(false);
     setClarCustomText('');
     setSuggestionNonce((n) => n + 1);
@@ -714,6 +714,11 @@ export const Assistant: React.FC = () => {
   }, [newChatNonce]);
 
   const stopRunning = () => {
+    try {
+      turnKeysRef.current.forEach((key) => twRef.current.stop(key));
+    } catch {
+      // No active queue — still release the slot below.
+    }
     if (mode === 'qa') actions.cancel(RUN_SLOT_KEYS.assistant);
     else actions.cancel(RUN_SLOT_KEYS.marketing);
   };
@@ -726,8 +731,8 @@ export const Assistant: React.FC = () => {
       } catch {
         // Slot already settled — nothing to release.
       }
-      progressiveTimers.current.forEach((timer) => window.clearInterval(timer));
-      progressiveTimers.current.clear();
+      twRef.current.cancelAll();
+      turnKeysRef.current.clear();
     };
   }, []);
 
@@ -782,9 +787,12 @@ export const Assistant: React.FC = () => {
         : query;
     setTurns((prev) => [...prev, { kind: 'qa', role: 'user', content: userLabel }]);
     const assistantIdxRef: { idx: number | null } = { idx: null };
+    const reservedIdx = turnsRef.current.length + 1;
+    assistantIdxRef.idx = reservedIdx;
     setTurns((prev) => {
-      assistantIdxRef.idx = prev.length;
-      return [...prev, { kind: 'qa', role: 'assistant', content: '' } as ChatTurn];
+      if (assistantIdxRef.idx == null) return prev;
+      if (prev.length > assistantIdxRef.idx) return prev;
+      return [...prev, { kind: 'qa', role: 'assistant', content: '', progressiveFull: '', progressiveShown: 0, progressiveDone: false, typewriterActive: true } as ChatTurn];
     });
     let settled = false;
     const finishSlot = (fn: () => void) => {
@@ -794,54 +802,16 @@ export const Assistant: React.FC = () => {
       fn();
     };
     let streamBranch: string | null = null;
-    const startProgressive = (idx: number | null, full: string, data: AssistantAskResponse, enriched: AssistantCitation[]) => {
-      if (idx == null) return;
-      const text = full || '';
-      const isShort = text.length <= 120 && !text.includes('\n');
-      if (isShort) {
-        setTurns((prev) => {
-          const next = [...prev];
-          if (idx == null || !next[idx]) return prev;
-          const cur = next[idx];
-          if (cur.kind !== 'qa' || cur.role !== 'assistant') return prev;
-          next[idx] = { kind: 'qa', role: 'assistant', content: text, data, citations: enriched, progressiveDone: true };
-          return next;
-        });
-        return;
-      }
-      setTurns((prev) => {
-        const next = [...prev];
-        if (idx == null || !next[idx]) return prev;
-        const cur = next[idx];
-        if (cur.kind !== 'qa' || cur.role !== 'assistant') return prev;
-        next[idx] = { kind: 'qa', role: 'assistant', content: '', data, citations: enriched, progressiveFull: text, progressiveShown: 0, progressiveDone: false };
-        return next;
-      });
-      clearProgressiveTurn(idx);
-      const step = Math.max(24, Math.ceil(text.length / 60));
-      const timer = window.setInterval(() => {
-        if (runStore.getSlot(slotKey).request !== requestSnapshot) {
-          window.clearInterval(timer);
-          progressiveTimers.current.delete(idx);
-          return;
-        }
-        setTurns((prev) => {
-          const next = [...prev];
-          const cur = next[idx];
-          if (!cur || cur.kind !== 'qa' || cur.role !== 'assistant') return prev;
-          const fullText = cur.progressiveFull || text;
-          const shown = Math.min(fullText.length, (cur.progressiveShown || 0) + step);
-          const done = shown >= fullText.length;
-          next[idx] = { ...cur, content: fullText.slice(0, shown), progressiveShown: shown, progressiveDone: done };
-          if (done) {
-            window.clearInterval(timer);
-            progressiveTimers.current.delete(idx);
-          }
-          return next;
-        });
-      }, 40);
-      progressiveTimers.current.set(idx, timer);
+    const convoAtStart = conversationId;
+    const turnKey = `tw-${convoAtStart || 'pending'}-${Date.now().toString(36)}-${turnSeqRef.current++}`;
+    const liveKeyFor = (idx: number | null) => {
+      if (idx == null) return null;
+      return turnKeysRef.current.get(idx) === turnKey ? turnKey : null;
     };
+    // Reserve the assistant placeholder index up front so deltas can join
+    // the queue even before the first render commits.
+    turnKeysRef.current.set(reservedIdx, turnKey);
+    tw.beginTurn(turnKey, reservedIdx, requestSnapshot);
     try {
       const data = (await assistantAPI.askStream(
         {
@@ -862,14 +832,10 @@ export const Assistant: React.FC = () => {
             if (runStore.getSlot(slotKey).request !== requestSnapshot) return;
             runStore.appendStream(slotKey, delta);
             const idx = assistantIdxRef.idx;
-            if (idx == null) return;
-            setTurns((prev) => {
-              const next = [...prev];
-              const cur = next[idx];
-              if (!cur || cur.kind !== 'qa' || cur.role !== 'assistant') return prev;
-              next[idx] = { ...cur, content: (cur.content || '') + delta };
-              return next;
-            });
+            const key = liveKeyFor(idx);
+            if (idx == null || key == null) return;
+            // Branch A: enqueue each delta; the RAF loop reveals it.
+            tw.appendDelta(key, idx, delta);
           },
         },
       )) as AssistantAskResponse;
@@ -900,10 +866,85 @@ export const Assistant: React.FC = () => {
       };
       finishSlot(() => actions.finish(RUN_SLOT_KEYS.assistant, result));
       const idx = assistantIdxRef.idx;
+      const finalText = data.answer || '';
+      const key = liveKeyFor(idx);
       const branch = (data as any)?.stream_branch || streamBranch || null;
-      if (branch === 'B') {
-        startProgressive(idx, data.answer || '', data as AssistantAskResponse, enriched);
-      } else {
+      const applyMeta = (doneHint: boolean) => {
+        if (idx == null) return;
+        setTurns((prev) => {
+          const next = [...prev];
+          if (idx == null || !next[idx]) return prev;
+          const cur = next[idx];
+          if (cur.kind !== 'qa' || cur.role !== 'assistant') return prev;
+          next[idx] = {
+            ...cur,
+            data: data as AssistantAskResponse,
+            citations: enriched,
+            message_id: (data as AssistantAskResponse).message_id,
+            progressiveFull: finalText,
+            progressiveDone: doneHint ? true : cur.progressiveDone,
+            typewriterActive: doneHint ? false : true,
+          };
+          return next;
+        });
+      };
+      if (idx != null && key != null) {
+        if (branch === 'B') {
+          const isShort = finalText.length <= 120 && !finalText.includes('\n');
+          if (isShort) {
+            tw.dropKey(key);
+            turnKeysRef.current.delete(idx);
+            setTurns((prev) => {
+              const next = [...prev];
+              if (idx == null || !next[idx]) return prev;
+              const cur = next[idx];
+              if (cur.kind !== 'qa' || cur.role !== 'assistant') return prev;
+              next[idx] = {
+                kind: 'qa', role: 'assistant', content: finalText,
+                data: data as AssistantAskResponse, citations: enriched,
+                message_id: (data as AssistantAskResponse).message_id,
+                progressiveFull: finalText, progressiveShown: finalText.length, progressiveDone: true,
+                typewriterActive: false,
+              };
+              return next;
+            });
+          } else {
+            // Branch B: bubble starts empty, final enters the queue once.
+            applyMeta(false);
+            tw.enqueueFinalB(key, idx, finalText);
+          }
+        } else {
+          // Branch A final: same content only marks networkDone; suffix
+          // (retracted notice / validator remainder) keeps revealing.
+          const received = tw.getReceived(key);
+          applyMeta(false);
+          if (finalText === received) {
+            tw.finishBranchA(key, '');
+          } else if (finalText.startsWith(received)) {
+            tw.finishBranchA(key, finalText.slice(received.length));
+          } else if (!received) {
+            tw.finishBranchA(key, finalText);
+          } else {
+            // Different content: keep the conflict contract, never overwrite silently.
+            tw.dropKey(key);
+            turnKeysRef.current.delete(idx);
+            setTurns((prev) => {
+              const next = [...prev];
+              if (idx == null || !next[idx]) return prev;
+              const cur = next[idx];
+              if (cur.kind !== 'qa' || cur.role !== 'assistant') return prev;
+              next[idx] = {
+                kind: 'qa', role: 'assistant', content: finalText,
+                data: data as AssistantAskResponse, citations: enriched,
+                message_id: (data as AssistantAskResponse).message_id,
+                progressiveFull: finalText, progressiveShown: finalText.length, progressiveDone: true,
+                typewriterActive: false,
+              };
+              return next;
+            });
+          }
+        }
+      } else if (idx != null) {
         if (idx != null) clearProgressiveTurn(idx);
         setTurns((prev) => {
           const next = [...prev];
@@ -917,6 +958,7 @@ export const Assistant: React.FC = () => {
             data,
             citations: enriched,
             progressiveDone: true,
+            typewriterActive: false,
           };
           return next;
         });
@@ -1603,16 +1645,17 @@ export const Assistant: React.FC = () => {
                     {/* Action row: Copy -> Helpful -> Not helpful, then the
                         draft-only and context-only controls. */}
                     {(() => {
-                      // Copy uses the effective answer: verified replacement
-                      // wins; retracted text never copies alone.
+                      // Copy uses the effective answer, never a partial frame:
+                      // verified replacement wins, else the full received text.
                       let copyText: string | null = null;
                       if (turn.kind === 'qa') {
+                        const effective = turn.progressiveFull || turn.content;
                         if (turn.data?.stream_conflict) {
                           copyText = conflictCopyText(
-                            turn.content,
+                            effective,
                             turn.data?.verified_alternative,
                           );
-                        } else if (turn.content) copyText = turn.content;
+                        } else if (effective) copyText = effective;
                         else if (turn.data?.outcome === 'NO_DATA' && !isRunning) {
                           copyText = t('noData.title');
                         }
@@ -1703,8 +1746,8 @@ export const Assistant: React.FC = () => {
                       </div>
                     )}
 
-                    {/* Branch B progressive display: pause or reveal the verified text. */}
-                    {turn.kind === 'qa' && turn.role === 'assistant' && turn.progressiveFull && !turn.progressiveDone && (
+                    {/* Smooth typewriter controls: stay visible while the queue owns the turn. */}
+                    {turn.kind === 'qa' && turn.role === 'assistant' && (turn.typewriterActive || (turn.progressiveFull && !turn.progressiveDone)) && (
                       <>
                         <button
                           type="button"
