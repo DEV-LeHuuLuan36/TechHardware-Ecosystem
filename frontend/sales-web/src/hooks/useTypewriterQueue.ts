@@ -1,8 +1,6 @@
 import { useCallback, useEffect, useRef } from 'react';
 
-export const TYPEWRITER_INTERVAL_MS = 25;
-export const TYPEWRITER_MAX_PER_FRAME = 12;
-export const TYPEWRITER_MAX_ELAPSED_MS = 120;
+export const TYPEWRITER_TICK_MS = 10;
 
 let segmenter: { segment(text: string): Iterable<{ segment: string }> } | null = null;
 
@@ -50,54 +48,79 @@ export function longestCommonPrefixLength(a: string, b: string): number {
   return i;
 }
 
+// Adaptive chunking counted in graphemes, never UTF-16 code units.
+export function chunkForPending(pending: number): number {
+  if (pending < 20) return 1;
+  if (pending < 100) return 3;
+  return 5;
+}
+
 interface QueueState {
   key: string;
   idx: number;
   received: string;
   graphemes: string[];
   shown: number;
-  accMs: number;
   networkDone: boolean;
   revealDone: boolean;
   bypass: boolean;
   stopped: boolean;
   snapshot: unknown;
-  lastTs: number;
 }
 
-type FlushFn = (idx: number, displayed: string, full: string, done: boolean, key: string) => void;
+type FlushFn = (
+  idx: number,
+  displayed: string,
+  full: string,
+  done: boolean,
+  key: string,
+  stopped: boolean,
+) => void;
 
 function emptyQueue(key: string, idx: number, snapshot: unknown): QueueState {
   return {
-    key, idx, received: '', graphemes: [], shown: 0, accMs: 0,
+    key, idx, received: '', graphemes: [], shown: 0,
     networkDone: false, revealDone: false, bypass: false, stopped: false,
-    snapshot, lastTs: 0,
+    snapshot,
   };
 }
 
+export function pendingCountOf(q: Pick<QueueState, 'graphemes' | 'shown'>): number {
+  return Math.max(0, q.graphemes.length - q.shown);
+}
+
+// One 10ms timer per mounted component; reveals only the active turn.
 export function useTypewriterQueue(flush: FlushFn) {
   const queues = useRef(new Map<string, QueueState>());
-  const rafId = useRef<number | null>(null);
+  const timerId = useRef<ReturnType<typeof setTimeout> | null>(null);
   const activeKey = useRef<string | null>(null);
   const flushRef = useRef(flush);
   flushRef.current = flush;
 
-  const cancelRaf = useCallback(() => {
-    if (rafId.current != null) {
-      cancelAnimationFrame(rafId.current);
-      rafId.current = null;
+  const cancelTimer = useCallback(() => {
+    if (timerId.current != null) {
+      clearTimeout(timerId.current);
+      timerId.current = null;
     }
   }, []);
 
   const finishQueue = useCallback((q: QueueState) => {
     q.revealDone = true;
-    flushRef.current(q.idx, q.graphemes.slice(0, q.shown).join(''), q.received, true, q.key);
+    flushRef.current(q.idx, q.graphemes.slice(0, q.shown).join(''), q.received, true, q.key, q.stopped);
     if (activeKey.current === q.key) activeKey.current = null;
-    if (queues.current.size === 0 || activeKey.current == null) cancelRaf();
-  }, [cancelRaf]);
+    if (queues.current.size === 0 || activeKey.current == null) cancelTimer();
+  }, [cancelTimer]);
 
-  const tick = useCallback((ts: number) => {
-    rafId.current = null;
+  const schedule = useCallback(() => {
+    if (timerId.current != null) return;
+    if (activeKey.current == null) return;
+    timerId.current = setTimeout(() => {
+      timerId.current = null;
+      tickRef.current();
+    }, TYPEWRITER_TICK_MS);
+  }, []);
+
+  const tick = useCallback(() => {
     const key = activeKey.current;
     if (key == null) return;
     const q = queues.current.get(key);
@@ -109,49 +132,49 @@ export function useTypewriterQueue(flush: FlushFn) {
       activeKey.current = null;
       return;
     }
-    if (q.lastTs === 0) q.lastTs = ts;
-    let elapsed = ts - q.lastTs;
-    if (!Number.isFinite(elapsed) || elapsed < 0) elapsed = 0;
-    elapsed = Math.min(elapsed, TYPEWRITER_MAX_ELAPSED_MS);
-    q.lastTs = ts;
     if (q.bypass) {
       q.shown = q.graphemes.length;
-      q.accMs = 0;
-      flushRef.current(q.idx, q.received, q.received, false, q.key);
       if (q.networkDone) {
         finishQueue(q);
         return;
       }
-      rafId.current = requestAnimationFrame(tick);
+      flushRef.current(q.idx, q.received, q.received, false, q.key, false);
+      // Queue drained but network open: pause timer, a new delta restarts it.
       return;
     }
-    q.accMs += elapsed;
-    const budget = Math.floor(q.accMs / TYPEWRITER_INTERVAL_MS);
-    const step = Math.min(budget, TYPEWRITER_MAX_PER_FRAME);
-    if (step > 0) q.accMs -= step * TYPEWRITER_INTERVAL_MS;
-    else q.accMs = Math.min(q.accMs, TYPEWRITER_INTERVAL_MS * 2);
-    if (step > 0 && q.shown < q.graphemes.length) {
-      q.shown = Math.min(q.graphemes.length, q.shown + step);
-      const done = q.networkDone && q.shown >= q.graphemes.length;
-      flushRef.current(q.idx, q.graphemes.slice(0, q.shown).join(''), q.received, done, q.key);
-      if (done) {
+    const pending = pendingCountOf(q);
+    if (pending <= 0) {
+      if (q.networkDone) {
         finishQueue(q);
         return;
       }
-    } else if (q.networkDone && q.shown >= q.graphemes.length) {
+      // Temporarily empty between deltas is not completion: pause, no Markdown.
+      return;
+    }
+    const take = Math.min(chunkForPending(pending), pending);
+    q.shown = Math.min(q.graphemes.length, q.shown + take);
+    if (q.networkDone && q.shown >= q.graphemes.length) {
       finishQueue(q);
       return;
     }
-    rafId.current = requestAnimationFrame(tick);
-  }, [finishQueue]);
+    flushRef.current(q.idx, q.graphemes.slice(0, q.shown).join(''), q.received, false, q.key, false);
+    schedule();
+  }, [finishQueue, schedule]);
+
+  const tickRef = useRef(tick);
+  tickRef.current = tick;
 
   const ensureLoop = useCallback(() => {
-    if (rafId.current == null && activeKey.current != null) {
-      const q = queues.current.get(activeKey.current);
-      if (q) q.lastTs = 0;
-      rafId.current = requestAnimationFrame(tick);
+    if (timerId.current != null) return;
+    if (activeKey.current == null) return;
+    const q = queues.current.get(activeKey.current);
+    if (!q || q.stopped || q.revealDone) return;
+    if (!q.bypass && pendingCountOf(q) <= 0 && !q.networkDone) {
+      // Nothing to reveal yet; a later delta or final restarts the timer.
+      return;
     }
-  }, [tick]);
+    schedule();
+  }, [schedule]);
 
   const beginTurn = useCallback((key: string, idx: number, snapshot: unknown) => {
     const prevKey = activeKey.current;
@@ -160,14 +183,14 @@ export function useTypewriterQueue(flush: FlushFn) {
       if (prev && !prev.revealDone && !prev.stopped) {
         prev.shown = prev.graphemes.length;
         prev.networkDone = true;
-        flushRef.current(prev.idx, prev.received, prev.received, true, prev.key);
+        flushRef.current(prev.idx, prev.received, prev.received, true, prev.key, false);
         prev.revealDone = true;
       }
     }
-    cancelRaf();
+    cancelTimer();
     activeKey.current = key;
     queues.current.set(key, emptyQueue(key, idx, snapshot));
-  }, [cancelRaf]);
+  }, [cancelTimer]);
 
   const appendDelta = useCallback((key: string, idx: number, delta: string) => {
     if (!delta) return;
@@ -182,7 +205,7 @@ export function useTypewriterQueue(flush: FlushFn) {
     q.graphemes = appendDeltaGraphemes(q.graphemes, delta);
     if (q.bypass) {
       q.shown = q.graphemes.length;
-      flushRef.current(q.idx, q.received, q.received, false, q.key);
+      flushRef.current(q.idx, q.received, q.received, false, q.key, false);
       if (q.networkDone) finishQueue(q);
       return;
     }
@@ -202,12 +225,11 @@ export function useTypewriterQueue(flush: FlushFn) {
     q.received = body;
     q.graphemes = splitGraphemes(body);
     q.shown = 0;
-    q.accMs = 0;
     q.networkDone = true;
-    flushRef.current(q.idx, '', q.received, false, q.key);
+    flushRef.current(q.idx, '', q.received, false, q.key, false);
     if (q.bypass) {
       q.shown = q.graphemes.length;
-      flushRef.current(q.idx, q.received, q.received, false, q.key);
+      flushRef.current(q.idx, q.received, q.received, false, q.key, false);
     }
     if (activeKey.current !== key) activeKey.current = key;
     ensureLoop();
@@ -221,7 +243,7 @@ export function useTypewriterQueue(flush: FlushFn) {
       q.graphemes = appendDeltaGraphemes(q.graphemes, suffix);
       if (q.bypass) {
         q.shown = q.graphemes.length;
-        flushRef.current(q.idx, q.received, q.received, false, q.key);
+        flushRef.current(q.idx, q.received, q.received, false, q.key, false);
       }
     }
     q.networkDone = true;
@@ -242,7 +264,7 @@ export function useTypewriterQueue(flush: FlushFn) {
     if (!q || q.revealDone) return;
     q.bypass = true;
     q.shown = q.graphemes.length;
-    flushRef.current(q.idx, q.received, q.received, false, q.key);
+    flushRef.current(q.idx, q.received, q.received, false, q.key, false);
     if (q.networkDone) finishQueue(q);
     else {
       if (activeKey.current !== key) activeKey.current = key;
@@ -255,20 +277,24 @@ export function useTypewriterQueue(flush: FlushFn) {
     if (!q || q.revealDone) return;
     q.stopped = true;
     q.networkDone = true;
-    flushRef.current(q.idx, q.graphemes.slice(0, q.shown).join(''), q.received, true, q.key);
+    flushRef.current(q.idx, q.graphemes.slice(0, q.shown).join(''), q.received, true, q.key, true);
     if (activeKey.current === key) {
       activeKey.current = null;
-      cancelRaf();
+      cancelTimer();
     }
-  }, [cancelRaf]);
+  }, [cancelTimer]);
 
   const cancelAll = useCallback(() => {
-    cancelRaf();
+    cancelTimer();
     activeKey.current = null;
     queues.current.clear();
-  }, [cancelRaf]);
+  }, [cancelTimer]);
 
   const getReceived = useCallback((key: string) => queues.current.get(key)?.received ?? '', []);
+  const getPending = useCallback((key: string) => {
+    const q = queues.current.get(key);
+    return q ? pendingCountOf(q) : 0;
+  }, []);
   const isStopped = useCallback((key: string) => {
     const q = queues.current.get(key);
     return q == null || q.stopped || q.revealDone;
@@ -278,26 +304,29 @@ export function useTypewriterQueue(flush: FlushFn) {
     queues.current.delete(key);
     if (activeKey.current === key) {
       activeKey.current = null;
-      cancelRaf();
+      cancelTimer();
     }
-  }, [cancelRaf]);
+  }, [cancelTimer]);
 
   useEffect(() => {
     const onVis = () => {
+      if (document.visibilityState !== 'visible') return;
       const key = activeKey.current;
       const q = key != null ? queues.current.get(key) : null;
-      if (q) q.lastTs = 0;
+      if (!q || q.stopped || q.revealDone || q.bypass) return;
+      // Resume without catching up missed ticks: next tick reveals one chunk.
+      if (pendingCountOf(q) > 0 && timerId.current == null) schedule();
     };
     document.addEventListener('visibilitychange', onVis);
     return () => {
       document.removeEventListener('visibilitychange', onVis);
-      cancelRaf();
+      cancelTimer();
       queues.current.clear();
       activeKey.current = null;
     };
-  }, [cancelRaf]);
+  }, [cancelTimer, schedule]);
 
-  return { beginTurn, appendDelta, enqueueFinalB, finishBranchA, showAll, stop, cancelAll, dropKey, getReceived, isStopped };
+  return { beginTurn, appendDelta, enqueueFinalB, finishBranchA, showAll, stop, cancelAll, dropKey, getReceived, getPending, isStopped };
 }
 
 export type TypewriterControls = ReturnType<typeof useTypewriterQueue>;

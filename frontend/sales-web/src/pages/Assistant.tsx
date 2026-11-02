@@ -81,6 +81,10 @@ type ChatTurn =
       /** True while the smooth typewriter queue owns this turn. Drives the
        *  Dừng / Hiện toàn bộ controls even before any text arrives. */
       typewriterActive?: boolean;
+      /** Set when the operator stops the turn mid-reveal; forces plain-text. */
+      typewriterStopped?: boolean;
+      /** True only after a normal finish (network done, queue drained). */
+      markdownReady?: boolean;
     }
   | {
       kind: 'content' | 'marketing';
@@ -272,11 +276,7 @@ function readMarketingProductBlock(
 
 /**
  * Convert light markdown to plain text so the copy action pastes cleanly.
- *
- * - Strips `**bold**` / `*italic*` / `` `code` `` / `[label](url)`.
- * - Headings, blockquotes and list markers become blank-line breaks so
- *   the structure survives a paste into Zalo / email.
- * - Never touches the model's own line breaks.
+ * Strips markers but keeps line breaks and link URLs for traceability.
  */
 function markdownToPlainText(input: string): string {
   if (!input) return '';
@@ -325,6 +325,75 @@ function contentTypeLabelKey(t: ContentType): string {
 
 const STREAM_RETRACTED_LABEL = 'Nội dung chưa được xác minh — không dùng để tư vấn';
 const STREAM_REPLACEMENT_LABEL = 'Đáp án thay thế đã kiểm chứng';
+
+// Render completed text with basic markdown styling without inner HTML.
+function renderInline(text: string, base: string): React.ReactNode[] {
+  const parts: React.ReactNode[] = [];
+  const re = /(`[^`]+`|\*\*[^*]+\*\*|\*[^*]+\*|\[[^\]]+\]\(https?:\/\/[^)\s]+\))/g;
+  let last = 0;
+  let m: RegExpExecArray | null;
+  let n = 0;
+  const pushText = (s: string) => {
+    if (s) parts.push(<React.Fragment key={`${base}-${n++}`}>{s}</React.Fragment>);
+  };
+  while ((m = re.exec(text)) !== null) {
+    pushText(text.slice(last, m.index));
+    const tok = m[0];
+    const k = `${base}-${n++}`;
+    if (tok.startsWith('`')) parts.push(<code key={k} className="rounded bg-th-surface-2 px-1">{tok.slice(1, -1)}</code>);
+    else if (tok.startsWith('**')) parts.push(<strong key={k}>{tok.slice(2, -2)}</strong>);
+    else if (tok.startsWith('*')) parts.push(<em key={k}>{tok.slice(1, -1)}</em>);
+    else {
+      const lm = /^\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)$/.exec(tok);
+      if (lm) parts.push(<a key={k} href={lm[2]} target="_blank" rel="noreferrer" className="text-blue-300 underline">{lm[1]}</a>);
+      else pushText(tok);
+    }
+    last = m.index + tok.length;
+  }
+  pushText(text.slice(last));
+  return parts;
+}
+
+// Minimal block markdown for completed answers; memoized per content below.
+function CompletedMarkdown({ text }: { text: string }) {
+  const blocks = useMemo(() => {
+    const lines = text.split('\n');
+    const out: React.ReactNode[] = [];
+    let list: string[] = [];
+    let ordered = false;
+    const flushList = (k: string) => {
+      if (!list.length) return;
+      const items = list.map((li, i) => <li key={`${k}-${i}`}>{renderInline(li, `${k}-${i}`)}</li>);
+      out.push(ordered
+        ? <ol key={k} className="list-decimal pl-5 space-y-0.5">{items}</ol>
+        : <ul key={k} className="list-disc pl-5 space-y-0.5">{items}</ul>);
+      list = [];
+    };
+    lines.forEach((line, i) => {
+      const h = /^(#{1,3})\s+(.*)$/.exec(line.trim());
+      const ul = /^[ \t]{0,3}[-*+][ \t]+(.*)$/.exec(line);
+      const ol = /^[ \t]{0,3}\d+\.[ \t]+(.*)$/.exec(line);
+      if (h) {
+        flushList(`l${i}`);
+        const lvl = h[1].length;
+        const cls = lvl === 1 ? 'text-base font-semibold' : lvl === 2 ? 'text-[15px] font-semibold' : 'text-sm font-semibold';
+        out.push(<div key={`h${i}`} className={cls}>{renderInline(h[2], `h${i}`)}</div>);
+      } else if (ul || ol) {
+        const wantOrdered = !!ol && !ul;
+        if (list.length && wantOrdered !== ordered) flushList(`l${i}`);
+        ordered = wantOrdered;
+        list.push((ul?.[1] ?? ol?.[1] ?? ''));
+      } else {
+        flushList(`l${i}`);
+        out.push(line ? <div key={`p${i}`}>{renderInline(line, `p${i}`)}</div> : <div key={`p${i}`} className="h-2" />);
+      }
+    });
+    flushList('lend');
+    return out;
+  }, [text]);
+  return <div className="whitespace-pre-wrap break-words text-[15px] leading-relaxed">{blocks}</div>;
+}
+const MemoCompletedMarkdown = React.memo(CompletedMarkdown);
 
 // Split "prefix\n\n[retracted]\nnotice" into shown prefix and notice.
 function splitConflictDisplay(content: string): { prefix: string; notice: string } {
@@ -417,17 +486,17 @@ export const Assistant: React.FC = () => {
   /** True while an IME (Vietnamese Telex / English) is composing - Enter
    *  must insert a newline instead of submitting until composition ends. */
   const composingRef = useRef(false);
-  /** Per-turn smooth typewriter queue (RAF + grapheme split). Queue state
-   *  lives in refs; each frame flushes at most one React update. */
+  /** Per-turn smooth typewriter queue (10ms timer + grapheme split). Queue
+   *  state lives in refs; each tick flushes at most one React update. */
   const turnSeqRef = useRef(0);
   const turnKeysRef = useRef(new Map<number, string>());
-  const flushTurn = useCallback((idx: number, displayed: string, full: string, done: boolean, key: string) => {
+  const flushTurn = useCallback((idx: number, displayed: string, full: string, done: boolean, key: string, stopped: boolean) => {
     if (turnKeysRef.current.get(idx) !== key) return;
     setTurns((prev) => {
       const next = [...prev];
       const cur = next[idx];
       if (!cur || cur.kind !== 'qa' || cur.role !== 'assistant') return prev;
-      next[idx] = { ...cur, content: displayed, progressiveFull: full, progressiveShown: displayed.length, progressiveDone: done, typewriterActive: !done };
+      next[idx] = { ...cur, content: displayed, progressiveFull: full, progressiveShown: displayed.length, progressiveDone: done, typewriterActive: !done, typewriterStopped: stopped, markdownReady: done && !stopped };
       return next;
     });
   }, []);
@@ -644,6 +713,12 @@ export const Assistant: React.FC = () => {
                   role: 'assistant',
                   content: t.text,
                   message_id: t.message_id,
+                  progressiveFull: t.text,
+                  progressiveShown: t.text.length,
+                  progressiveDone: true,
+                  typewriterActive: false,
+                  typewriterStopped: false,
+                  markdownReady: true,
                   data: {
                     answer: t.text,
                     citations: [],
@@ -792,7 +867,7 @@ export const Assistant: React.FC = () => {
     setTurns((prev) => {
       if (assistantIdxRef.idx == null) return prev;
       if (prev.length > assistantIdxRef.idx) return prev;
-      return [...prev, { kind: 'qa', role: 'assistant', content: '', progressiveFull: '', progressiveShown: 0, progressiveDone: false, typewriterActive: true } as ChatTurn];
+      return [...prev, { kind: 'qa', role: 'assistant', content: '', progressiveFull: '', progressiveShown: 0, progressiveDone: false, typewriterActive: true, typewriterStopped: false, markdownReady: false } as ChatTurn];
     });
     let settled = false;
     const finishSlot = (fn: () => void) => {
@@ -834,7 +909,7 @@ export const Assistant: React.FC = () => {
             const idx = assistantIdxRef.idx;
             const key = liveKeyFor(idx);
             if (idx == null || key == null) return;
-            // Branch A: enqueue each delta; the RAF loop reveals it.
+            // Branch A: enqueue each delta; the 10ms timer reveals it.
             tw.appendDelta(key, idx, delta);
           },
         },
@@ -884,6 +959,8 @@ export const Assistant: React.FC = () => {
             progressiveFull: finalText,
             progressiveDone: doneHint ? true : cur.progressiveDone,
             typewriterActive: doneHint ? false : true,
+            typewriterStopped: cur.typewriterStopped ?? false,
+            markdownReady: doneHint ? !cur.typewriterStopped : false,
           };
           return next;
         });
@@ -904,7 +981,7 @@ export const Assistant: React.FC = () => {
                 data: data as AssistantAskResponse, citations: enriched,
                 message_id: (data as AssistantAskResponse).message_id,
                 progressiveFull: finalText, progressiveShown: finalText.length, progressiveDone: true,
-                typewriterActive: false,
+                typewriterActive: false, typewriterStopped: false, markdownReady: true,
               };
               return next;
             });
@@ -938,7 +1015,7 @@ export const Assistant: React.FC = () => {
                 data: data as AssistantAskResponse, citations: enriched,
                 message_id: (data as AssistantAskResponse).message_id,
                 progressiveFull: finalText, progressiveShown: finalText.length, progressiveDone: true,
-                typewriterActive: false,
+                typewriterActive: false, typewriterStopped: false, markdownReady: true,
               };
               return next;
             });
@@ -959,6 +1036,8 @@ export const Assistant: React.FC = () => {
             citations: enriched,
             progressiveDone: true,
             typewriterActive: false,
+            typewriterStopped: false,
+            markdownReady: true,
           };
           return next;
         });
@@ -1624,11 +1703,21 @@ export const Assistant: React.FC = () => {
                       </div>
                     )}
                   </div>
+                ) : turn.kind === 'qa' && turn.role === 'assistant' ? (
+                  turn.markdownReady && turn.progressiveDone && !turn.typewriterActive && !turn.typewriterStopped ? (
+                    <div data-testid="qa-markdown">
+                      <MemoCompletedMarkdown text={turn.content || (turn.data?.outcome === 'NO_DATA' ? t('noData.title') : '')} />
+                    </div>
+                  ) : (
+                    <div data-testid="qa-plain" className="whitespace-pre-wrap break-words text-[15px] leading-relaxed">
+                      {turn.content ||
+                        (turn.data?.outcome === 'NO_DATA'
+                          ? t('noData.title')
+                          : '')}
+                    </div>
+                  )
                 ) : (
                   <div className="whitespace-pre-line">
-                    {/* A draft renders contentFinal, so a saved Sales edit
-                        shows immediately. QA turns have no contentFinal and
-                        fall back to content as before. */}
                     {(isContentMarketingTurn(turn)
                       ? turn.contentFinal || turn.content
                       : turn.content) ||
