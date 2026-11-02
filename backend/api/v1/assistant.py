@@ -339,11 +339,17 @@ async def _resolve_pending_selection(
     custom_input: str | None = None,
 ) -> tuple[str, dict[str, Any] | None]:
     """Match this turn against waiting candidates; stale when ids mismatch."""
-    if is_skip:
-        return "skipped", None
     stored_clar_id = str(getattr(state, "pending_clarification_id", None) or "")
     _has_custom = bool(custom_input and str(custom_input).strip())
     pending_now = str(getattr(state, "pending_clarification", None) or "")
+    if is_skip:
+        # Single-use skip: must reference the live box; a stale,
+        # missing, or already-consumed id never clears state.
+        if not stored_clar_id or not pending_now:
+            return "stale", {"pool": list(getattr(state, "candidate_variants", None) or [])}
+        if (clarification_id or "") != stored_clar_id:
+            return "stale", {"pool": list(getattr(state, "candidate_variants", None) or [])}
+        return "skipped", None
     if pending_now == "product" and not any(
         (selected_variant_sku, selected_storage, selected_color,
          selected_product_id, clarification_id, option_id)
@@ -356,7 +362,22 @@ async def _resolve_pending_selection(
             return "none", None
     if pending_now == "product":
         _prod_pick = str(selected_product_id or option_id or "").strip()
-        if _prod_pick and product_repo is not None:
+        if selected_product_id and option_id and selected_product_id != option_id:
+            return "stale", {"pool": list(getattr(state, "candidate_variants", None) or [])}
+        if not _prod_pick and not _has_custom:
+            return "none", None
+        _listed = list(getattr(state, "last_listed_products", None) or [])
+        _cands_prod = list(getattr(state, "candidate_variants", None) or [])
+        _known_ids = {
+            str(x.get("id") or x.get("product_id") or x.get("option_id") or "")
+            for x in (_listed + _cands_prod) if isinstance(x, dict)
+        }
+        _known_ids.discard("")
+        if (clarification_id or "") != (stored_clar_id or "") and not _has_custom:
+            return "stale", {"pool": list(getattr(state, "candidate_variants", None) or [])}
+        if _prod_pick and _known_ids and _prod_pick not in _known_ids:
+            return "stale", {"pool": list(getattr(state, "candidate_variants", None) or [])}
+        if _prod_pick and _known_ids and product_repo is not None and _prod_pick in _known_ids:
             try:
                 _pdoc = await product_repo.get_by_id(_prod_pick)
             except Exception:
@@ -393,7 +414,11 @@ async def _resolve_pending_selection(
             return "none", None
     if option_id and not selected_variant_sku and pending_now != "product":
         selected_variant_sku = option_id
-    if clarification_id and clarification_id != stored_clar_id and not _has_custom:
+    _has_pick = bool(
+        selected_variant_sku or selected_storage or selected_color
+        or selected_product_id or option_id or clarification_id
+    )
+    if _has_pick and (clarification_id or "") != (stored_clar_id or "") and not _has_custom:
         return "stale", {"pool": list(getattr(state, "candidate_variants", None) or [])}
     if pending_now == "qty" and not any(
         (selected_variant_sku, selected_storage, selected_color,
@@ -406,13 +431,26 @@ async def _resolve_pending_selection(
         ):
             return "none", None
     if custom_input and str(custom_input).strip():
-        raw_query = f"{raw_query} {str(custom_input).strip()}"
+        _custom_text = str(custom_input).strip()
+        if _custom_text.lower() not in (raw_query or "").lower():
+            raw_query = f"{raw_query} {_custom_text}"
         try:
             from services.context_assembly.extractor import extract as _extract_custom
             entities = _extract_custom(raw_query)
         except Exception:
             pass
     cands = list(getattr(state, "candidate_variants", None) or [])
+    _pending_pool_skus = {
+        str(v.get("option_id") or v.get("variant_sku") or "").upper()
+        for v in cands if isinstance(v, dict)
+    }
+    _pending_pool_skus.discard("")
+    if pending_now != "product":
+        if selected_product_id:
+            return "stale", {"pool": list(cands)}
+        _explicit_sku = str(selected_variant_sku or option_id or "").strip().upper()
+        if _explicit_sku and _pending_pool_skus and _explicit_sku not in _pending_pool_skus:
+            return "stale", {"pool": list(cands)}
     # Reload the pinned product's variants when a prior turn cleared candidates.
     if not cands and product_repo is not None:
         _active_pid = str(getattr(state, "active_product_id", None) or "")
@@ -5227,21 +5265,23 @@ async def _run_ask_pipeline(
             "assistant:",
         ],
     )
-    # Validator gating: only turns without price/policy/stock figures
-    # stream live; pricing/policy/warranty/stock stay gated until validate_answer.
+    # Dot-2: all LLM deltas stay gated until validate_answer passes,
+    # so `final` never overwrites shown text. Verified-chunk streaming
+    # is not implemented yet.
     _needs_full_validation = (
         intent_pricing or in_pending_pricing_session
         or IntentKind.POLICY in entities.intents
         or IntentKind.WARRANTY in entities.intents
         or IntentKind.STOCK in entities.intents
     )
-    _allow_live_delta = not _needs_full_validation
+    _allow_live_delta = False
     _streamed_parts: list[str] = []
     _stream_prompt_tokens: Any = None
     _stream_completion_tokens: Any = None
     _stream_ttft_ms: Any = None
     _stream_model_used: Any = None
     _stream_error: str | None = None
+    _stream_truncated: bool = False
     yield {"type": "citations", "items": []}
     async for _ev in llm_gateway.ask_stream(_stream_req):
         assert isinstance(_ev, LLMStreamEvent)
@@ -5255,18 +5295,19 @@ async def _run_ask_pipeline(
             _stream_ttft_ms = _ev.ttft_ms
             _stream_model_used = _ev.model_used or llm_gateway.model_label(None)
             _stream_error = _ev.error_class
+            _stream_truncated = bool(getattr(_ev, "truncated", False))
             break
     _streamed_answer = "".join(_streamed_parts)
-    if _stream_error is not None or not _streamed_answer.strip():
+    if _stream_error is not None or _stream_truncated or not _streamed_answer.strip():
         from services.llm_gateway import LLMResult as _LLMResult
         llm_result = _LLMResult(
             ok=False, answer=None,
             prompt_tokens=None, completion_tokens=None, total_tokens=None,
             ttft_ms=_stream_ttft_ms,
             total_latency_ms=int((time.perf_counter() - t_start) * 1000),
-            truncated=False,
+            truncated=bool(_stream_truncated),
             model_used=_stream_model_used or llm_gateway.model_label(None),
-            error_class=_stream_error or "empty",
+            error_class=_stream_error or ("truncated" if _stream_truncated else "empty"),
         )
     else:
         from services.llm_gateway import LLMResult as _LLMResult

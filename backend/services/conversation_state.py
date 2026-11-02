@@ -383,14 +383,7 @@ async def resolve_followup(
     if not text:
         return out
 
-    if state.pending_clarification == "qty" or (
-        state.confirmed_variant_sku
-        and re.fullmatch(
-            r"\s*\d{1,4}\s*(chiếc|cái|bộ|máy|sp|con)?\s*[.?]*\s*",
-            text,
-            re.IGNORECASE,
-        )
-    ):
+    if state.pending_clarification == "qty":
         m_qty = re.search(r"\d{1,4}", text)
         if m_qty:
             try:

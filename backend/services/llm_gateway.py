@@ -56,6 +56,7 @@ class LLMStreamEvent:
     ttft_ms: Optional[int] = None
     model_used: str = ""
     error_class: Optional[str] = None
+    truncated: bool = False
 
 
 @dataclass
@@ -407,6 +408,7 @@ class LLMGateway:
                             error_class="http",
                         )
                         return
+                    saw_done = False
                     async for data in _parse_ollama_chat_stream(res):
                         content = ((data.get("message") or {}).get("content")) or ""
                         if content:
@@ -418,6 +420,7 @@ class LLMGateway:
                                 model_used=self.model_label(model),
                             )
                         if data.get("done"):
+                            saw_done = True
                             yield LLMStreamEvent(
                                 done=True,
                                 prompt_tokens=data.get("prompt_eval_count")
@@ -428,6 +431,15 @@ class LLMGateway:
                                 model_used=self.model_label(model),
                             )
                             return
+                    if not saw_done:
+                        # Upstream EOF without done:true: partial output only.
+                        yield LLMStreamEvent(
+                            done=True, ttft_ms=ttft_ms,
+                            model_used=self.model_label(model),
+                            error_class="truncated",
+                            truncated=True,
+                        )
+                        return
         except asyncio.CancelledError:
             raise
         except httpx.TimeoutException:
@@ -442,10 +454,6 @@ class LLMGateway:
                 error_class="connect",
             )
             return
-        # EOF without done:true — still terminate the SSE turn.
-        yield LLMStreamEvent(
-            done=True, ttft_ms=ttft_ms, model_used=self.model_label(model),
-        )
 
 
     def _make_client(self, timeout: float) -> httpx.AsyncClient:
