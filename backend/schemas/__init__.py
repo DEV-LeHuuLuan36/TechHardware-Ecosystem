@@ -554,6 +554,10 @@ class AssistantAskResponse(BaseModel):
     corrected_fields: list[dict[str, Any]] | None = None
     conversation_id: str | None = None
     needs_clarification: dict[str, Any] | None = None
+    stream_mode: str | None = None
+    stream_branch: str | None = None
+    first_delta_ms: int | None = None
+    ollama_done_ms: int | None = None
 
     model_config = ConfigDict(exclude_none=True)
 

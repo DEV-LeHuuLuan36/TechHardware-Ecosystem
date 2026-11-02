@@ -94,6 +94,10 @@ export interface AssistantAskResponse {
   corrected_fields?: CorrectedField[] | null;
   /** Echoes the conversation_id used. FE must persist and reuse on next turn. */
   conversation_id?: string | null;
+  stream_mode?: string | null;
+  stream_branch?: string | null;
+  first_delta_ms?: number | null;
+  ollama_done_ms?: number | null;
   /** Set when the assistant asks the user to choose a variant (storage/color).
    *  When present the FE should render a chooser instead of showing ``answer``. */
   needs_clarification?: {

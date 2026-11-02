@@ -73,6 +73,10 @@ type ChatTurn =
       /** Mongo message id, present on restored assistant turns so the
        *  feedback buttons still target the right answer. */
       message_id?: string | null;
+      /** Branch B progressive display: full verified text, visible prefix. */
+      progressiveFull?: string | null;
+      progressiveShown?: number;
+      progressiveDone?: boolean;
     }
   | {
       kind: 'content' | 'marketing';
@@ -386,6 +390,44 @@ export const Assistant: React.FC = () => {
   /** True while an IME (Vietnamese Telex / English) is composing - Enter
    *  must insert a newline instead of submitting until composition ends. */
   const composingRef = useRef(false);
+  /** Branch B progressive timers per turn; cleared on unmount/new chat. */
+  const progressiveTimers = useRef(new Map<number, number>());
+  const clearProgressiveTurn = useCallback((idx: number) => {
+    const timer = progressiveTimers.current.get(idx);
+    if (timer) {
+      window.clearInterval(timer);
+      progressiveTimers.current.delete(idx);
+    }
+  }, []);
+  const showAllProgressiveTurn = useCallback((idx: number) => {
+    const timer = progressiveTimers.current.get(idx);
+    if (timer) {
+      window.clearInterval(timer);
+      progressiveTimers.current.delete(idx);
+    }
+    setTurns((prev) => {
+      const next = [...prev];
+      const cur = next[idx];
+      if (!cur || cur.kind !== 'qa' || cur.role !== 'assistant') return prev;
+      const full = cur.progressiveFull || cur.content || '';
+      next[idx] = { ...cur, content: full, progressiveShown: full.length, progressiveDone: true };
+      return next;
+    });
+  }, []);
+  const stopProgressiveTurn = useCallback((idx: number) => {
+    const timer = progressiveTimers.current.get(idx);
+    if (timer) {
+      window.clearInterval(timer);
+      progressiveTimers.current.delete(idx);
+    }
+    setTurns((prev) => {
+      const next = [...prev];
+      const cur = next[idx];
+      if (!cur || cur.kind !== 'qa' || cur.role !== 'assistant') return prev;
+      next[idx] = { ...cur, progressiveDone: true };
+      return next;
+    });
+  }, []);
 
   // App-level slot: keeps the QA request alive across route navigation.
   // Content/Marketing runs use the dedicated content/marketing slots.
@@ -495,6 +537,8 @@ export const Assistant: React.FC = () => {
     setError(null);
     setConversationId(null);
     setClarificationData(null);
+    progressiveTimers.current.forEach((timer) => window.clearInterval(timer));
+    progressiveTimers.current.clear();
     setClarCustomOpen(false);
     setClarCustomText('');
     setSuggestionNonce((n) => n + 1);
@@ -646,6 +690,8 @@ export const Assistant: React.FC = () => {
       } catch {
         // Slot already settled — nothing to release.
       }
+      progressiveTimers.current.forEach((timer) => window.clearInterval(timer));
+      progressiveTimers.current.clear();
     };
   }, []);
 
@@ -711,6 +757,55 @@ export const Assistant: React.FC = () => {
       settled = true;
       fn();
     };
+    let streamBranch: string | null = null;
+    const startProgressive = (idx: number | null, full: string, data: AssistantAskResponse, enriched: AssistantCitation[]) => {
+      if (idx == null) return;
+      const text = full || '';
+      const isShort = text.length <= 120 && !text.includes('\n');
+      if (isShort) {
+        setTurns((prev) => {
+          const next = [...prev];
+          if (idx == null || !next[idx]) return prev;
+          const cur = next[idx];
+          if (cur.kind !== 'qa' || cur.role !== 'assistant') return prev;
+          next[idx] = { kind: 'qa', role: 'assistant', content: text, data, citations: enriched, progressiveDone: true };
+          return next;
+        });
+        return;
+      }
+      setTurns((prev) => {
+        const next = [...prev];
+        if (idx == null || !next[idx]) return prev;
+        const cur = next[idx];
+        if (cur.kind !== 'qa' || cur.role !== 'assistant') return prev;
+        next[idx] = { kind: 'qa', role: 'assistant', content: '', data, citations: enriched, progressiveFull: text, progressiveShown: 0, progressiveDone: false };
+        return next;
+      });
+      clearProgressiveTurn(idx);
+      const step = Math.max(24, Math.ceil(text.length / 60));
+      const timer = window.setInterval(() => {
+        if (runStore.getSlot(slotKey).request !== requestSnapshot) {
+          window.clearInterval(timer);
+          progressiveTimers.current.delete(idx);
+          return;
+        }
+        setTurns((prev) => {
+          const next = [...prev];
+          const cur = next[idx];
+          if (!cur || cur.kind !== 'qa' || cur.role !== 'assistant') return prev;
+          const fullText = cur.progressiveFull || text;
+          const shown = Math.min(fullText.length, (cur.progressiveShown || 0) + step);
+          const done = shown >= fullText.length;
+          next[idx] = { ...cur, content: fullText.slice(0, shown), progressiveShown: shown, progressiveDone: done };
+          if (done) {
+            window.clearInterval(timer);
+            progressiveTimers.current.delete(idx);
+          }
+          return next;
+        });
+      }, 40);
+      progressiveTimers.current.set(idx, timer);
+    };
     try {
       const data = (await assistantAPI.askStream(
         {
@@ -723,6 +818,9 @@ export const Assistant: React.FC = () => {
         },
         {
           signal: started.abortController.signal,
+          onStreamMeta: (meta: { branch?: string }) => {
+            if (meta?.branch) streamBranch = meta.branch;
+          },
           onDelta: (delta: string) => {
             if (!delta) return;
             if (runStore.getSlot(slotKey).request !== requestSnapshot) return;
@@ -766,20 +864,27 @@ export const Assistant: React.FC = () => {
       };
       finishSlot(() => actions.finish(RUN_SLOT_KEYS.assistant, result));
       const idx = assistantIdxRef.idx;
-      setTurns((prev) => {
-        const next = [...prev];
-        if (idx == null || !next[idx]) return prev;
-        const cur = next[idx];
-        if (cur.kind !== 'qa' || cur.role !== 'assistant') return prev;
-        next[idx] = {
-          kind: 'qa',
-          role: 'assistant',
-          content: data.answer,
-          data,
-          citations: enriched,
-        };
-        return next;
-      });
+      const branch = (data as any)?.stream_branch || streamBranch || null;
+      if (branch === 'B') {
+        startProgressive(idx, data.answer || '', data as AssistantAskResponse, enriched);
+      } else {
+        if (idx != null) clearProgressiveTurn(idx);
+        setTurns((prev) => {
+          const next = [...prev];
+          if (idx == null || !next[idx]) return prev;
+          const cur = next[idx];
+          if (cur.kind !== 'qa' || cur.role !== 'assistant') return prev;
+          next[idx] = {
+            kind: 'qa',
+            role: 'assistant',
+            content: data.answer,
+            data,
+            citations: enriched,
+            progressiveDone: true,
+          };
+          return next;
+        });
+      }
     } catch (e: any) {
       if (e?.code === 'ERR_CANCELED' || e?.name === 'CanceledError' || e?.name === 'AbortError') {
         // Stop keeps what already streamed; drop only an empty placeholder.
@@ -1525,6 +1630,28 @@ export const Assistant: React.FC = () => {
                         <span className="text-[11px] text-th-danger-text">{t('assistant.feedbackFailed')}</span>
                       )}
                       </div>
+                    )}
+
+                    {/* Branch B progressive display: pause or reveal the verified text. */}
+                    {turn.kind === 'qa' && turn.role === 'assistant' && turn.progressiveFull && !turn.progressiveDone && (
+                      <>
+                        <button
+                          type="button"
+                          data-testid="progressive-stop"
+                          onClick={() => stopProgressiveTurn(idx)}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-medium transition-colors cursor-pointer bg-transparent hover:bg-th-surface-2 border-th-border-strong text-th-text-muted hover:text-th-text"
+                        >
+                          {t('assistant.stopProgressive', 'Dừng')}
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="progressive-show-all"
+                          onClick={() => showAllProgressiveTurn(idx)}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-medium transition-colors cursor-pointer bg-transparent hover:bg-th-surface-2 border-th-border-strong text-th-text-muted hover:text-th-text"
+                        >
+                          {t('assistant.showAllProgressive', 'Hiện toàn bộ')}
+                        </button>
+                      </>
                     )}
 
                     {/* Source arrow. Hidden for answers that carry no

@@ -195,6 +195,7 @@ export const assistantAPI = {
       onCitations?: (items: unknown[]) => void;
       onStatus?: (phase: string) => void;
       onDelta?: (delta: string) => void;
+      onStreamMeta?: (meta: { mode?: string; branch?: string; first_delta_ms?: number | null; ollama_done_ms?: number | null; emitted_chars?: number }) => void;
     },
   ): Promise<any> => {
     const token =
@@ -258,6 +259,8 @@ export const assistantAPI = {
         } else if (typeof (payload as any).text === 'string' && (payload as any).text) {
           options?.onDelta?.((payload as any).text);
         }
+      } else if (event === 'stream_meta') {
+        options?.onStreamMeta?.(payload || {});
       } else if (event === 'final') {
         finalResponse = payload.response || payload;
       } else if (event === 'error') {

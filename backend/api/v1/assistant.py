@@ -1515,6 +1515,10 @@ def _response_to_envelope_dict(response: Any) -> dict[str, Any]:
     dumped.pop("context_build_id", None)
     outcome = dumped.pop("outcome", None)
     dumped["status"] = _status_from_outcome(outcome or "OK")
+    # Deterministic / early-return finals carry no stream_meta frames,
+    # so default them to branch B (post-validation progressive display).
+    dumped.setdefault("stream_mode", "gated_full")
+    dumped.setdefault("stream_branch", "B")
     return dumped
 
 
@@ -2667,6 +2671,8 @@ async def _run_ask_pipeline(
             warnings=warnings or ["deterministic_answer"],
             needs_clarification=needs_clar,
             conversation_id=conversation_id,
+            stream_mode="gated_full",
+            stream_branch="B",
         )
         mid = await _persist_message(
             user=user, payload=payload, response=resp,
@@ -5265,17 +5271,55 @@ async def _run_ask_pipeline(
             "assistant:",
         ],
     )
-    # Dot-2: all LLM deltas stay gated until validate_answer passes,
-    # so `final` never overwrites shown text. Verified-chunk streaming
-    # is not implemented yet.
+    # Dot-2 branch split: A emits verified units early, B gates all
+    # deltas until the full validator passes. No silent overwrite.
     _needs_full_validation = (
         intent_pricing or in_pending_pricing_session
         or IntentKind.POLICY in entities.intents
         or IntentKind.WARRANTY in entities.intents
         or IntentKind.STOCK in entities.intents
     )
-    _allow_live_delta = False
+    from services.streaming_validator import (
+        StreamCheckContext as _StreamCheckContext,
+        check_unit as _check_unit,
+        corrected_prefix_matches as _prefix_matches,
+        extract_complete_units as _split_units,
+    )
+    _stream_f_block = _extract_f_block(build.C or "")
+    if _grounded_supplement:
+        _sup_text = "\n".join(
+            t.strip() for t in _grounded_supplement if t and t.strip()
+        ).strip()
+        if _sup_text:
+            _stream_f_block = f"{_stream_f_block}\n{_sup_text}".strip()
+    _stream_pricing = list(getattr(build, "F_pricing_results", []) or [])
+    _target_ids: list[str] = []
+    try:
+        _pid = str((primary_product or {}).get("id") or (primary_product or {}).get("_id") or "")
+        if _pid:
+            _target_ids = [_pid]
+    except Exception:
+        _target_ids = []
+    _target_skus: list[str] = []
+    try:
+        if variant_resolution.resolved and (variant_resolution.variant or {}).get("variant_sku"):
+            _target_skus = [str((variant_resolution.variant or {}).get("variant_sku") or "")]
+    except Exception:
+        _target_skus = []
+    _stream_ctx = _StreamCheckContext(
+        build=build,
+        f_block_text=_stream_f_block,
+        pricing_results=_stream_pricing,
+        target_product_ids=_target_ids,
+        target_variant_skus=_target_skus,
+    )
+    _allow_live_delta = not _needs_full_validation
+    _stream_mode = "gated_full" if _needs_full_validation else "verified_delta"
     _streamed_parts: list[str] = []
+    _verify_buffer = ""
+    _emitted_parts: list[str] = []
+    _stream_start = time.perf_counter()
+    _first_delta_ms: int | None = None
     _stream_prompt_tokens: Any = None
     _stream_completion_tokens: Any = None
     _stream_ttft_ms: Any = None
@@ -5283,12 +5327,31 @@ async def _run_ask_pipeline(
     _stream_error: str | None = None
     _stream_truncated: bool = False
     yield {"type": "citations", "items": []}
+    yield {
+        "type": "stream_meta",
+        "mode": _stream_mode,
+        "branch": "A" if _allow_live_delta else "B",
+    }
+    _ollama_done_ms: int | None = None
     async for _ev in llm_gateway.ask_stream(_stream_req):
         assert isinstance(_ev, LLMStreamEvent)
         if _ev.delta:
             _streamed_parts.append(_ev.delta)
             if _allow_live_delta:
-                yield {"type": "delta", "delta": _ev.delta}
+                _verify_buffer += _ev.delta
+                _units, _verify_buffer = _split_units(_verify_buffer)
+                for _u in _units:
+                    try:
+                        _status, _text, _reason = _check_unit(_u, _stream_ctx)
+                    except Exception:
+                        continue
+                    if _status in ("PASS", "CORRECTED") and (_text or "").strip():
+                        if _first_delta_ms is None:
+                            _first_delta_ms = int(
+                                (time.perf_counter() - _stream_start) * 1000
+                            )
+                        _emitted_parts.append(_text)
+                        yield {"type": "delta", "delta": _text}
         if _ev.done:
             _stream_prompt_tokens = _ev.prompt_tokens
             _stream_completion_tokens = _ev.completion_tokens
@@ -5296,7 +5359,27 @@ async def _run_ask_pipeline(
             _stream_model_used = _ev.model_used or llm_gateway.model_label(None)
             _stream_error = _ev.error_class
             _stream_truncated = bool(getattr(_ev, "truncated", False))
+            _ollama_done_ms = int((time.perf_counter() - _stream_start) * 1000)
             break
+    if _allow_live_delta and (_verify_buffer or "").strip() and _stream_error is None:
+        try:
+            _status, _text, _reason = _check_unit(_verify_buffer, _stream_ctx)
+        except Exception:
+            _status, _text = "HOLD", ""
+        if _status in ("PASS", "CORRECTED") and (_text or "").strip():
+            if _first_delta_ms is None:
+                _first_delta_ms = int((time.perf_counter() - _stream_start) * 1000)
+            _emitted_parts.append(_text)
+            yield {"type": "delta", "delta": _text}
+        _verify_buffer = ""
+    _emitted_prefix = "".join(_emitted_parts)
+    yield {
+        "type": "stream_meta",
+        "mode": _stream_mode,
+        "first_delta_ms": _first_delta_ms,
+        "ollama_done_ms": _ollama_done_ms,
+        "emitted_chars": len(_emitted_prefix),
+    }
     _streamed_answer = "".join(_streamed_parts)
     if _stream_error is not None or _stream_truncated or not _streamed_answer.strip():
         from services.llm_gateway import LLMResult as _LLMResult
@@ -5388,8 +5471,28 @@ async def _run_ask_pipeline(
         response_outcome: str = _validator_to_contract.get(
             validation.outcome, validation.outcome
         )
+        _final_answer = validation.corrected_answer or ""
+        _final_warnings = list(validation.warnings)
+        if _emitted_prefix:
+            if validation.outcome == "FALLBACK" or not _prefix_matches(
+                _final_answer, _emitted_prefix
+            ):
+                _final_answer = (
+                    f"{_emitted_prefix}\n\n[Lưu ý: hệ thống dừng phần tiếp theo "
+                    "vì chưa kiểm chứng đủ; nội dung đã hiện giữ nguyên.]"
+                )
+                response_outcome = "FALLBACK"
+                _final_warnings = [
+                    *_final_warnings,
+                    "stream_prefix_conflict:shown_text_kept_validator_remainder_held",
+                ]
+                logger.warning(
+                    "[assistant] stream prefix conflict: kept %d shown chars, "
+                    "held validator remainder (outcome=%s).",
+                    len(_emitted_prefix), validation.outcome,
+                )
         ok_resp = AssistantAskResponse(
-            answer=validation.corrected_answer or "",
+            answer=_final_answer,
             citations=citations,
             context_build_id=str(build.id or "unknown"),
             outcome=response_outcome,
@@ -5400,10 +5503,14 @@ async def _run_ask_pipeline(
             completion_tokens=llm_result.completion_tokens,
             ttft_ms=llm_result.ttft_ms,
             model_used=llm_result.model_used,
-            warnings=list(validation.warnings),
+            warnings=_final_warnings,
             recommended_products=recommended_products,
             corrected_fields=corrected_fields,
             conversation_id=conversation_id,
+            stream_mode=_stream_mode,
+            stream_branch=("A" if _allow_live_delta else "B"),
+            first_delta_ms=_first_delta_ms,
+            ollama_done_ms=_ollama_done_ms,
         )
         message_id = await _persist_message(
             user=user, payload=payload, response=ok_resp,
@@ -5669,6 +5776,8 @@ async def assistant_ask_stream(
             for opt in ("outcome", "mode", "warnings", "snapshot_version"):
                 if opt in existing and existing[opt] is not None:
                     replayed[opt] = existing[opt]
+            replayed.setdefault("stream_mode", "gated_full")
+            replayed.setdefault("stream_branch", "B")
             yield _sse_frame("final", {
                 "request_id": request_id,
                 "response": replayed,
@@ -5745,6 +5854,7 @@ async def assistant_ask_stream(
                     envelope = _response_to_envelope_dict(response)
                     envelope.setdefault("request_id", request_id)
                     envelope.setdefault("status", "OK")
+                    envelope.setdefault("done", True)
                     if hasattr(response, "message_id"):
                         envelope.setdefault("message_id", response.message_id)
                     if hasattr(response, "conversation_id"):
