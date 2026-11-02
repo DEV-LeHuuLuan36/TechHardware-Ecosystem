@@ -213,6 +213,8 @@ async def restore_conversation(
                 citations=list(r.get("citations") or []),
                 feedback_rating=(r.get("feedback") or {}).get("rating"),
                 created_at=r.get("created_at"),
+                stream_conflict=r.get("stream_conflict"),
+                verified_alternative=r.get("verified_alternative"),
             ))
         elif role == "user":
             turns.append(ConversationTurn(

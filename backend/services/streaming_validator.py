@@ -282,27 +282,45 @@ __all__ = [
     "extract_complete_units",
     "remainder_negates_prefix",
     "resolve_stream_final",
+    "verified_replacement_for",
+    "STREAM_RETRACTED_LABEL",
     "STREAM_FALLBACK_NOTICE",
     "STREAM_MISMATCH_NOTICE",
     "STREAM_NEGATION_NOTICE",
+    "STREAM_REPLACEMENT_LABEL",
 ]
 
 
+STREAM_RETRACTED_LABEL = (
+    "Nội dung chưa được xác minh — không dùng để tư vấn."
+)
+STREAM_REPLACEMENT_LABEL = "Đáp án thay thế đã kiểm chứng"
 STREAM_FALLBACK_NOTICE = (
-    "[Lưu ý: hệ thống chưa kiểm chứng đủ toàn bộ đáp án nên dừng "
-    "phần tiếp theo; nội dung đã hiện giữ nguyên để đối chiếu, "
-    "không coi là đáp án đã xác minh.]"
+    "Hệ thống chưa kiểm chứng đủ toàn bộ đáp án nên dừng phần "
+    "tiếp theo; phần đã hiện bên trên chỉ để đối chiếu."
 )
 STREAM_MISMATCH_NOTICE = (
-    "[Lưu ý: đáp án sau kiểm tra toàn bộ khác với phần đã hiện; "
-    "phần đã hiện giữ nguyên để đối chiếu, phần tiếp theo được giữ "
-    "lại để kiểm tra thêm.]"
+    "Đáp án sau kiểm tra toàn bộ khác với phần đã hiện; phần đã "
+    "hiện bên trên chỉ để đối chiếu, xem đáp án thay thế đã "
+    "kiểm chứng bên dưới."
 )
 STREAM_NEGATION_NOTICE = (
-    "[Lưu ý: phần kiểm tra bổ sung có nội dung phủ định/điều chỉnh "
-    "phần đã hiện; phần đã hiện giữ nguyên để đối chiếu, không coi "
-    "phần đã hiện là kết luận cuối.]"
+    "Phần kiểm tra bổ sung có nội dung phủ định/điều chỉnh phần đã "
+    "hiện; phần đã hiện bên trên chỉ để đối chiếu, không coi là "
+    "kết luận cuối."
 )
+
+
+def verified_replacement_for(
+    conflict: str, validator_outcome: str, validator_answer: str
+) -> str | None:
+    """Return verified replacement for mismatch only, else None."""
+    answer = (validator_answer or "").strip()
+    if not answer or validator_outcome == "FALLBACK":
+        return None
+    if conflict == "prefix_mismatch":
+        return answer
+    return None
 
 
 def resolve_stream_final(
@@ -311,13 +329,14 @@ def resolve_stream_final(
     validator_answer: str,
     validator_warnings: Sequence[str] | None = None,
 ) -> tuple[str, str, list[str]]:
-    """Resolve display text; keep audit answer untouched on conflict."""
+    """Resolve display text; retracted prefix stays labeled, never effective."""
     warnings = list(validator_warnings or [])
     if not emitted_prefix:
         return validator_answer, "none", []
     if validator_outcome == "FALLBACK":
+        display = f"{emitted_prefix}\n\n[{STREAM_RETRACTED_LABEL}]\n{STREAM_FALLBACK_NOTICE}"
         return (
-            f"{emitted_prefix}\n\n{STREAM_FALLBACK_NOTICE}",
+            display,
             "fallback",
             [
                 *warnings,
@@ -326,8 +345,9 @@ def resolve_stream_final(
             ],
         )
     if not corrected_prefix_matches(validator_answer, emitted_prefix):
+        display = f"{emitted_prefix}\n\n[{STREAM_RETRACTED_LABEL}]\n{STREAM_MISMATCH_NOTICE}"
         return (
-            f"{emitted_prefix}\n\n{STREAM_MISMATCH_NOTICE}",
+            display,
             "prefix_mismatch",
             [
                 *warnings,
@@ -335,8 +355,9 @@ def resolve_stream_final(
             ],
         )
     if remainder_negates_prefix(validator_answer, emitted_prefix):
+        display = f"{emitted_prefix}\n\n[{STREAM_RETRACTED_LABEL}]\n{STREAM_NEGATION_NOTICE}"
         return (
-            f"{emitted_prefix}\n\n{STREAM_NEGATION_NOTICE}",
+            display,
             "suffix_negation",
             [
                 *warnings,

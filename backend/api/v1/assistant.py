@@ -1384,6 +1384,8 @@ async def _persist_message(
             "model_used": response.model_used,
             "warnings": list(response.warnings or []),
             "corrected_fields": response.corrected_fields or [],
+            "stream_conflict": getattr(response, "stream_conflict", None),
+            "verified_alternative": getattr(response, "verified_alternative", None),
             "feedback": None,
             "request_id": (getattr(payload, "request_id", None) or None),
         }
@@ -5285,6 +5287,7 @@ async def _run_ask_pipeline(
         extract_complete_units as _split_units,
         remainder_negates_prefix as _suffix_negates,
         resolve_stream_final as _resolve_stream_final,
+        verified_replacement_for as _verified_replacement_for,
     )
     _stream_f_block = _extract_f_block(build.C or "")
     if _grounded_supplement:
@@ -5486,6 +5489,7 @@ async def _run_ask_pipeline(
         _final_answer = validation.corrected_answer or ""
         _final_warnings = list(validation.warnings)
         _stream_conflict: str | None = None
+        _verified_alternative: str | None = None
         if _emitted_prefix:
             _final_answer, _stream_conflict, _extra = _resolve_stream_final(
                 _emitted_prefix,
@@ -5496,6 +5500,11 @@ async def _run_ask_pipeline(
             if _stream_conflict != "none":
                 response_outcome = "FALLBACK"
                 _final_warnings = list(_extra)
+                _verified_alternative = _verified_replacement_for(
+                    _stream_conflict,
+                    validation.outcome,
+                    validation.corrected_answer or "",
+                )
                 logger.warning(
                     "[assistant] stream conflict %s: kept %d shown chars, "
                     "held validator remainder (outcome=%s).",
@@ -5539,6 +5548,8 @@ async def _run_ask_pipeline(
             stream_branch=("A" if _allow_live_delta else "B"),
             first_delta_ms=_first_delta_ms,
             ollama_done_ms=_ollama_done_ms,
+            stream_conflict=(_stream_conflict if _stream_conflict not in (None, "none") else None),
+            verified_alternative=_verified_alternative,
         )
         message_id = await _persist_message(
             user=user, payload=payload, response=ok_resp,
@@ -5674,6 +5685,8 @@ async def assistant_ask(
             conversation_id=(
                 existing.get("conversation_id") or conversation_id or ""
             ) or None,
+            stream_conflict=existing.get("stream_conflict"),
+            verified_alternative=existing.get("verified_alternative"),
         )
         return replayed
 
@@ -5801,7 +5814,7 @@ async def assistant_ask_stream(
                 "message_id": raw_msg_id,
                 "request_id": request_id,
             }
-            for opt in ("outcome", "mode", "warnings", "snapshot_version"):
+            for opt in ("outcome", "mode", "warnings", "snapshot_version", "stream_conflict", "verified_alternative"):
                 if opt in existing and existing[opt] is not None:
                     replayed[opt] = existing[opt]
             replayed.setdefault("stream_mode", "gated_full")

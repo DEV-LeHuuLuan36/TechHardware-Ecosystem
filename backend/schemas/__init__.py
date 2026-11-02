@@ -558,6 +558,8 @@ class AssistantAskResponse(BaseModel):
     stream_branch: str | None = None
     first_delta_ms: int | None = None
     ollama_done_ms: int | None = None
+    stream_conflict: str | None = None
+    verified_alternative: str | None = None
 
     model_config = ConfigDict(exclude_none=True)
 

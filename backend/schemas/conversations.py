@@ -97,6 +97,8 @@ class ConversationTurn(BaseModel):
     draft_kind: Optional[str] = None
     draft_tone: Optional[str] = None
     draft_generated: str = ""
+    stream_conflict: Optional[str] = None
+    verified_alternative: Optional[str] = None
 
 
 class ConversationStatePayload(BaseModel):

@@ -319,6 +319,29 @@ function contentTypeLabelKey(t: ContentType): string {
   return 'assistant.typeCustomerReply';
 }
 
+const STREAM_RETRACTED_LABEL = 'Nội dung chưa được xác minh — không dùng để tư vấn';
+const STREAM_REPLACEMENT_LABEL = 'Đáp án thay thế đã kiểm chứng';
+
+// Split "prefix\n\n[retracted]\nnotice" into shown prefix and notice.
+function splitConflictDisplay(content: string): { prefix: string; notice: string } {
+  const marker = `[${STREAM_RETRACTED_LABEL}]`;
+  const at = content.indexOf(marker);
+  if (at < 0) return { prefix: content, notice: '' };
+  return {
+    prefix: content.slice(0, at).trim(),
+    notice: content.slice(at + marker.length).trim(),
+  };
+}
+
+// Copy uses the effective answer; retracted text never copies alone.
+function conflictCopyText(content: string, replacement?: string | null): string {
+  const cleanReplacement = (replacement || '').trim();
+  if (cleanReplacement) return markdownToPlainText(cleanReplacement);
+  const { prefix } = splitConflictDisplay(content);
+  const cleanPrefix = markdownToPlainText(prefix || content);
+  return `[${STREAM_RETRACTED_LABEL}]\n${cleanPrefix}`;
+}
+
 export const Assistant: React.FC = () => {
   const { t } = useTranslation();
   const { hasRole } = useAuth();
@@ -580,6 +603,7 @@ export const Assistant: React.FC = () => {
             outcome?: string | null; mode?: string | null;
             draft_id?: string | null; draft_kind?: string | null;
             draft_tone?: string | null; draft_generated?: string;
+            stream_conflict?: string | null; verified_alternative?: string | null;
           }>;
           state?: {
             pending_clarification?: string | null;
@@ -620,6 +644,18 @@ export const Assistant: React.FC = () => {
                   role: 'assistant',
                   content: t.text,
                   message_id: t.message_id,
+                  data: {
+                    answer: t.text,
+                    citations: [],
+                    context_build_id: 'restored',
+                    outcome: (t.outcome as any) || 'OK',
+                    mode: (t.mode as any) || 'FALLBACK',
+                    snapshot_version: 1,
+                    latency_ms: 0,
+                    warnings: [],
+                    stream_conflict: t.stream_conflict || null,
+                    verified_alternative: t.verified_alternative || null,
+                  } as AssistantAskResponse,
                 }
           ) as ChatTurn;
         });
@@ -1514,6 +1550,38 @@ export const Assistant: React.FC = () => {
                     onChange={(e) => updateDraft(idx, e.target.value)}
                     placeholder={t('assistant.draftPlaceholder')}
                   />
+                ) : turn.kind === 'qa' && turn.role === 'assistant' && turn.data?.stream_conflict ? (
+                  <div className="space-y-3">
+                    <div
+                      data-testid="stream-conflict-retracted"
+                      className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 opacity-80"
+                    >
+                      <div className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-amber-300">
+                        {STREAM_RETRACTED_LABEL}
+                      </div>
+                      <div className="whitespace-pre-line text-[14px] text-th-text-muted line-through">
+                        {splitConflictDisplay(turn.content).prefix}
+                      </div>
+                      {splitConflictDisplay(turn.content).notice && (
+                        <div className="mt-2 text-[12px] text-amber-200/90">
+                          {splitConflictDisplay(turn.content).notice}
+                        </div>
+                      )}
+                    </div>
+                    {turn.data?.verified_alternative && (
+                      <div
+                        data-testid="stream-conflict-replacement"
+                        className="rounded-xl border border-emerald-500/40 bg-emerald-500/10 p-3"
+                      >
+                        <div className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-emerald-300">
+                          {STREAM_REPLACEMENT_LABEL}
+                        </div>
+                        <div className="whitespace-pre-line text-[15px] text-th-text">
+                          {turn.data.verified_alternative}
+                        </div>
+                      </div>
+                    )}
+                  </div>
                 ) : (
                   <div className="whitespace-pre-line">
                     {/* A draft renders contentFinal, so a saved Sales edit
@@ -1535,13 +1603,16 @@ export const Assistant: React.FC = () => {
                     {/* Action row: Copy -> Helpful -> Not helpful, then the
                         draft-only and context-only controls. */}
                     {(() => {
-                      // Copy only once the answer is complete:
-                      //   - QA: has content, or a finalized NO_DATA banner.
-                      //   - Content / marketing: has final content and is
-                      //     not currently saving or editing.
+                      // Copy uses the effective answer: verified replacement
+                      // wins; retracted text never copies alone.
                       let copyText: string | null = null;
                       if (turn.kind === 'qa') {
-                        if (turn.content) copyText = turn.content;
+                        if (turn.data?.stream_conflict) {
+                          copyText = conflictCopyText(
+                            turn.content,
+                            turn.data?.verified_alternative,
+                          );
+                        } else if (turn.content) copyText = turn.content;
                         else if (turn.data?.outcome === 'NO_DATA' && !isRunning) {
                           copyText = t('noData.title');
                         }

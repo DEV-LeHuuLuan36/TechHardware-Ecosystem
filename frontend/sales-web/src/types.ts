@@ -98,6 +98,8 @@ export interface AssistantAskResponse {
   stream_branch?: string | null;
   first_delta_ms?: number | null;
   ollama_done_ms?: number | null;
+  stream_conflict?: string | null;
+  verified_alternative?: string | null;
   /** Set when the assistant asks the user to choose a variant (storage/color).
    *  When present the FE should render a chooser instead of showing ``answer``. */
   needs_clarification?: {

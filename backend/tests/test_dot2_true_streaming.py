@@ -7,6 +7,8 @@ from services.streaming_validator import (
     STREAM_FALLBACK_NOTICE,
     STREAM_MISMATCH_NOTICE,
     STREAM_NEGATION_NOTICE,
+    STREAM_REPLACEMENT_LABEL,
+    STREAM_RETRACTED_LABEL,
     StreamCheckContext,
     check_unit,
     corrected_prefix_matches,
@@ -14,6 +16,7 @@ from services.streaming_validator import (
     partition_in_order,
     remainder_negates_prefix,
     resolve_stream_final,
+    verified_replacement_for,
 )
 
 
@@ -168,7 +171,9 @@ class TestPrefixConflict:
         assert kind == "fallback"
         assert display.startswith("Gia tot. ")
         assert STREAM_FALLBACK_NOTICE in display
+        assert STREAM_RETRACTED_LABEL in display
         assert "F-block verbatim" not in display
+        assert verified_replacement_for("fallback", "FALLBACK", "F-block verbatim") is None
         assert any("fallback" in w for w in warnings)
 
     def test_mismatch_keeps_prefix_with_notice(self):
@@ -179,6 +184,9 @@ class TestPrefixConflict:
         assert display.startswith("abc")
         assert "XYZ" not in display
         assert STREAM_MISMATCH_NOTICE in display
+        assert STREAM_RETRACTED_LABEL in display
+        assert verified_replacement_for("prefix_mismatch", "CORRECTED", "XYZ") == "XYZ"
+        assert verified_replacement_for("prefix_mismatch", "FALLBACK", "XYZ") is None
         assert any("prefix_mismatch" in w for w in warnings)
 
     def test_suffix_negation_flagged_not_silently_appended(self):
@@ -191,7 +199,9 @@ class TestPrefixConflict:
         assert kind == "suffix_negation"
         assert display.startswith(prefix)
         assert STREAM_NEGATION_NOTICE in display
+        assert STREAM_RETRACTED_LABEL in display
         assert "khong ap dung" not in display
+        assert verified_replacement_for("suffix_negation", "CORRECTED", final) is None
         assert any("suffix_negates" in w for w in warnings)
 
     def test_clean_match_returns_validator_answer(self):
