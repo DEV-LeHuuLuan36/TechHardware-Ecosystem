@@ -1,5 +1,5 @@
 from fastapi import APIRouter, Depends, HTTPException, status
-from typing import List
+from typing import List, Optional
 from datetime import datetime
 
 from core.database import get_database
@@ -19,6 +19,35 @@ router = APIRouter(prefix="/users", tags=["users"])
 
                                                               
 _ADMIN_ONLY = [Depends(require_role(Role.SYSTEM_ADMIN))]
+
+
+async def _resolve_manager(manager_username: Optional[str]) -> Optional[str]:
+    """Validate the direct-manager link used for team-scoped visibility.
+
+    The manager must exist and hold the ``SALES_MANAGER`` role. An
+    empty value means "no team" and is stored as ``None``.
+    """
+    if manager_username is None:
+        return None
+    name = normalize_username(manager_username)
+    if not name:
+        return None
+    db = get_database()
+    manager = await db["users"].find_one({"username": name})
+    if manager is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Manager {manager_username!r} does not exist.",
+        )
+    if manager.get("role") != Role.SALES_MANAGER.value:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                f"Manager {manager_username!r} must hold the "
+                f"{Role.SALES_MANAGER.value} role."
+            ),
+        )
+    return name
 
 
 @router.get("/", response_model=List[UserResponse], dependencies=[Depends(require_role(Role.SYSTEM_ADMIN))])
@@ -64,6 +93,8 @@ async def create_user(payload: UserCreateByAdmin):
             detail="Username or email already registered",
         )
 
+    manager_username = await _resolve_manager(payload.manager_username)
+
     user_dict = {
         "username": normalised_username,
         "email": payload.email,
@@ -72,6 +103,7 @@ async def create_user(payload: UserCreateByAdmin):
         "role": payload.role,
         "is_admin": payload.role == Role.SYSTEM_ADMIN.value,
         "is_active": payload.is_active,
+        "manager_username": manager_username,
         "created_at": datetime.utcnow(),
     }
     res = await db["users"].insert_one(user_dict)
@@ -117,6 +149,14 @@ async def update_user_role(
     }
     if payload.is_active is not None:
         update_fields["is_active"] = payload.is_active
+    if payload.manager_username is not None:
+        manager = await _resolve_manager(payload.manager_username)
+        if manager == target.get("username"):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="An account cannot report to itself.",
+            )
+        update_fields["manager_username"] = manager
 
     await db["users"].update_one({"_id": oid}, {"$set": update_fields})
     updated = await db["users"].find_one({"_id": oid})

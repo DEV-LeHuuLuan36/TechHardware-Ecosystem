@@ -22,6 +22,7 @@ class UserResponse(UserBase):
     id: str
     is_active: bool = True
     created_at: datetime | None = None
+    manager_username: str | None = None
 
 class Token(BaseModel):
     access_token: str
@@ -41,11 +42,19 @@ class UserCreateByAdmin(BaseModel):
     password: str = Field(..., min_length=8)
     role: str = Field(..., description="One of SALES, PRODUCT_ADMIN, SALES_MANAGER, SYSTEM_ADMIN")
     is_active: bool = True
+    manager_username: str | None = Field(
+        default=None,
+        description="Username of the direct manager (SALES_MANAGER).",
+    )
 
 class UserUpdateRole(BaseModel):
     """Admin updates another user's role."""
     role: str = Field(..., description="One of SALES, PRODUCT_ADMIN, SALES_MANAGER, SYSTEM_ADMIN")
     is_active: bool | None = None
+    manager_username: str | None = Field(
+        default=None,
+        description="Username of the direct manager (SALES_MANAGER).",
+    )
 
                                                                
                                                           

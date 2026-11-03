@@ -74,20 +74,60 @@ class DiffReport:
         return added - removed
 
     @property
+    def products_added_count(self) -> int:
+        return sum(len(p.added) for p in self.products)
+
+    @property
+    def products_removed_count(self) -> int:
+        return sum(len(p.removed) for p in self.products)
+
+    @property
     def guides_count_delta(self) -> int:
         return len(self.guides.added) - len(self.guides.removed)
+
+    @property
+    def guides_added_count(self) -> int:
+        return len(self.guides.added)
+
+    @property
+    def guides_removed_count(self) -> int:
+        return len(self.guides.removed)
 
     @property
     def policies_count_delta(self) -> int:
         return len(self.policies.added) - len(self.policies.removed)
 
     @property
+    def policies_added_count(self) -> int:
+        return len(self.policies.added)
+
+    @property
+    def policies_removed_count(self) -> int:
+        return len(self.policies.removed)
+
+    @property
     def discount_tier_count_delta(self) -> int:
         return len(self.discount_tiers.added) - len(self.discount_tiers.removed)
 
     @property
+    def discount_tiers_added_count(self) -> int:
+        return len(self.discount_tiers.added)
+
+    @property
+    def discount_tiers_removed_count(self) -> int:
+        return len(self.discount_tiers.removed)
+
+    @property
     def combos_count_delta(self) -> int:
         return len(self.combos.added) - len(self.combos.removed)
+
+    @property
+    def combos_added_count(self) -> int:
+        return len(self.combos.added)
+
+    @property
+    def combos_removed_count(self) -> int:
+        return len(self.combos.removed)
 
 
 

@@ -129,6 +129,9 @@
     "warrantyTypeChinhHang": "Chính hãng",
     "warrantyTypeNhapKhau": "Nhập khẩu",
     "editTitle": "Sửa",
+    "editLockedBadge": "Khóa",
+    "editLockedBySession": "Sản phẩm thuộc phiên bản dữ liệu đã duyệt — phải nạp phiên DOCX mới để thay đổi.",
+    "editNotAllowed": "Vai trò của bạn không được sửa sản phẩm trực tiếp.",
     "deleteTitle": "Không thể xoá từ giao diện — quản lý qua phiên DOCX",
     "deleteConfirm": "Bạn có chắc muốn xoá sản phẩm này?",
     "deleteFailed": "Xoá thất bại",
@@ -674,7 +677,23 @@
     "filePickerTooManySessions": "Chỉ chọn một file phiên",
     "filePickerStatusLine": "File phiên: {session} · Tài liệu đính kèm: {attach}",
     "filePickerPendingDetect": "Đang phát hiện file phiên…",
-    "filePickerDetectError": "Không phân tích được {name}: {reason}"
+    "filePickerDetectError": "Không phân tích được {name}: {reason}",
+    "mySessionsTitle": "Phiên của tôi",
+    "mySessionsRefresh": "Làm mới",
+    "mySessionsEmpty": "Bạn chưa nạp phiên bản nào.",
+    "mySessionsError": "Không tải được danh sách phiên của bạn.",
+    "mySessionsMeta": "Người nạp: {{uploader}} · Thời điểm: {{at}}",
+    "mySessionsRejectReason": "Lý do bị từ chối: {{reason}}",
+    "resubmit": "Gửi lại để duyệt",
+    "resubmitError": "Gửi lại để duyệt thất bại.",
+    "status": {
+      "pending": "Chờ duyệt",
+      "approved": "Đã duyệt",
+      "rejected": "Bị từ chối",
+      "current": "Đang sử dụng",
+      "superseded": "Đã thay thế",
+      "unknown": "Không rõ"
+    }
   },
   "approvalQueueSession": {
     "empty": "Không có phiên bản nào chờ duyệt.",
@@ -689,6 +708,10 @@
     "diffPolicies": "Chính sách: +{{add}} / -{{remove}}",
     "diffTiers": "Bậc chiết khấu: +{{add}} / -{{remove}}",
     "diffCombos": "Combo: +{{add}} / -{{remove}}",
+    "changedLabel": "Dòng thay đổi ({{count}} nhóm sản phẩm)",
+    "errorsLabel": "Lỗi khi đọc tệp ({{count}})",
+    "warningsLabel": "Cảnh báo khi đọc tệp ({{count}})",
+    "diffError": "Không tải được khác biệt của phiên bản.",
     "rejectModalTitle": "Từ chối phiên bản #{{no}}",
     "rejectModalReason": "Lý do từ chối (bắt buộc)",
     "selfBlocked": "Bạn là người tải phiên bản này — không thể tự duyệt."

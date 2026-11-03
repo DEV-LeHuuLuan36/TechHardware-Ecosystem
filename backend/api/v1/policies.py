@@ -28,11 +28,17 @@ router = APIRouter(prefix="/policies", tags=["policies"])
 
 
 def _policy_admin() -> Any:
+    """Roles allowed to author a pricing draft."""
     return require_role(Role.PRODUCT_ADMIN, Role.SYSTEM_ADMIN)
 
 
-def _sales_approver() -> Any:
-    return require_role(Role.SALES_MANAGER, Role.SYSTEM_ADMIN)
+def _policy_approver() -> Any:
+    """Roles allowed to decide on a submitted pricing draft.
+
+    Mirrors the DOCX session rule: a reviewer may approve or reject,
+    and BR-02 blocks the author from approving their own draft.
+    """
+    return require_role(Role.PRODUCT_ADMIN, Role.SALES_MANAGER, Role.SYSTEM_ADMIN)
 
 
 def _parse_dt(value: Optional[str]) -> Optional[datetime]:
@@ -128,7 +134,7 @@ async def submit_price_list(
 async def approve_price_list(
     policy_id: str,
     payload: PolicyDecision,
-    actor: dict = Depends(_sales_approver()),
+    actor: dict = Depends(_policy_approver()),
 ):
     if payload.decision not in ("approve", "reject"):
         raise HTTPException(400, "decision must be 'approve' or 'reject'")
@@ -137,6 +143,7 @@ async def approve_price_list(
             raise HTTPException(400, "note is required when rejecting")
     updated = await policy_service.approve_price_list(
         policy_id=policy_id,
+        decision=payload.decision,
         note=payload.note,
         actor=actor,
     )
@@ -150,7 +157,7 @@ async def approve_price_list(
 async def expire_price_list(
     policy_id: str,
     payload: PolicyExpireRequest,
-    actor: dict = Depends(_sales_approver()),
+    actor: dict = Depends(_policy_approver()),
 ):
     return PriceListResponse(
         **await policy_service.expire_price_list(
@@ -269,7 +276,7 @@ async def submit_discount_policy(
 async def decide_discount_policy(
     policy_id: str,
     payload: PolicyDecision,
-    actor: dict = Depends(_sales_approver()),
+    actor: dict = Depends(_policy_approver()),
 ):
     if payload.decision not in ("approve", "reject"):
         raise HTTPException(400, "decision must be 'approve' or 'reject'")
@@ -295,7 +302,7 @@ async def decide_discount_policy(
 async def expire_discount_policy(
     policy_id: str,
     payload: PolicyExpireRequest,
-    actor: dict = Depends(_sales_approver()),
+    actor: dict = Depends(_policy_approver()),
 ):
     return DiscountPolicyResponse(
         **await policy_service.expire_discount_policy(
@@ -353,7 +360,7 @@ async def get_active_policy(
 
 @router.get("/pending")
 async def list_pending(
-    actor: dict = Depends(_sales_approver()),
+    actor: dict = Depends(_policy_approver()),
 ):
     """Combined PendingApproval queue for PriceLists and DiscountPolicies."""
     items = await policy_service.list_pending_for_approval()

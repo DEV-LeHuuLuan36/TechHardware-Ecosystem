@@ -129,6 +129,9 @@
     "warrantyTypeChinhHang": "Official",
     "warrantyTypeNhapKhau": "Imported",
     "editTitle": "Edit",
+    "editLockedBadge": "Locked",
+    "editLockedBySession": "This product comes from an approved data session — publish a new DOCX session to change it.",
+    "editNotAllowed": "Your role cannot edit products directly.",
     "deleteTitle": "Removal is disabled in UI — manage via DOCX session",
     "deleteConfirm": "Delete this product?",
     "deleteFailed": "Delete failed",
@@ -674,7 +677,23 @@
     "filePickerTooManySessions": "Pick only one session file",
     "filePickerStatusLine": "Session: {session} · Attachments: {attach}",
     "filePickerPendingDetect": "Detecting session file…",
-    "filePickerDetectError": "Could not analyse {name}: {reason}"
+    "filePickerDetectError": "Could not analyse {name}: {reason}",
+    "mySessionsTitle": "My sessions",
+    "mySessionsRefresh": "Refresh",
+    "mySessionsEmpty": "You have not uploaded any data version yet.",
+    "mySessionsError": "Could not load your sessions.",
+    "mySessionsMeta": "Uploaded by: {{uploader}} · At: {{at}}",
+    "mySessionsRejectReason": "Rejection reason: {{reason}}",
+    "resubmit": "Resubmit for review",
+    "resubmitError": "Resubmission failed.",
+    "status": {
+      "pending": "Pending review",
+      "approved": "Approved",
+      "rejected": "Rejected",
+      "current": "In use",
+      "superseded": "Superseded",
+      "unknown": "Unknown"
+    }
   },
   "approvalQueueSession": {
     "empty": "No pending sessions.",
@@ -689,6 +708,10 @@
     "diffPolicies": "Policies: +{{add}} / -{{remove}}",
     "diffTiers": "Tiers: +{{add}} / -{{remove}}",
     "diffCombos": "Combos: +{{add}} / -{{remove}}",
+    "changedLabel": "Changed rows ({{count}} product groups)",
+    "errorsLabel": "File parse errors ({{count}})",
+    "warningsLabel": "File parse warnings ({{count}})",
+    "diffError": "Could not load the session diff.",
     "rejectModalTitle": "Reject session #{{no}}",
     "rejectModalReason": "Reason (required)",
     "selfBlocked": "You uploaded this session — self-approval is not allowed."

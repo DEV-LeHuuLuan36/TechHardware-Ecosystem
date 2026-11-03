@@ -12,11 +12,11 @@ from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, s
 
 from core.config import settings
 from core.rbac import Role, require_role
-from core.security import get_current_user
 from repositories.documents import (
     document_repo,
     document_version_repo,
     approval_record_repo,
+    audit_log_repo,
 )
 from bson import ObjectId as _oid
 from schemas import (
@@ -33,6 +33,11 @@ from services.knowledge import knowledge_service
 
 router = APIRouter(prefix="/documents", tags=["documents"])
 
+#: Roles allowed to read the document library. Sales accounts use the
+#: assistant and the approved knowledge only — they never browse the
+#: review pipeline.
+_DOCUMENT_READERS = (Role.PRODUCT_ADMIN, Role.SALES_MANAGER, Role.SYSTEM_ADMIN)
+
 
                                                       
 ALLOWED_EXTENSIONS = frozenset({"txt", "md", "pdf", "docx"})
@@ -48,7 +53,7 @@ def _is_allowed_extension(filename: str) -> bool:
 @router.get("/", response_model=List[DocumentResponse])
 async def list_documents(
     group_id: Optional[str] = None,
-    _user: dict[str, Any] = Depends(get_current_user),
+    _user: dict[str, Any] = Depends(require_role(*_DOCUMENT_READERS)),
 ):
     if group_id:
         docs = await document_repo.get_by_group(group_id)
@@ -95,7 +100,7 @@ async def list_documents(
 @router.get("/{doc_id}", response_model=DocumentResponse)
 async def get_document(
     doc_id: str,
-    _user: dict[str, Any] = Depends(get_current_user),
+    _user: dict[str, Any] = Depends(require_role(*_DOCUMENT_READERS)),
 ):
     doc = await document_repo.get_by_id(doc_id)
     if not doc:
@@ -106,7 +111,7 @@ async def get_document(
 @router.get("/{doc_id}/versions", response_model=List[DocumentVersionResponse])
 async def list_versions(
     doc_id: str,
-    _user: dict[str, Any] = Depends(get_current_user),
+    _user: dict[str, Any] = Depends(require_role(*_DOCUMENT_READERS)),
 ):
     if not await document_repo.get_by_id(doc_id):
         raise HTTPException(404, "Document not found")
@@ -121,7 +126,7 @@ async def list_versions(
 async def get_version(
     doc_id: str,
     version_id: str,
-    _user: dict[str, Any] = Depends(get_current_user),
+    _user: dict[str, Any] = Depends(require_role(*_DOCUMENT_READERS)),
 ):
     version = await document_version_repo.get_one(doc_id, version_id)
     if not version:
@@ -137,7 +142,7 @@ async def get_version_diff(
     doc_id: str,
     v1_no: int,
     v2_no: int,
-    _user: dict[str, Any] = Depends(get_current_user),
+    _user: dict[str, Any] = Depends(require_role(*_DOCUMENT_READERS)),
 ):
     diff = await document_lifecycle_service.get_diff(
         document_id=doc_id, v1_no=v1_no, v2_no=v2_no
@@ -150,7 +155,7 @@ async def get_version_diff(
 )
 async def list_approval_records(
     doc_id: str,
-    _user: dict[str, Any] = Depends(get_current_user),
+    _user: dict[str, Any] = Depends(require_role(*_DOCUMENT_READERS)),
 ):
     if not await document_repo.get_by_id(doc_id):
         raise HTTPException(404, "Document not found")
@@ -300,7 +305,7 @@ async def expire_version(
 @router.delete("/{doc_id}")
 async def delete_document(
     doc_id: str,
-    actor: dict = Depends(get_current_user),
+    actor: dict = Depends(require_role(Role.PRODUCT_ADMIN, Role.SYSTEM_ADMIN)),
 ):
     """Delete a document; blocked while any version is Approved."""
 
@@ -342,6 +347,19 @@ async def delete_document(
     await document_version_repo.collection.delete_many({"document_id": doc["_id"]})
     await approval_record_repo.collection.delete_many({"document_id": doc["_id"]})
     await document_repo.delete(doc_id)
+
+    await audit_log_repo.create({
+        "actor_username": actor.get("username", ""),
+        "actor_role": actor.get("role", ""),
+        "action": "document.delete",
+        "target_type": "document",
+        "target_id": str(doc_id),
+        "details": {
+            "title": doc.get("title"),
+            "deleted_versions": len(versions),
+        },
+        "created_at": datetime.utcnow(),
+    })
 
     try:
         from services.ai import ai_service

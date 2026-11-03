@@ -15,6 +15,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import StreamingResponse
 
+from core.rbac_team import can_access_message
 from core.security import get_current_user
 from middleware.rate_limit import rate_limit_assistant_dep
 from repositories.context_builds import context_build_repo
@@ -7334,6 +7335,11 @@ async def get_message_citations(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="message_not_found",
         )
+    if not await can_access_message(row, user):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="not_owner",
+        )
 
     raw_citations = row.get("citations") or []
     citations: list[AssistantCitation] = []
@@ -7375,10 +7381,9 @@ async def submit_message_feedback(
     A second submission supersedes the first but keeps the prior vote
     in the stored history. Pass ``rating: null`` (or omit it) to clear
     the existing feedback — used by the FE when the user un-clicks a
-    thumbs button. The endpoint always belongs to the message's owner;
-    cross-user writes are not supported (we re-use the message-lookup
-    gate from the history list, so SALES can only rate their own
-    messages and SALES_MANAGER / SYSTEM_ADMIN can rate any).
+    thumbs button. The message must be inside the caller's scope:
+    Sales rates its own answers, a Sales Manager may also rate their
+    team's, System Admin may rate any.
     """
     existing = await messages_repo.get_by_id(message_id)
     if not existing:
@@ -7386,14 +7391,11 @@ async def submit_message_feedback(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="message_not_found",
         )
-    if user.get("role") == "SALES":
-        owner_id = str(existing.get("user_id") or "")
-        caller_id = str(user.get("id") or user.get("_id") or "")
-        if owner_id and caller_id and owner_id != caller_id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="not_owner",
-            )
+    if not await can_access_message(existing, user):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="not_owner",
+        )
     try:
         await messages_repo.set_feedback(
             message_id,
@@ -7428,14 +7430,11 @@ async def message_feedback_history(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="message_not_found",
         )
-    if user.get("role") == "SALES":
-        owner_id = str(existing.get("user_id") or "")
-        caller_id = str(user.get("id") or user.get("_id") or "")
-        if owner_id and caller_id and owner_id != caller_id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="not_owner",
-            )
+    if not await can_access_message(existing, user):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="not_owner",
+        )
     fb = existing.get("feedback") or {}
     at_value = fb.get("at")
     return {

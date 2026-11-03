@@ -151,3 +151,7 @@ data/
 # Những file/folder này được tạo ra trong các phiên dev nhưng
 # không thuộc phạm vi deploy production.
 backend/HANDOFF_AGENT3.md
+
+# Log của các tiến trình uvicorn chạy cục bộ
+backend/.uvicorn_*.log
+backend/.uvicorn_*.err

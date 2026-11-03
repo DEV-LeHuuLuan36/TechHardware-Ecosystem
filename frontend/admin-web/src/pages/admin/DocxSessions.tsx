@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Upload,
   FileText,
@@ -6,11 +6,15 @@ import {
   CheckCircle2,
   RefreshCw,
   X,
+  History,
+  Send,
+  Clock,
 } from 'lucide-react';
 import {
   docxSessionsAPI,
   DocxPreviewResponse,
   DocxClassifyFile,
+  DocxSessionSummary,
   downloadFile,
   getErrorMessage,
   getErrorCategory,
@@ -33,11 +37,15 @@ import { canDo } from '../../permissions';
  * Roles:
  * - SALES_MANAGER + SYSTEM_ADMIN: full upload + submit + preview.
  * - PRODUCT_ADMIN: read-only (template + current session download).
+ *
+ * "Phiên của tôi" lists the sessions the caller uploaded together with
+ * their status and, for a rejected one, the reason the reviewer gave.
  */
 export const DocxSessions: React.FC = () => {
   const { t } = useTranslation();
   const { user } = useAuth();
   const canUpload = canDo(user?.role, 'docxSessions', 'upload');
+  const canResubmit = canDo(user?.role, 'docxSessions', 'resubmit');
 
   const [sessionName, setSessionName] = useState('');
   const [files, setFiles] = useState<File[]>([]);
@@ -52,12 +60,50 @@ export const DocxSessions: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const [submittedNo, setSubmittedNo] = useState<number | null>(null);
 
+  const [mySessions, setMySessions] = useState<DocxSessionSummary[]>([]);
+  const [mySessionsLoading, setMySessionsLoading] = useState(false);
+  const [mySessionsError, setMySessionsError] = useState<string | null>(null);
+  const [resubmittingId, setResubmittingId] = useState<string | null>(null);
+
   const MAX_FILES = 11;
   const MAX_BYTES = 10 * 1024 * 1024;
   const ALLOWED_EXT = ['.pdf', '.docx', '.txt', '.md'];
 
   const sessionEntry = classify?.find((c) => c.role === 'session') ?? null;
   const attachEntries = classify?.filter((c) => c.role !== 'session') ?? [];
+
+  const loadMySessions = useCallback(async () => {
+    setMySessionsLoading(true);
+    setMySessionsError(null);
+    try {
+      const { data } = await docxSessionsAPI.list();
+      const rows = data || [];
+      setMySessions(
+        user?.username ? rows.filter((s) => s.uploaded_by === user.username) : rows,
+      );
+    } catch (e: any) {
+      setMySessionsError(getErrorMessage(e, t('docxSessions.mySessionsError')));
+    } finally {
+      setMySessionsLoading(false);
+    }
+  }, [t, user?.username]);
+
+  useEffect(() => {
+    loadMySessions();
+  }, [loadMySessions]);
+
+  const handleResubmit = async (id: string) => {
+    setResubmittingId(id);
+    setError(null);
+    try {
+      await docxSessionsAPI.resubmit(id);
+      await loadMySessions();
+    } catch (e: any) {
+      setError(getErrorMessage(e, t('docxSessions.resubmitError')));
+    } finally {
+      setResubmittingId(null);
+    }
+  };
 
   const handlePick = async (picked: File[]) => {
     setPreview(null);
@@ -152,6 +198,7 @@ export const DocxSessions: React.FC = () => {
         setClassify(null);
         setSessionName('');
         if (inputRef.current) inputRef.current.value = '';
+        await loadMySessions();
       } else {
         setError(getErrorMessage(data, t('docxSessions.submitError')));
       }
@@ -352,6 +399,83 @@ export const DocxSessions: React.FC = () => {
         )}
       </div>
 
+      {canUpload && (
+        <div className="rounded-lg bg-slate-900/40 border border-slate-700 p-4 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-sm font-semibold text-slate-100">
+              {t('docxSessions.mySessionsTitle')}
+            </h3>
+            <button
+              type="button"
+              onClick={loadMySessions}
+              className="inline-flex items-center gap-1 text-[11px] text-slate-400 hover:text-cyan-300"
+            >
+              <RefreshCw size={12} className={mySessionsLoading ? 'animate-spin' : ''} />
+              {t('docxSessions.mySessionsRefresh')}
+            </button>
+          </div>
+
+          {mySessionsError && (
+            <p className="text-rose-400 text-[11px]">{mySessionsError}</p>
+          )}
+          {!mySessionsError && mySessions.length === 0 && !mySessionsLoading && (
+            <p className="text-[11px] text-slate-500">{t('docxSessions.mySessionsEmpty')}</p>
+          )}
+          {mySessions.length > 0 && (
+            <ul className="space-y-2">
+              {mySessions.map((s) => (
+                <li
+                  key={s.id}
+                  className="rounded border border-slate-700 bg-slate-900/60 px-3 py-2 space-y-1"
+                >
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-xs font-medium text-slate-100">
+                      #{s.session_no} · {s.session_name || s.filename}
+                    </span>
+                    <span
+                      className={
+                        'text-[10px] font-bold px-1.5 py-0.5 rounded border ' +
+                        sessionStatusClass(s.status)
+                      }
+                    >
+                      {t(`docxSessions.status.${statusKey(s.status)}`)}
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-slate-400">
+                    {t('docxSessions.mySessionsMeta', {
+                      uploader: s.uploaded_by,
+                      at: formatDateTime(s.uploaded_at),
+                    })}
+                  </div>
+                  {s.status === 'Rejected' && s.rejection_reason && (
+                    <p className="text-[11px] text-rose-300">
+                      {t('docxSessions.mySessionsRejectReason', {
+                        reason: s.rejection_reason,
+                      })}
+                    </p>
+                  )}
+                  {canResubmit && s.status === 'Rejected' && (
+                    <button
+                      type="button"
+                      onClick={() => handleResubmit(s.id)}
+                      disabled={resubmittingId === s.id}
+                      className="inline-flex items-center gap-1 rounded-md bg-amber-600 hover:bg-amber-500 disabled:bg-slate-700 text-white text-[11px] font-medium px-3 py-1.5"
+                    >
+                      {resubmittingId === s.id ? (
+                        <RefreshCw size={12} className="animate-spin" />
+                      ) : (
+                        <Send size={12} />
+                      )}
+                      {t('docxSessions.resubmit')}
+                    </button>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+
       {error && (
         <div className="rounded-md bg-rose-500/10 border border-rose-500/40 px-4 py-3 text-sm text-rose-300">
           <AlertCircle className="inline mr-2" size={16} /> {error}
@@ -490,6 +614,45 @@ export const DocxSessions: React.FC = () => {
     </div>
   );
 };
+
+/** Maps a backend session status to a stable i18n key suffix. */
+function statusKey(status: string): string {
+  switch (status) {
+    case 'PendingApproval':
+      return 'pending';
+    case 'Approved':
+      return 'approved';
+    case 'Rejected':
+      return 'rejected';
+    case 'Current':
+      return 'current';
+    case 'Superseded':
+      return 'superseded';
+    default:
+      return 'unknown';
+  }
+}
+
+function sessionStatusClass(status: string): string {
+  switch (status) {
+    case 'Approved':
+    case 'Current':
+      return 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30';
+    case 'PendingApproval':
+      return 'bg-amber-500/15 text-amber-300 border-amber-500/30';
+    case 'Rejected':
+      return 'bg-rose-500/15 text-rose-300 border-rose-500/30';
+    default:
+      return 'bg-slate-700/40 text-slate-300 border-slate-600';
+  }
+}
+
+function formatDateTime(value: string | null): string {
+  if (!value) return '—';
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return value;
+  return d.toLocaleString('vi-VN');
+}
 
 const DocxStat: React.FC<{ label: string; value: number }> = ({ label, value }) => (
   <div className="rounded bg-slate-800/60 p-2">

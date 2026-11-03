@@ -11,6 +11,7 @@ export type Capability =
   | 'submitForApproval'
   | 'approve'
   | 'reject'
+  | 'resubmit'
   | 'rebuild'
   | 'manageUsers'
   | 'manageAiConfig';
@@ -28,15 +29,25 @@ const SM = ROLE.SALES_MANAGER;
 
 const ALL_ADMIN: Role[] = [SYS, PA, SM];
 
+/**
+ * Mirrors the backend matrix in `backend/core/rbac.py` and
+ * `docs/rbac/RBAC_PERMISSION_MATRIX.md`. The backend is authoritative —
+ * this map only decides what the portal shows.
+ */
 export const PAGE_ACCESS: Record<string, PageAccess> = {
   dashboard:     { view: ALL_ADMIN },
-  products:      { view: ALL_ADMIN, actions: { edit: [SYS, PA] } },
+  products:      { view: ALL_ADMIN, actions: { edit: [SYS, PA], create: [SYS, PA] } },
   categories:    { view: ALL_ADMIN, actions: { create: [SYS, PA], edit: [SYS, PA], delete: [SYS] } },
-  pricing:       { view: ALL_ADMIN, actions: { create: [SYS, PA], edit: [SYS, PA] } },
-  docxSessions:  { view: ALL_ADMIN, actions: { upload: [SYS, SM] } },
+  pricing:       { view: ALL_ADMIN, actions: { create: [SYS, PA], edit: [SYS, PA], approve: [SYS, PA, SM], reject: [SYS, PA, SM] } },
+  // Nạp phiên bản dữ liệu: Sales Manager nạp và gửi duyệt, System Admin
+  // có toàn quyền quản trị. Product Admin không nạp (403).
+  docxSessions:  { view: ALL_ADMIN, actions: { upload: [SYS, SM], submitForApproval: [SYS, SM], resubmit: [SYS, SM] } },
   ingestion:     { view: [SYS] },
-  documentsQueue:{ view: [SYS, PA, SM], actions: { approve: [SYS, PA], reject: [SYS, PA] } },
-  documents:     { view: ALL_ADMIN, actions: { create: [SYS, PA], edit: [SYS, PA] } },
+  // Hàng chờ duyệt: Product Admin duyệt/từ chối, System Admin toàn quyền.
+  // Sales Manager không thấy hàng chờ — họ theo dõi phiên của mình ở
+  // trang "Nạp phiên bản dữ liệu".
+  documentsQueue:{ view: [SYS, PA], actions: { approve: [SYS, PA], reject: [SYS, PA] } },
+  documents:     { view: ALL_ADMIN, actions: { create: [SYS, PA], edit: [SYS, PA], delete: [SYS, PA] } },
   knowledge:     { view: ALL_ADMIN, actions: { rebuild: [SYS, PA] } },
   aiSettings:    { view: [SYS] },
   quality:       { view: [SYS, SM] },

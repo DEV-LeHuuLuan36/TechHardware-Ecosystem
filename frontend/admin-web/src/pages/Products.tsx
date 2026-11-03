@@ -9,12 +9,15 @@ import {
   Wrench,
   Image as ImageIcon,
   Layers,
+  Lock,
 } from 'lucide-react';
 import {
   productsAPI, categoriesAPI, ingestionAPI,
   getErrorMessage,
 } from '../services/api';
 import { useTranslation } from '../context/I18nContext';
+import { useAuth } from '../context/AuthContext';
+import { canDo } from '../permissions';
 import { formatVND, productImageUrl } from '../utils/format';
 
 
@@ -72,6 +75,15 @@ function totalStock(p: AdminProduct): number {
   return p.variants.reduce((sum, v) => sum + (v.stock_qty || 0), 0);
 }
 
+/** True when the row was written by an approved DOCX session.
+ *
+ * Such rows are locked in the API (409 PRODUCT_MANAGED_BY_SESSION) so the
+ * catalogue can only change through a reviewed session.
+ */
+function isSessionManaged(p: AdminProduct): boolean {
+  return !!p.current_session_id;
+}
+
 function priceRangeLabel(p: AdminProduct): string {
   const prices = (p.variants || []).map((v) => Number(v.price) || 0);
   if (prices.length === 0) return '—';
@@ -97,6 +109,9 @@ function mapToSpecs(obj: Record<string, string>): ProductSpec[] {
 
 export const Products: React.FC = () => {
   const { t } = useTranslation();
+  const { user } = useAuth();
+  const canCreate = canDo(user?.role, 'products', 'create');
+  const canEdit = canDo(user?.role, 'products', 'edit');
   const [products, setProducts] = useState<AdminProduct[]>([]);
   const [totalProducts, setTotalProducts] = useState(0);
   const [currentSessionId, setCurrentSessionId] = useState<string | null>(null);
@@ -454,12 +469,14 @@ export const Products: React.FC = () => {
           <p className="text-xs text-slate-400 mt-1">{t('products.subtitle')}</p>
         </div>
 
-        <button
-          onClick={handleOpenAdd}
-          className="flex items-center gap-2 px-4 py-2.5 bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold rounded-xl shadow-lg transition-colors cursor-pointer"
-        >
-          <Plus className="w-4 h-4" /> {t('products.addNew')}
-        </button>
+        {canCreate && (
+          <button
+            onClick={handleOpenAdd}
+            className="flex items-center gap-2 px-4 py-2.5 bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold rounded-xl shadow-lg transition-colors cursor-pointer"
+          >
+            <Plus className="w-4 h-4" /> {t('products.addNew')}
+          </button>
+        )}
       </div>
 
       {}
@@ -638,13 +655,29 @@ export const Products: React.FC = () => {
                         )}
                       </td>
                       <td className="p-4 text-right">
-                        <button
-                          onClick={() => handleOpenEdit(p)}
-                          className="p-1.5 rounded-lg text-slate-400 hover:text-cyan-400 hover:bg-slate-800 transition-colors"
-                          title={t('products.editTitle')}
-                        >
-                          <Edit2 className="w-4 h-4" />
-                        </button>
+                        {!canEdit ? (
+                          <span
+                            className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800/50 px-2 py-1 text-[10px] font-medium text-slate-400"
+                            title={t('products.editNotAllowed')}
+                          >
+                            <Lock size={12} /> {t('products.editLockedBadge')}
+                          </span>
+                        ) : isSessionManaged(p) ? (
+                          <span
+                            className="inline-flex items-center gap-1 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-[10px] font-medium text-amber-300"
+                            title={t('products.editLockedBySession')}
+                          >
+                            <Lock size={12} /> {t('products.editLockedBadge')}
+                          </span>
+                        ) : (
+                          <button
+                            onClick={() => handleOpenEdit(p)}
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-cyan-400 hover:bg-slate-800 transition-colors"
+                            title={t('products.editTitle')}
+                          >
+                            <Edit2 className="w-4 h-4" />
+                          </button>
+                        )}
                       </td>
                     </tr>
                     {expanded && (p.variants?.length || 0) > 1 && (

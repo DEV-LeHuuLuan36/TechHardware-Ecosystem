@@ -9,7 +9,9 @@ Endpoints:
 - ``POST   /api/v1/docx-sessions``           — upload the file AND
   create a PendingApproval session in one step. Same RBAC as above.
 
-- ``GET    /api/v1/docx-sessions``           — list all sessions (history).
+- ``GET    /api/v1/docx-sessions``           — list the sessions the
+  caller may see (own uploads for Sales Manager, the review queue for
+  Product Admin, all for System Admin).
 
 - ``GET    /api/v1/docx-sessions/current``   — current active session.
 
@@ -46,10 +48,15 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
 from fastapi.responses import FileResponse, Response
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from core.config import settings
 from core.rbac import Role, require_role
+from core.rbac_sessions import (
+    can_view_pending,
+    can_view_session,
+    scope_sessions,
+)
 from services.docx_versions import (
     CatalogueData,
     ExporterDocCatalogue,
@@ -442,6 +449,8 @@ async def submit_docx_session(
                 sha256=_file_sha256(saved),
                 session_name=session_name,
                 actor=actor,
+                errors=[e.to_dict() for e in result.errors],
+                warnings=list(result.warnings),
             )
         except SessionError as exc:
             _raise_session_error(exc)
@@ -459,12 +468,12 @@ async def submit_docx_session(
 
 @router.get("")
 async def list_docx_sessions(
-    _user: dict = Depends(require_role(
+    user: dict = Depends(require_role(
         Role.SALES_MANAGER, Role.PRODUCT_ADMIN, Role.SYSTEM_ADMIN
     )),
 ) -> List[Dict[str, Any]]:
     rows = await docx_session_service.list_sessions()
-    return [_serialize_session(r) for r in rows]
+    return [_serialize_session(r) for r in scope_sessions(rows, user)]
 
 
 @router.get("/current")
@@ -489,7 +498,7 @@ async def get_current_docx_session(
 
 @router.get("/pending")
 async def get_pending_docx_session(
-    _user: dict = Depends(require_role(
+    user: dict = Depends(require_role(
         Role.SALES_MANAGER, Role.PRODUCT_ADMIN, Role.SYSTEM_ADMIN
     )),
 ) -> Dict[str, Any]:
@@ -499,6 +508,16 @@ async def get_pending_docx_session(
             "error": {
                 "code": "NO_PENDING_SESSION",
                 "message": "Không có phiên chờ duyệt / No pending session.",
+            }
+        })
+    if not can_view_pending(session, user):
+        raise HTTPException(403, {
+            "error": {
+                "code": "SESSION_NOT_VISIBLE",
+                "message": (
+                    "Bạn không có quyền xem phiên chờ duyệt này. / "
+                    "You may not view this pending session."
+                ),
             }
         })
     return _serialize_session(session)
@@ -571,7 +590,7 @@ async def download_template_docx(
 @router.get("/{session_id}")
 async def get_docx_session(
     session_id: str,
-    _user: dict = Depends(require_role(
+    user: dict = Depends(require_role(
         Role.SALES_MANAGER, Role.PRODUCT_ADMIN, Role.SYSTEM_ADMIN
     )),
 ) -> Dict[str, Any]:
@@ -583,7 +602,60 @@ async def get_docx_session(
                 "message": "Phiên không tồn tại / Session not found.",
             }
         })
+    if not can_view_session(session, user):
+        raise HTTPException(403, {
+            "error": {
+                "code": "SESSION_NOT_VISIBLE",
+                "message": (
+                    "Bạn không có quyền xem phiên này. / "
+                    "You may not view this session."
+                ),
+            }
+        })
     return _serialize_session(session)
+
+
+@router.get("/{session_id}/diff")
+async def get_docx_session_diff(
+    session_id: str,
+    user: dict = Depends(require_role(
+        Role.SALES_MANAGER, Role.PRODUCT_ADMIN, Role.SYSTEM_ADMIN
+    )),
+) -> Dict[str, Any]:
+    """Return what approving this session would change.
+
+    The reviewer uses this to judge the upload: added / removed rows
+    per section plus the fields that changed on existing rows.
+    """
+    session = await docx_session_service.get(session_id)
+    if session is None:
+        raise HTTPException(404, {
+            "error": {
+                "code": "SESSION_NOT_FOUND",
+                "message": "Phiên không tồn tại / Session not found.",
+            }
+        })
+    if not can_view_session(session, user):
+        raise HTTPException(403, {
+            "error": {
+                "code": "SESSION_NOT_VISIBLE",
+                "message": (
+                    "Bạn không có quyền xem phiên này. / "
+                    "You may not view this session."
+                ),
+            }
+        })
+    try:
+        diff = await docx_session_service.get_session_diff(session_id)
+    except SessionError as exc:
+        _raise_session_error(exc)
+    return {
+        "session_id": session_id,
+        "counts": session.get("counts") or {},
+        "errors": session.get("errors") or [],
+        "warnings": session.get("warnings") or [],
+        "diff_vs_current": diff,
+    }
 
 
 @router.post("/{session_id}/approve")
@@ -601,7 +673,11 @@ async def approve_docx_session(
 
 
 class RejectBody(BaseModel):
-    reason: str
+    reason: str = Field(
+        ...,
+        min_length=1,
+        description="Lý do từ chối (bắt buộc) / Rejection reason (required)",
+    )
 
 
 @router.post("/{session_id}/reject")
@@ -619,10 +695,25 @@ async def reject_docx_session(
     return _serialize_session(session)
 
 
+@router.post("/{session_id}/resubmit")
+async def resubmit_docx_session(
+    session_id: str,
+    actor: dict = Depends(require_role(Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
+) -> Dict[str, Any]:
+    """Send a rejected session back into the review queue."""
+    try:
+        session = await docx_session_service.resubmit(
+            session_id=session_id, actor=actor
+        )
+    except SessionError as exc:
+        _raise_session_error(exc)
+    return _serialize_session(session)
+
+
 @router.get("/{session_id}/download")
 async def download_original_docx(
     session_id: str,
-    _user: dict = Depends(require_role(
+    user: dict = Depends(require_role(
         Role.SALES_MANAGER, Role.PRODUCT_ADMIN, Role.SYSTEM_ADMIN
     )),
 ) -> FileResponse:
@@ -632,6 +723,16 @@ async def download_original_docx(
             "error": {
                 "code": "SESSION_NOT_FOUND",
                 "message": "Phiên không tồn tại / Session not found.",
+            }
+        })
+    if not can_view_session(session, user):
+        raise HTTPException(403, {
+            "error": {
+                "code": "SESSION_NOT_VISIBLE",
+                "message": (
+                    "Bạn không có quyền tải phiên này. / "
+                    "You may not download this session."
+                ),
             }
         })
     file_path = session.get("file_path")

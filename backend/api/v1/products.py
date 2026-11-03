@@ -5,6 +5,7 @@ from repositories.products import product_repo
 from schemas import ProductCreate, ProductUpdate, ProductResponse
 from core.security import get_current_user, require_admin
 from core.rbac import Role, require_role
+from core.rbac_sessions import is_catalogue_managed
 
 router = APIRouter(prefix="/products", tags=["products"])
 
@@ -103,13 +104,31 @@ async def create_product(product_in: ProductCreate, user: dict = Depends(require
 
 @router.put("/{product_id}", response_model=ProductResponse)
 async def update_product(product_id: str, product_in: ProductUpdate, user: dict = Depends(require_role(Role.PRODUCT_ADMIN, Role.SYSTEM_ADMIN))):
+    existing = await product_repo.get_by_id(product_id)
+    if not existing:
+        raise HTTPException(status_code=404, detail="Product not found")
+    # Products written by an approved DOCX session are part of the
+    # reviewed catalogue; editing them directly would bypass the
+    # approval workflow. The operator must publish a new session.
+    if is_catalogue_managed(existing):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail={
+            "error": {
+                "code": "PRODUCT_MANAGED_BY_SESSION",
+                "message": (
+                    "Sản phẩm này thuộc phiên bản dữ liệu đã duyệt. "
+                    "Hãy nạp phiên DOCX mới để thay đổi. / "
+                    "This product comes from an approved data session; "
+                    "publish a new DOCX session to change it."
+                ),
+                "detail": {"product_id": product_id},
+            },
+        })
     update_data = {k: v for k, v in product_in.model_dump().items() if v is not None}
     # Guard against variant-wipe: an empty variants list must never
     # erase the stored variants. When the caller sends no meaningful
     # variant (e.g. legacy single-variant form), keep existing array.
     if "variants" in update_data and not update_data["variants"]:
-        existing = await product_repo.get_by_id(product_id)
-        if existing and (existing.get("variants") or []):
+        if existing.get("variants"):
             update_data.pop("variants", None)
     updated = await product_repo.update(product_id, update_data)
     if not updated:

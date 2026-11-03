@@ -8,7 +8,6 @@ from schemas import (
     KnowledgeGroupResponse,
     KnowledgeSnapshotResponse, KnowledgeSnapshotVersionsResponse,
 )
-from core.security import get_current_user
 from core.rbac import Role, require_role
 
 router = APIRouter(prefix="/knowledge", tags=["knowledge"])
@@ -33,9 +32,14 @@ async def list_groups(
 
 @router.post("/rebuild", response_model=KnowledgeSnapshotResponse)
 async def rebuild_snapshot(
-    user: dict = Depends(require_role(Role.SYSTEM_ADMIN, Role.SALES_MANAGER)),
+    user: dict = Depends(require_role(Role.PRODUCT_ADMIN, Role.SYSTEM_ADMIN)),
 ):
-    """Force a rebuild of the knowledge snapshot."""
+    """Force a rebuild of the knowledge snapshot.
+
+    Same role set as ``POST /knowledge-base/rebuild`` — rebuilding
+    republishes the approved catalogue, so it belongs to the reviewer
+    side of the workflow, not to Sales Manager.
+    """
 
     try:
         snapshot = await knowledge_builder.rebuild()
@@ -53,7 +57,9 @@ async def rebuild_snapshot(
 
 
 @router.get("/snapshot", response_model=KnowledgeSnapshotResponse)
-async def get_snapshot(user: dict = Depends(get_current_user)):
+async def get_snapshot(user: dict = Depends(require_role(
+    Role.PRODUCT_ADMIN, Role.SALES_MANAGER, Role.SYSTEM_ADMIN
+))):
     """Return the most recent knowledge snapshot."""
 
     snapshot = await knowledge_builder.get_latest()
@@ -66,7 +72,9 @@ async def get_snapshot(user: dict = Depends(get_current_user)):
 
 
 @router.get("/snapshot/versions", response_model=KnowledgeSnapshotVersionsResponse)
-async def list_snapshot_versions(user: dict = Depends(get_current_user)):
+async def list_snapshot_versions(user: dict = Depends(require_role(
+    Role.PRODUCT_ADMIN, Role.SALES_MANAGER, Role.SYSTEM_ADMIN
+))):
     """List every snapshot version, newest first."""
 
     versions = await knowledge_snapshot_repo.list_versions(limit=200)

@@ -124,15 +124,24 @@ async def restore_conversation(
     uid = str(
         current_user.get("id") or current_user.get("_id") or ""
     )
-    is_privileged = current_user.get("role") in (
-        Role.SALES_MANAGER.value, Role.SYSTEM_ADMIN.value,
+    from core.rbac_team import visible_user_ids
+
+    # ``visible`` is None for SYSTEM_ADMIN (no restriction) and a set
+    # of owner ids for everyone else (own + direct reports).
+    visible = await visible_user_ids(current_user)
+    is_privileged = visible is None
+    allowed_ids = visible if visible is not None else set()
+    scope: dict[str, Any] = (
+        {"user_id": {"$in": sorted(allowed_ids)}}
+        if allowed_ids
+        else {"user_id": uid}
     )
     if state is None:
         owned = await db["messages"].find_one(
             {
                 "conversation_id": conversation_id,
                 "role": "assistant",
-                **({} if is_privileged else {"user_id": uid}),
+                **({} if is_privileged else scope),
             },
             sort=[("created_at", -1)],
         )
@@ -144,7 +153,7 @@ async def restore_conversation(
 
     query: dict[str, Any] = {"conversation_id": conversation_id}
     if not is_privileged:
-        query["user_id"] = uid
+        query.update(scope)
     rows = await (
         db["messages"]
         .find(query)
@@ -156,7 +165,7 @@ async def restore_conversation(
     turns: list[ConversationTurn] = []
     draft_query: dict[str, Any] = {"conversation_id": conversation_id}
     if not is_privileged:
-        draft_query["user_id"] = uid
+        draft_query.update(scope)
     draft_rows = await (
         db["generated_contents"]
         .find(draft_query)

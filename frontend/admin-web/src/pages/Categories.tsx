@@ -2,9 +2,14 @@ import React, { useEffect, useState } from 'react';
 import { Plus, FolderTree, Trash2, X, AlertCircle } from 'lucide-react';
 import { categoriesAPI } from '../services/api';
 import { useTranslation } from '../context/I18nContext';
+import { useAuth } from '../context/AuthContext';
+import { canDo } from '../permissions';
 
 export const Categories: React.FC = () => {
   const { t } = useTranslation();
+  const { user } = useAuth();
+  const canCreate = canDo(user?.role, 'categories', 'create');
+  const canDelete = canDo(user?.role, 'categories', 'delete');
   const [categories, setCategories] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -70,12 +75,14 @@ export const Categories: React.FC = () => {
           <p className="text-xs text-slate-400 mt-1">{t('categories.subtitle')}</p>
         </div>
 
-        <button
-          onClick={() => setIsModalOpen(true)}
-          className="flex items-center gap-2 px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold rounded-xl shadow cursor-pointer"
-        >
-          <Plus className="w-4 h-4" /> {t('categories.addNew')}
-        </button>
+        {canCreate && (
+          <button
+            onClick={() => setIsModalOpen(true)}
+            className="flex items-center gap-2 px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold rounded-xl shadow cursor-pointer"
+          >
+            <Plus className="w-4 h-4" /> {t('categories.addNew')}
+          </button>
+        )}
       </div>
 
       <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden shadow-xl">
@@ -100,13 +107,15 @@ export const Categories: React.FC = () => {
                 <td className="p-4 font-mono text-cyan-300">{cat.slug}</td>
                 <td className="p-4 text-slate-400 max-w-sm truncate">{cat.description || t('categories.defaultDescText')}</td>
                 <td className="p-4 text-right">
-                  <button
-                    onClick={() => handleDelete(cat.id)}
-                    className="p-1.5 text-slate-400 hover:text-rose-400"
-                    title={t('common.delete')}
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
+                  {canDelete && (
+                    <button
+                      onClick={() => handleDelete(cat.id)}
+                      className="p-1.5 text-slate-400 hover:text-rose-400"
+                      title={t('common.delete')}
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  )}
                 </td>
               </tr>
             ))}

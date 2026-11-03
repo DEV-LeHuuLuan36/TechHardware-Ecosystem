@@ -212,11 +212,12 @@ async def get_state(conversation_id: str) -> Optional[ConversationState]:
 
 
 async def ensure_owned(conversation_id: str, user: Dict[str, Any]) -> Optional[ConversationState]:
-    """Load state ONLY when the caller is the same user that opened it.
+    """Load state ONLY when the caller may read that conversation.
 
-    SALES_MANAGER and SYSTEM_ADMIN may read any conversation so
-    trace/audit flows keep working. Everyone else is locked to
-    their own row.
+    SYSTEM_ADMIN may read any conversation so operations/audit flows
+    keep working. A SALES_MANAGER may read their own conversations and
+    the ones of the accounts that report to them. Everyone else is
+    locked to their own row.
     """
     if not conversation_id:
         return None
@@ -225,8 +226,19 @@ async def ensure_owned(conversation_id: str, user: Dict[str, Any]) -> Optional[C
         return None
     caller_id = str(user.get("id") or user.get("_id") or user.get("username") or "")
     caller_role = str(user.get("role") or "")
-    if caller_role in ("SALES_MANAGER", "SYSTEM_ADMIN"):
+    if caller_role == "SYSTEM_ADMIN":
         return st
+    if caller_role == "SALES_MANAGER":
+        from core.rbac_team import visible_user_ids
+
+        allowed = await visible_user_ids(user)
+        if allowed is None or st.user_id in allowed:
+            return st
+        logger.warning(
+            "conversation_state.ensure_owned: id=%s owned by %s, denied for %s",
+            conversation_id, st.user_id, caller_id,
+        )
+        return None
     if st.user_id and st.user_id != caller_id:
         logger.warning(
             "conversation_state.ensure_owned: id=%s owned by %s, denied for %s",

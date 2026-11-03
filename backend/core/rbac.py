@@ -1,8 +1,23 @@
+"""Canonical RBAC for the platform.
 
+Single source of truth for role → capability mapping. Endpoints gate on
+``Role`` enum values only; a username never grants or removes a
+capability.
 
+Business roles (the DOCX workflow):
+
+- ``SALES`` — uses the assistant and approved data only. Cannot upload
+  or approve anything.
+- ``SALES_MANAGER`` — uploads the catalogue DOCX, previews it, manages
+  their own drafts and submits them for review. Cannot approve.
+- ``PRODUCT_ADMIN`` — reviews submitted sessions (preview, diff, errors)
+  and approves or rejects them with a reason.
+- ``SYSTEM_ADMIN`` — manages accounts, roles, configuration and
+  operations. Can perform every review action, with audit.
+"""
 
 from enum import Enum
-from typing import Iterable, Set, Dict, Any, Sequence
+from typing import Set, Dict, Any, Sequence
 
 from fastapi import Depends, HTTPException, status
 
@@ -14,6 +29,9 @@ class Role(str, Enum):
     SYSTEM_ADMIN = "SYSTEM_ADMIN"
 
 
+#: Capabilities granted to each role. Kept coarse on purpose — the
+#: endpoint layer still has to verify the object-level permission
+#: (e.g. "only your own draft"), which a role string cannot express.
 ROLE_PERMISSIONS: Dict[Role, Set[str]] = {
     Role.SALES: {
         "view_products",
@@ -21,32 +39,51 @@ ROLE_PERMISSIONS: Dict[Role, Set[str]] = {
         "use_compatibility_checker",
         "view_own_history",
     },
+    Role.SALES_MANAGER: {
+        "view_products",
+        "use_copilot",
+        "use_compatibility_checker",
+        "view_own_history",
+        "view_dashboard",
+        "view_team_history",
+        "upload_documents",
+        "submit_documents",
+        "manage_own_drafts",
+    },
     Role.PRODUCT_ADMIN: {
         "view_products",
+        "use_copilot",
+        "use_compatibility_checker",
+        "view_own_history",
         "edit_products",
         "edit_categories",
         "edit_policies",
         "upload_documents",
-    },
-    Role.SALES_MANAGER: {
-        "view_products",
+        "submit_documents",
         "approve_documents",
-        "approve_policies",
-        "view_dashboard",
-        "view_all_history",
+        "reject_documents",
+        "rebuild_knowledge",
     },
     Role.SYSTEM_ADMIN: {
         "view_products",
+        "use_copilot",
+        "use_compatibility_checker",
+        "view_own_history",
+        "view_dashboard",
+        "view_all_history",
+        "view_team_history",
         "edit_products",
         "edit_categories",
         "edit_policies",
         "upload_documents",
+        "submit_documents",
+        "manage_own_drafts",
         "approve_documents",
-        "approve_policies",
-        "view_dashboard",
-        "view_all_history",
+        "reject_documents",
+        "rebuild_knowledge",
         "manage_users",
         "manage_ai_config",
+        "manage_configuration",
         "view_audit_log",
     },
 }
@@ -84,7 +121,7 @@ def check_role(user: Dict[str, Any], allowed: Sequence[Role]) -> Dict[str, Any]:
 
 
 def require_role(*allowed: Role):
-
+    """FastAPI dependency: authenticate, then require one of ``allowed``."""
 
     from core.security import get_current_user
 
@@ -120,3 +157,11 @@ def roles_for(user: Dict[str, Any]) -> Set[Role]:
         if r.value == val:
             return {r}
     return set()
+
+
+def has_permission(user: Dict[str, Any], permission: str) -> bool:
+    """Return True when the user's role grants ``permission``."""
+    return any(
+        permission in ROLE_PERMISSIONS.get(role, set())
+        for role in roles_for(user)
+    )

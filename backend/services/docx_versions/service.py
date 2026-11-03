@@ -410,12 +410,28 @@ def _parse_dt(value: Any) -> Optional[datetime]:
 
 
 def _diff_to_dict(report: Any) -> Dict[str, Any]:
+    """Serialise a :class:`DiffReport` for the API.
+
+    The added/removed counts are the real diff numbers (what the
+    approval changes) — not the absolute row counts of the incoming
+    session, which the ``counts`` field already carries.
+    """
     return {
         "product_count_delta": int(getattr(report, "product_count_delta", 0) or 0),
+        "products_added": int(getattr(report, "products_added_count", 0) or 0),
+        "products_removed": int(getattr(report, "products_removed_count", 0) or 0),
         "guides_count_delta": int(getattr(report, "guides_count_delta", 0) or 0),
+        "guides_added": int(getattr(report, "guides_added_count", 0) or 0),
+        "guides_removed": int(getattr(report, "guides_removed_count", 0) or 0),
         "policies_count_delta": int(getattr(report, "policies_count_delta", 0) or 0),
+        "policies_added": int(getattr(report, "policies_added_count", 0) or 0),
+        "policies_removed": int(getattr(report, "policies_removed_count", 0) or 0),
         "discount_tier_count_delta": int(getattr(report, "discount_tier_count_delta", 0) or 0),
+        "discount_tiers_added_count": int(getattr(report, "discount_tiers_added_count", 0) or 0),
+        "discount_tiers_removed_count": int(getattr(report, "discount_tiers_removed_count", 0) or 0),
         "combos_count_delta": int(getattr(report, "combos_count_delta", 0) or 0),
+        "combos_added_count": int(getattr(report, "combos_added_count", 0) or 0),
+        "combos_removed_count": int(getattr(report, "combos_removed_count", 0) or 0),
         "products_changed": [
             {
                 "product_code": d.product_code,
@@ -471,6 +487,8 @@ class DocxSessionService:
         sha256: str,
         session_name: Optional[str],
         actor: Dict[str, Any],
+        errors: Optional[List[Dict[str, str]]] = None,
+        warnings: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
         """Create a ``PendingApproval`` session. Fails if another pending
         session already exists (mục 4 invariant)."""
@@ -498,6 +516,10 @@ class DocxSessionService:
             uploaded_by_role=_safe_str(actor.get("role")),
         )
         payload["session_no"] = int(session_no)
+        # The reviewer reads these to judge the upload; keeping them on
+        # the session avoids re-parsing the DOCX on every queue load.
+        payload["errors"] = list(errors or [])
+        payload["warnings"] = list(warnings or [])
         code = _generate_version_code(session_no, created_at=payload.get("uploaded_at") or _utcnow())
         payload["code"] = code
         created = await self.repo.create(payload)
@@ -530,6 +552,28 @@ class DocxSessionService:
 
         current_data = await CatalogueFromDB().load()
         report = CatalogueDiff().compute(before=current_data, after=data)
+        return _diff_to_dict(report)
+
+    async def get_session_diff(self, session_id: str) -> Dict[str, Any]:
+        """Diff a stored session against the live catalogue.
+
+        The reviewer needs to see what approving the session would
+        change. The stored payload is replayed through the same diff
+        engine the preview uses, so the numbers match.
+        """
+        from .diff import CatalogueDiff
+        from .from_db import CatalogueFromDB
+
+        session = await self.repo.get_by_id(session_id)
+        if session is None:
+            raise SessionError(
+                code="SESSION_NOT_FOUND",
+                message="Phiên không tồn tại / Session not found",
+                http_status=404,
+            )
+        current_data = await CatalogueFromDB().load()
+        session_data = _dict_to_data(session.get("data") or {})
+        report = CatalogueDiff().compute(before=current_data, after=session_data)
         return _diff_to_dict(report)
 
     async def approve(
@@ -615,6 +659,12 @@ class DocxSessionService:
             target_id=session_id,
             details={
                 "session_no": session.get("session_no"),
+                "status_before": STATUS_PENDING,
+                "status_after": STATUS_CURRENT,
+                "superseded_session_id": (
+                    str(prev.get("_id")) if prev is not None else None
+                ),
+                "applied_counts": applied.get("counts", {}),
                 "snapshot_version": (
                     int(snapshot.get("snapshot_version"))
                     if snapshot is not None else None
@@ -665,7 +715,70 @@ class DocxSessionService:
             action="docx_session.reject",
             target_type="docx_session",
             target_id=session_id,
-            details={"reason": reason},
+            details={
+                "reason": reason,
+                "status_before": STATUS_PENDING,
+                "status_after": STATUS_REJECTED,
+                "session_no": session.get("session_no"),
+            },
+        )
+        return await self.repo.get_by_id(session_id)
+
+    async def resubmit(
+        self,
+        *,
+        session_id: str,
+        actor: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        """Move a rejected session back to ``PendingApproval``.
+
+        Only the uploader may resubmit, and only after the reviewer
+        recorded a reason. The payload itself is untouched — the
+        uploader corrects the DOCX and uploads a fresh session when the
+        content must change.
+        """
+        session = await self.repo.get_by_id(session_id)
+        if session is None:
+            raise SessionError(
+                code="SESSION_NOT_FOUND",
+                message="Phiên không tồn tại / Session not found",
+                http_status=404,
+            )
+        if session.get("status") != STATUS_REJECTED:
+            raise SessionError(
+                code="SESSION_NOT_REJECTED",
+                message=(
+                    f"Phiên đang ở trạng thái {session.get('status')!r}, "
+                    "không thể gửi lại. / Session is not rejected."
+                ),
+                http_status=409,
+            )
+        uploader = _safe_str(session.get("uploaded_by"))
+        if uploader and uploader != _safe_str(actor.get("username")):
+            raise SessionError(
+                code="SESSION_NOT_OWNER",
+                message=(
+                    "Chỉ người nạp phiên mới gửi lại được. / "
+                    "Only the uploader may resubmit this session."
+                ),
+                http_status=403,
+            )
+        await self.repo.update(session_id, {
+            "status": STATUS_PENDING,
+            "resubmitted_by": _safe_str(actor.get("username")),
+            "resubmitted_at": _utcnow(),
+        })
+        await _audit(
+            actor=actor,
+            action="docx_session.resubmit",
+            target_type="docx_session",
+            target_id=session_id,
+            details={
+                "status_before": STATUS_REJECTED,
+                "status_after": STATUS_PENDING,
+                "previous_rejection_reason": session.get("rejection_reason"),
+                "session_no": session.get("session_no"),
+            },
         )
         return await self.repo.get_by_id(session_id)
 

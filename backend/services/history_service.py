@@ -36,7 +36,8 @@ async def get_message_history(
     """Return assistant message rows for the history list.
 
     SALES     → filter ``user_id == current_user['_id']``
-    SM / SA  → no filter (all users)
+    SM        → own messages plus the direct reports' messages
+    SA        → no filter (all users)
 
     Returns ``(rows, total_count)``. Rows are enriched with computed
     fields: ``has_citations``, ``has_feedback``.
@@ -44,14 +45,19 @@ async def get_message_history(
     Rows are sorted ``created_at DESC``.
     """
     from repositories.messages import messages_repo
+    from core.rbac_team import visible_user_ids
 
     query: Dict[str, Any] = {"role": "assistant"}
-    if has_role(current_user, Role.SALES):
+    if not (has_role(current_user, Role.SALES_MANAGER) or
+            has_role(current_user, Role.SYSTEM_ADMIN)):
+        # Everyone else (SALES) sees only their own messages.
         uid = str(current_user.get("id") or current_user.get("_id") or "")
         query["user_id"] = uid
-    elif not (has_role(current_user, Role.SALES_MANAGER) or
-              has_role(current_user, Role.SYSTEM_ADMIN)):
-        return [], 0
+    elif has_role(current_user, Role.SALES_MANAGER):
+        allowed = await visible_user_ids(current_user)
+        query["$or"] = [
+            {"user_id": uid} for uid in sorted(allowed or set())
+        ] or [{"user_id": str(current_user.get("id") or "")}]
 
     rows = await messages_repo.get_all(
         query=query,

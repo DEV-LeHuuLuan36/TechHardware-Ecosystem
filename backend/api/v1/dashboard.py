@@ -4,12 +4,12 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, Query
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
-from api.v1.auth import get_current_user
 from config.llm import B_EFF
+from core.rbac import Role, require_role
 from services.dashboard_service import get_quality_dashboard
 
 
@@ -30,20 +30,12 @@ class QualityDashboardResponse(BaseModel):
 
 
 
-ALLOWED_ROLES = ["SALES_MANAGER", "SYSTEM_ADMIN"]
-
 router = APIRouter(prefix="/dashboard", tags=["Dashboard"])
 
 
-async def require_manager_or_admin(
-    current_user: dict = Depends(get_current_user),  # noqa: B008
-) -> dict:
-    if current_user.get("role") not in ALLOWED_ROLES:
-        raise HTTPException(
-            status_code=403,
-            detail="Requires SALES_MANAGER or SYSTEM_ADMIN role",
-        )
-    return current_user
+#: Only Sales Manager and System Admin may read the quality dashboard.
+#: Product Admin owns the review workflow, not the sales telemetry.
+require_manager_or_admin = require_role(Role.SALES_MANAGER, Role.SYSTEM_ADMIN)
 
 
 

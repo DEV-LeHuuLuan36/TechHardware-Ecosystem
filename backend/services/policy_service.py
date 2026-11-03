@@ -118,6 +118,7 @@ class PolicyService:
         self,
         *,
         policy_id: str,
+        decision: str,
         note: Optional[str],
         actor: Dict[str, Any],
     ) -> Dict[str, Any]:
@@ -125,8 +126,34 @@ class PolicyService:
         if not pl:
             raise HTTPException(404, "PriceList not found")
         _validate_status(pl["status"], ("PendingApproval",))
+        if decision not in ("approve", "reject"):
+            raise HTTPException(400, "decision must be 'approve' or 'reject'")
+        if decision == "reject" and not (note and note.strip()):
+            raise HTTPException(400, "note is required when rejecting")
         if pl["created_by"] == actor.get("username"):
             raise HTTPException(409, "BR-02: approver must differ from creator")
+        if decision == "reject":
+            updated = await price_list_repo.set_status(
+                policy_id,
+                status="Rejected",
+                extra={
+                    "rejection_note": note,
+                    "rejected_by": actor.get("username"),
+                    "rejected_at": _now(),
+                },
+            )
+            await _audit(
+                actor=actor,
+                action="price_list.reject",
+                target_type="price_list",
+                target_id=policy_id,
+                details={
+                    "note": note,
+                    "status_before": "PendingApproval",
+                    "status_after": "Rejected",
+                },
+            )
+            return updated
         updated = await price_list_repo.set_status(
             policy_id,
             status="Approved",
@@ -141,7 +168,11 @@ class PolicyService:
             action="price_list.approve",
             target_type="price_list",
             target_id=policy_id,
-            details={"title": pl.get("title")},
+            details={
+                "title": pl.get("title"),
+                "status_before": "PendingApproval",
+                "status_after": "Approved",
+            },
         )
         try:
             ai_service.refresh_context()
@@ -292,6 +323,8 @@ class PolicyService:
         if not policy:
             raise HTTPException(404, "DiscountPolicy not found")
         _validate_status(policy["status"], ("PendingApproval",))
+        if policy["created_by"] == actor.get("username"):
+            raise HTTPException(409, "BR-02: approver must differ from creator")
         if decision == "reject":
             updated = await discount_policy_repo.set_status(
                 policy_id,
@@ -307,12 +340,13 @@ class PolicyService:
                 action="discount_policy.reject",
                 target_type="discount_policy",
                 target_id=policy_id,
-                details={"note": note},
+                details={
+                    "note": note,
+                    "status_before": "PendingApproval",
+                    "status_after": "Rejected",
+                },
             )
             return updated
-
-        if policy["created_by"] == actor.get("username"):
-            raise HTTPException(409, "BR-02: approver must differ from creator")
 
         approved_overlapping = await discount_policy_repo.find_overlapping(
             product_ids=policy.get("product_ids", []),
@@ -374,6 +408,8 @@ class PolicyService:
             details={
                 "title": policy.get("title"),
                 "overlap_warning": overlap_warning,
+                "status_before": "PendingApproval",
+                "status_after": "Approved",
             },
         )
         try:

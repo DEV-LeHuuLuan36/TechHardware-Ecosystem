@@ -13,6 +13,8 @@ import {
   type DocxSessionSummary,
 } from '../services/api';
 import { useTranslation } from '../context/I18nContext';
+import { useAuth } from '../context/AuthContext';
+import { canDo } from '../permissions';
 import { Link } from 'react-router-dom';
 
 // Day/hour in Vietnam timezone, 24h clock.
@@ -64,6 +66,8 @@ export const Knowledge: React.FC = () => {
 
 const KnowledgeBaseOverview: React.FC = () => {
   const { t } = useTranslation();
+  const { user } = useAuth();
+  const canRebuild = canDo(user?.role, 'knowledge', 'rebuild');
   const [overview, setOverview] = useState<KBOverviewResponse | null>(null);
   const [capacity, setCapacity] = useState<KBCapacityResponse | null>(null);
   const [history, setHistory] = useState<DocxSessionSummary[]>([]);
@@ -165,6 +169,7 @@ const KnowledgeBaseOverview: React.FC = () => {
         capacity={capacity}
         rebuilding={rebuilding}
         onRebuild={handleRebuild}
+        canRebuild={canRebuild}
       />
     </div>
   );
@@ -482,7 +487,8 @@ const CapacityAdvanced: React.FC<{
   capacity: KBCapacityResponse | null;
   rebuilding: boolean;
   onRebuild: () => void;
-}> = ({ capacity, rebuilding, onRebuild }) => {
+  canRebuild: boolean;
+}> = ({ capacity, rebuilding, onRebuild, canRebuild }) => {
   const { t } = useTranslation();
   if (!capacity) return null;
   const pct = Math.min(100, Math.max(0, capacity.usage_percent));
@@ -501,16 +507,18 @@ const CapacityAdvanced: React.FC<{
         </p>
         <div className="flex items-center justify-between pt-2 border-t border-slate-800">
           <span className="text-slate-400">Chế độ dựng ngữ cảnh dự kiến: <span className="font-mono text-cyan-300">{capacity.predicted_mode}</span></span>
-          <button
-            type="button"
-            onClick={onRebuild}
-            disabled={rebuilding}
-            title="Dựng lại bản dữ liệu tri thức (tác vụ nặng)"
-            className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:bg-slate-700 text-white text-xs font-bold inline-flex items-center gap-1.5"
-          >
-            {rebuilding ? <RefreshCcw className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
-            {rebuilding ? t('knowledgeBase.rebuilding') : t('knowledgeBase.rebuildButton')}
-          </button>
+          {canRebuild && (
+            <button
+              type="button"
+              onClick={onRebuild}
+              disabled={rebuilding}
+              title="Dựng lại bản dữ liệu tri thức (tác vụ nặng)"
+              className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:bg-slate-700 text-white text-xs font-bold inline-flex items-center gap-1.5"
+            >
+              {rebuilding ? <RefreshCcw className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
+              {rebuilding ? t('knowledgeBase.rebuilding') : t('knowledgeBase.rebuildButton')}
+            </button>
+          )}
         </div>
       </div>
     </details>

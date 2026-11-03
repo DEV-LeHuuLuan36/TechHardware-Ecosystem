@@ -1,11 +1,11 @@
 import React, { useEffect, useState } from 'react';
 import {
   CheckCircle2, XCircle, ShieldAlert, AlertCircle, Loader2,
-  ChevronDown, ChevronUp,
+  ChevronDown, ChevronUp, TriangleAlert,
 } from 'lucide-react';
 import {
   documentsAPI, documentVersionsAPI, docxSessionsAPI,
-  getErrorMessage, type DocxSessionSummary,
+  getErrorMessage, type DocxSessionSummary, type DocxSessionDiffResponse,
 } from '../../services/api';
 import { useAuth } from '../../context/AuthContext';
 import { useTranslation } from '../../context/I18nContext';
@@ -326,9 +326,35 @@ const PendingSessionCard: React.FC<{
   const isSelf = session.uploaded_by === selfUsername;
   const [showReject, setShowReject] = useState(false);
   const [reason, setReason] = useState('');
+  const [detail, setDetail] = useState<DocxSessionDiffResponse | null>(null);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [detailError, setDetailError] = useState<string | null>(null);
+
+  // The diff and the parse errors are loaded only when the reviewer
+  // opens the detail — the queue list stays cheap.
+  useEffect(() => {
+    if (!expanded || detail) return;
+    let cancelled = false;
+    setDetailLoading(true);
+    setDetailError(null);
+    (async () => {
+      try {
+        const res = await docxSessionsAPI.diff(session.id);
+        if (!cancelled) setDetail(res.data);
+      } catch (err: any) {
+        if (!cancelled) setDetailError(getErrorMessage(err, t('approvalQueueSession.diffError')));
+      } finally {
+        if (!cancelled) setDetailLoading(false);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [expanded, detail, session.id, t]);
 
   const counts = session.counts || {};
   const fmt = (key: string, fallback: number) => counts[key] ?? fallback;
+  const diff = detail?.diff_vs_current ?? null;
+  const errors = detail?.errors ?? session.errors ?? [];
+  const warnings = detail?.warnings ?? session.warnings ?? [];
 
   return (
     <div className="bg-slate-900 border border-amber-500/30 rounded-2xl shadow-xl overflow-hidden">
@@ -390,53 +416,119 @@ const PendingSessionCard: React.FC<{
 
       {expanded && (
         <div className="border-t border-slate-800 p-5 space-y-3 bg-slate-950/40">
+          {detailLoading && (
+            <p className="text-xs text-slate-400 flex items-center gap-1.5">
+              <Loader2 className="w-3.5 h-3.5 animate-spin" /> {t('common.loading')}
+            </p>
+          )}
+          {detailError && (
+            <p className="text-xs text-rose-300">{detailError}</p>
+          )}
+
+          {errors.length > 0 && (
+            <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 p-3 space-y-1">
+              <p className="text-xs font-semibold text-rose-300 flex items-center gap-1.5">
+                <TriangleAlert className="w-3.5 h-3.5" />
+                {t('approvalQueueSession.errorsLabel', { count: String(errors.length) })}
+              </p>
+              <ul className="text-[11px] text-rose-200/80 space-y-0.5 max-h-32 overflow-y-auto">
+                {errors.map((e, i) => (
+                  <li key={i}>
+                    {e.row} · {e.column} — {e.message}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {warnings.length > 0 && (
+            <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 space-y-1">
+              <p className="text-xs font-semibold text-amber-300 flex items-center gap-1.5">
+                <TriangleAlert className="w-3.5 h-3.5" />
+                {t('approvalQueueSession.warningsLabel', { count: String(warnings.length) })}
+              </p>
+              <ul className="text-[11px] text-amber-200/80 space-y-0.5 max-h-32 overflow-y-auto">
+                {warnings.map((w, i) => (
+                  <li key={i}>{w}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+
           <p className="text-xs font-semibold text-slate-300">
             {t('docxSessions.diffLabel')}
           </p>
-          <div className="grid grid-cols-2 md:grid-cols-3 gap-2 text-xs">
-            <SessionStat
-              label={t('docxSessions.countsProductGroups')}
-              value={t('approvalQueueSession.diffProducts', {
-                add: String(fmt('product_groups', 0)),
-                remove: '0',
-              })}
-            />
-            <SessionStat
-              label={t('docxSessions.countsVariants')}
-              value={t('approvalQueueSession.diffVariants', {
-                add: String(fmt('products', 0)),
-                remove: '0',
-              })}
-            />
-            <SessionStat
-              label={t('docxSessions.countsGuides')}
-              value={t('approvalQueueSession.diffGuides', {
-                add: String(fmt('guides', 0)),
-                remove: '0',
-              })}
-            />
-            <SessionStat
-              label={t('docxSessions.countsPolicies')}
-              value={t('approvalQueueSession.diffPolicies', {
-                add: String(fmt('policies', 0)),
-                remove: '0',
-              })}
-            />
-            <SessionStat
-              label={t('docxSessions.countsTiers')}
-              value={t('approvalQueueSession.diffTiers', {
-                add: String(fmt('discount_tiers', 0)),
-                remove: '0',
-              })}
-            />
-            <SessionStat
-              label={t('docxSessions.countsCombos')}
-              value={t('approvalQueueSession.diffCombos', {
-                add: String(fmt('combos', 0)),
-                remove: '0',
-              })}
-            />
-          </div>
+          {diff && (
+            <div className="grid grid-cols-2 md:grid-cols-3 gap-2 text-xs">
+              <SessionStat
+                label={t('docxSessions.countsProductGroups')}
+                value={t('approvalQueueSession.diffProducts', {
+                  add: String(diff.products_added),
+                  remove: String(diff.products_removed),
+                })}
+              />
+              <SessionStat
+                label={t('docxSessions.countsGuides')}
+                value={t('approvalQueueSession.diffGuides', {
+                  add: String(diff.guides_added),
+                  remove: String(diff.guides_removed),
+                })}
+              />
+              <SessionStat
+                label={t('docxSessions.countsPolicies')}
+                value={t('approvalQueueSession.diffPolicies', {
+                  add: String(diff.policies_added),
+                  remove: String(diff.policies_removed),
+                })}
+              />
+              <SessionStat
+                label={t('docxSessions.countsTiers')}
+                value={t('approvalQueueSession.diffTiers', {
+                  add: String(diff.discount_tiers_added_count),
+                  remove: String(diff.discount_tiers_removed_count),
+                })}
+              />
+              <SessionStat
+                label={t('docxSessions.countsCombos')}
+                value={t('approvalQueueSession.diffCombos', {
+                  add: String(diff.combos_added_count),
+                  remove: String(diff.combos_removed_count),
+                })}
+              />
+            </div>
+          )}
+
+          {diff && diff.products_changed.length > 0 && (
+            <div className="rounded-lg border border-slate-700 bg-slate-900 p-3 space-y-1">
+              <p className="text-xs font-semibold text-slate-300">
+                {t('approvalQueueSession.changedLabel', {
+                  count: String(diff.products_changed.length),
+                })}
+              </p>
+              <ul className="text-[11px] text-slate-400 space-y-0.5 max-h-40 overflow-y-auto">
+                {diff.products_changed.map((c) => (
+                  <li key={c.product_code}>
+                    <span className="font-mono text-slate-200">{c.product_code}</span>
+                    {c.added_skus.length > 0 && (
+                      <span className="text-emerald-300 ml-2">
+                        +{c.added_skus.length} SKU
+                      </span>
+                    )}
+                    {c.removed_skus.length > 0 && (
+                      <span className="text-rose-300 ml-2">
+                        -{c.removed_skus.length} SKU
+                      </span>
+                    )}
+                    {c.changed.map((ch) => (
+                      <span key={ch.sku} className="ml-2 text-amber-300">
+                        {ch.sku}: {ch.fields.join(', ')}
+                      </span>
+                    ))}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
         </div>
       )}
 

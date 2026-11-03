@@ -658,6 +658,47 @@ export interface DocxSessionSummary {
   snapshot_version: number;
   counts: Record<string, number>;
   filename: string;
+  /** Parse errors recorded when the session was uploaded. */
+  errors?: Array<{ row: string; column: string; message: string }>;
+  /** Soft warnings recorded when the session was uploaded. */
+  warnings?: string[];
+}
+
+/** Real added / removed numbers per section, as the diff engine sees them. */
+export interface DocxDiffSummary {
+  product_count_delta: number;
+  products_added: number;
+  products_removed: number;
+  guides_count_delta: number;
+  guides_added: number;
+  guides_removed: number;
+  policies_count_delta: number;
+  policies_added: number;
+  policies_removed: number;
+  discount_tier_count_delta: number;
+  discount_tiers_added_count: number;
+  discount_tiers_removed_count: number;
+  combos_count_delta: number;
+  combos_added_count: number;
+  combos_removed_count: number;
+  products_changed: Array<{
+    product_code: string;
+    added_skus: string[];
+    removed_skus: string[];
+    changed: Array<{ sku: string; fields: string[] }>;
+  }>;
+  guides_added_titles: string[];
+  guides_removed_titles: string[];
+  policies_added_titles: string[];
+  policies_removed_titles: string[];
+}
+
+export interface DocxSessionDiffResponse {
+  session_id: string;
+  counts: Record<string, number>;
+  errors: Array<{ row: string; column: string; message: string }>;
+  warnings: string[];
+  diff_vs_current: DocxDiffSummary;
 }
 
 export interface DocxPreviewResponse {
@@ -798,9 +839,11 @@ export const docxSessionsAPI = {
   list: () => api.get<DocxSessionSummary[]>('/docx-sessions'),
   current: () => api.get<DocxSessionSummary>('/docx-sessions/current'),
   pending: () => api.get<DocxSessionSummary>('/docx-sessions/pending'),
+  diff: (id: string) => api.get<DocxSessionDiffResponse>(`/docx-sessions/${id}/diff`),
   approve: (id: string) => api.post<DocxSessionSummary>(`/docx-sessions/${id}/approve`),
   reject: (id: string, reason: string) =>
     api.post<DocxSessionSummary>(`/docx-sessions/${id}/reject`, { reason }),
+  resubmit: (id: string) => api.post<DocxSessionSummary>(`/docx-sessions/${id}/resubmit`),
   downloadUrl: (id: string) =>
     `${API_BASE_URL}/api/v1/docx-sessions/${id}/download`,
   downloadCurrentUrl: () =>
