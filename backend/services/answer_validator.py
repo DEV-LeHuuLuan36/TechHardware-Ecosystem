@@ -61,7 +61,7 @@ _NOISE_TOKENS = {
 }
 
 _VND_RE = re.compile(
-    r"(?<![\w])(\d[\d.,]*)\s*đ(?:/|sp|máy|chiếc|cái|\b)",
+    r"(?<![\w])(\d[\d.,]*)\s*[đd](?:/|sp|máy|may|chiếc|chiec|cái|cai|\b)",
     re.IGNORECASE,
 )
 _PERCENT_RE = re.compile(r"(?<![\w/])(\d+(?:[.,]\d+)?)\s*%")
@@ -1684,6 +1684,40 @@ def _count_mentioned(text: str, n: int) -> bool:
     ) is not None
 
 
+_TXN_COMMIT_RE = re.compile(
+    r"(da\s*chot|chot\s*don|giu\s*hang|"
+    r"giu\s*(ton|ho)|len\s*don|tao\s*don)",
+    re.IGNORECASE,
+)
+
+
+def has_transaction_commitment(answer: str) -> bool:
+    """True when a qty=1 quote promises hold/order creation."""
+    norm = _strip_diacritics((answer or "").lower())
+    return bool(_TXN_COMMIT_RE.search(norm))
+
+
+def _coverage_segments(text: str) -> list[str]:
+    parts = re.split(
+        r"(?=\b(?:d[oò]ng\s*\d+|ph[uư][oơ]ng\s*an\b|option\s*\d+))",
+        text or "", flags=re.IGNORECASE,
+    )
+    parts = [(p or "").strip(" ;.-\n\t") for p in parts if (p or "").strip()]
+    if len(parts) > 1:
+        return parts
+    segs: list[str] = []
+    for p in parts or [(text or "").strip()]:
+        for s in re.split(r"(?<=[.;!\n])\s+", p):
+            s = s.strip()
+            if s:
+                segs.append(s)
+    return segs or [(text or "").strip()]
+
+
+def _seg_digits(seg: str) -> set[int]:
+    return _digits_of(seg)
+
+
 def basket_coverage_ok(
     answer: str,
     *,
@@ -1691,22 +1725,76 @@ def basket_coverage_ok(
     unit_prices: list[int],
     total_prices: list[int],
     grand_total: int,
+    skus: list[str] | None = None,
+    labels: list[str] | None = None,
+    base_prices: list[int] | None = None,
+    discount_pcts: list[float] | None = None,
 ) -> tuple[bool, str]:
-    """Check every basket line plus the grand total in the answer."""
+    """Check every basket line binds qty/unit/total in one segment."""
     if is_refusal_answer(answer or ""):
         return False, "refusal"
-    quoted = _digits_of(answer or "")
-    for i, q in enumerate(qtys or []):
-        if not _count_mentioned(answer or "", int(q)):
+    if sum(int(t) for t in (total_prices or [])) != int(grand_total):
+        return False, "grand total mismatch facts"
+    segs = _coverage_segments(answer or "")
+    n = len(qtys or [])
+    for i in range(n):
+        q = int(qtys[i])
+        own = [s for s in segs if _count_mentioned(s, q)]
+        if skus and i < len(skus) and skus[i]:
+            sku_segs = [
+                s for s in segs
+                if str(skus[i]).lower() in (s or "").lower()
+            ]
+            if sku_segs:
+                own = [s for s in own if s in sku_segs] or sku_segs
+        if labels and i < len(labels) and labels[i]:
+            lab = _strip_diacritics(str(labels[i]).lower())
+            lab_segs = [
+                s for s in segs
+                if lab and lab in _strip_diacritics((s or "").lower())
+            ]
+            if lab_segs:
+                own = [s for s in own if s in lab_segs] or lab_segs
+        if not own:
             return False, f"missing qty {q} (line {i + 1})"
-    for i, u in enumerate(unit_prices or []):
-        if int(u) not in quoted:
-            return False, f"missing unit price (line {i + 1})"
-    for i, t in enumerate(total_prices or []):
-        if int(t) not in quoted:
-            return False, f"missing line total (line {i + 1})"
-    if int(grand_total) not in quoted:
+        pooled: set[int] = set()
+        for s in own:
+            pooled |= _seg_digits(s)
+        if base_prices and i < len(base_prices) and base_prices[i]:
+            if int(base_prices[i]) not in pooled:
+                return False, f"line {i + 1} base price not bound to qty {q}"
+        if int(unit_prices[i]) not in pooled:
+            return False, f"line {i + 1} unit price not bound to qty {q}"
+        if int(total_prices[i]) not in pooled:
+            return False, f"line {i + 1} total not bound to qty {q}"
+        if discount_pcts and i < len(discount_pcts):
+            try:
+                pct = float(discount_pcts[i])
+            except (TypeError, ValueError):
+                pct = 0.0
+            if pct > 0:
+                blob = " ".join(own)
+                found = {
+                    _to_percent_number(m.group(1))
+                    for m in _PERCENT_RE.finditer(blob)
+                }
+                found.discard(None)
+                if not any(abs(float(f) - pct) < 1e-6 for f in found):
+                    return False, f"line {i + 1} discount not bound to qty {q}"
+    grand_segs = [
+        s for s in segs
+        if re.search(
+            r"tong\s*(gio|cong)|grand\s*total",
+            _strip_diacritics((s or "").lower()),
+        )
+    ]
+    pool = set()
+    for s in (grand_segs or segs):
+        pool |= _seg_digits(s)
+    if int(grand_total) not in pool:
         return False, "missing grand total"
+    if grand_segs and int(grand_total) not in _seg_digits(" ".join(grand_segs)):
+        return False, "grand total not bound to total line"
     return True, ""
 
 
@@ -1718,23 +1806,67 @@ def dual_coverage_ok(
     total_prices: list[int],
     diff_total: int,
     stock_qty: int,
+    base_prices: list[int] | None = None,
+    tier_pcts: list[float] | None = None,
 ) -> tuple[bool, str]:
-    """Check both quantity options are quoted independently."""
+    """Check each option binds qty/unit/total in one segment."""
     if is_refusal_answer(answer or ""):
         return False, "refusal"
-    quoted = _digits_of(answer or "")
+    totals = [int(t) for t in (total_prices or [])]
+    if len(totals) >= 2 and abs(totals[0] - totals[1]) != int(diff_total):
+        return False, "diff mismatch facts"
+    segs = _coverage_segments(answer or "")
     for i, q in enumerate(qtys or []):
-        if not _count_mentioned(answer or "", int(q)):
+        q = int(q)
+        own = [s for s in segs if _count_mentioned(s, q)]
+        if not own:
             return False, f"missing qty {q} (option {i + 1})"
-    for i, u in enumerate(unit_prices or []):
-        if int(u) not in quoted:
-            return False, f"missing unit price (option {i + 1})"
-    for i, t in enumerate(total_prices or []):
-        if int(t) not in quoted:
-            return False, f"missing option total (option {i + 1})"
-    if int(diff_total) not in quoted:
+        pooled: set[int] = set()
+        for s in own:
+            pooled |= _seg_digits(s)
+        if base_prices and i < len(base_prices) and base_prices[i]:
+            if int(base_prices[i]) not in pooled:
+                return False, f"option {i + 1} base price not bound to qty {q}"
+        if int(unit_prices[i]) not in pooled:
+            return False, f"option {i + 1} unit price not bound to qty {q}"
+        if int(total_prices[i]) not in pooled:
+            return False, f"option {i + 1} total not bound to qty {q}"
+        if tier_pcts and i < len(tier_pcts):
+            try:
+                pct = float(tier_pcts[i])
+            except (TypeError, ValueError):
+                pct = 0.0
+            if pct > 0:
+                blob = " ".join(own)
+                found = {
+                    _to_percent_number(m.group(1))
+                    for m in _PERCENT_RE.finditer(blob)
+                }
+                found.discard(None)
+                if not any(abs(float(f) - pct) < 1e-6 for f in found):
+                    return False, f"option {i + 1} tier not bound to qty {q}"
+    diff_segs = [
+        s for s in segs
+        if re.search(
+            r"chenh\s*lech|difference|diff",
+            _strip_diacritics((s or "").lower()),
+        )
+    ]
+    dpool: set[int] = set()
+    for s in (diff_segs or segs):
+        dpool |= _seg_digits(s)
+    if int(diff_total) not in dpool:
         return False, "missing diff total"
-    if not _count_mentioned(answer or "", int(stock_qty)):
+    if diff_segs and int(diff_total) not in _seg_digits(" ".join(diff_segs)):
+        return False, "diff not bound to diff line"
+    stock_segs = [
+        s for s in segs
+        if re.search(
+            r"\b(ton|kho|con|du\s*giao)\b",
+            _strip_diacritics((s or "").lower()),
+        ) and _count_mentioned(s, int(stock_qty))
+    ]
+    if not stock_segs:
         return False, "missing stock qty"
     return True, ""
 
@@ -1758,19 +1890,74 @@ def variant_listing_ok(
     raw_query: str,
     variants: list[dict],
 ) -> tuple[bool, str]:
-    """Check a storage/color listing covers variants without extra facts."""
+    """Check each storage/color pair is listed as a true variant pair."""
     if is_refusal_answer(answer or ""):
         return False, "refusal"
-    ans_norm = _strip_diacritics((answer or "").lower())
+    want: list[tuple[str, str]] = []
     for v in variants or []:
         if not isinstance(v, dict):
             continue
-        stor = str(v.get("storage") or "").strip().lower()
-        col = str(v.get("color") or "").strip().lower()
-        if stor and stor not in ans_norm:
-            return False, f"missing storage {stor}"
-        if col and _strip_diacritics(col) not in ans_norm:
-            return False, f"missing color {col}"
+        stor = _strip_diacritics(str(v.get("storage") or "").strip().lower())
+        col = _strip_diacritics(str(v.get("color") or "").strip().lower())
+        if stor and col:
+            want.append((stor, col))
+    if want:
+        segs = _coverage_segments(answer or "")
+        norm_segs = [_strip_diacritics((s or "").lower()) for s in segs]
+        for stor, col in want:
+            hit = any(stor in s and col in s for s in norm_segs)
+            if not hit:
+                flat = _strip_diacritics((answer or "").lower())
+                if stor in flat and col in flat:
+                    return False, f"cross-paired {stor}/{col}"
+                if stor not in flat:
+                    return False, f"missing storage {stor}"
+                return False, f"missing color {col}"
+        pair_res = [
+            (s, re.findall(r"\b\d{1,4}\s?(?:gb|tb)\b", s, re.IGNORECASE))
+            for s in norm_segs
+        ]
+        for s, stor_hits in pair_res:
+            if len(stor_hits) >= 2:
+                cols_in = [c for _, c in want if c in s]
+                if len(set(cols_in)) >= 2:
+                    return False, "cross-paired variant line"
+        want_set = {(s, c) for s, c in want}
+        want_storages = {s for s, _ in want_set}
+        for s in norm_segs:
+            stor_hits = re.findall(r"\b\d{1,4}\s?(?:gb|tb)\b", s, re.IGNORECASE)
+            for sh in stor_hits:
+                sh_n = _strip_diacritics(sh.lower().replace(" ", ""))
+                if sh_n not in {
+                    _strip_diacritics(a.lower().replace(" ", "")) for a in want_storages
+                }:
+                    return False, f"hallucinated storage {sh}"
+            cols_in = [c for _, c in want if c in s]
+            if stor_hits and cols_in:
+                for sh in stor_hits:
+                    sh_n = _strip_diacritics(sh.lower().replace(" ", ""))
+                    for c in set(cols_in):
+                        cand = (_strip_diacritics(sh_n), c)
+                        norm_want = {
+                            (
+                                _strip_diacritics(a.lower().replace(" ", "")),
+                                b,
+                            )
+                            for a, b in want_set
+                        }
+                        if cand not in norm_want:
+                            return False, f"hallucinated pair {sh}/{c}"
+    else:
+        ans_norm = _strip_diacritics((answer or "").lower())
+        for v in variants or []:
+            if not isinstance(v, dict):
+                continue
+            stor = str(v.get("storage") or "").strip().lower()
+            col = str(v.get("color") or "").strip().lower()
+            if stor and stor not in ans_norm:
+                return False, f"missing storage {stor}"
+            if col and _strip_diacritics(col) not in ans_norm:
+                return False, f"missing color {col}"
     if _looks_like_listing_question(raw_query) and not _asks_price_or_stock(raw_query):
         if _VND_RE.search(answer or ""):
             return False, "unsolicited price"

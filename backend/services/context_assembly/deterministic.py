@@ -746,7 +746,7 @@ async def variant_price(
                 discount_percent=float(pct or 0.0),
             )
     lines.append(
-        "Em đã chốt đúng 1 chiếc theo yêu cầu để anh/chị giữ hàng nhé."
+        "Báo giá trên áp dụng cho 1 chiếc."
         if qty <= 1 and qty_confirmed else
         "Từ 10 chiếc trở lên áp dụng chiết khấu theo số lượng — "
         "anh/chị cho em biết số lượng cần để em báo giá chi tiết nhé."

@@ -3611,6 +3611,9 @@ async def _run_ask_pipeline(
                 unit_prices=[int(round(float(_ln["priced"].unit_price_after_discount or 0))) for _ln in _blines],
                 total_prices=[int(round(float(_ln["priced"].total_price or 0))) for _ln in _blines],
                 grand_total=int(_grand),
+                skus=[str(_ln["variant"].get("variant_sku") or "") for _ln in _blines],
+                base_prices=[int(round(float(_ln["priced"].list_price or 0))) for _ln in _blines],
+                discount_pcts=[float(_ln["priced"].discount_percent or 0.0) for _ln in _blines],
             )
             if not _b_cov_ok:
                 _b_fb = await _short_answer(
@@ -3742,6 +3745,14 @@ async def _run_ask_pipeline(
                 ],
                 diff_total=int(abs(_diff)),
                 stock_qty=int(_dv.get("stock_qty") or 0),
+                base_prices=[
+                    int(round(float(_o0["priced"].list_price or 0))),
+                    int(round(float(_o1["priced"].list_price or 0))),
+                ],
+                tier_pcts=[
+                    float(_o0["priced"].discount_percent or 0.0),
+                    float(_o1["priced"].discount_percent or 0.0),
+                ],
             )
             if not _d_cov_ok:
                 _d_fb = await _short_answer(
