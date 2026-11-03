@@ -363,6 +363,143 @@ def _classify_money_role(sentence: str, m_start: int, m_end: int) -> str | None:
         return "total" if total_pos > unit_pos else "unit"
     return None
 
+_BASE_CTX_KEYS = (
+    "gia ap dung", "gia niem yet", "gia ban", "gia khuyen mai",
+    "gia goc", "gia list", "list price",
+)
+_UNIT_AFTER_KEYS = (
+    "don gia sau giam", "don gia", "sau giam", "sau chiet khau",
+)
+
+def _classify_money_role3(text: str, m_start: int, m_end: int) -> str | None:
+    """Classify a money mention as base, unit-after-discount or total."""
+    norm = _strip_diacritics((text or "").lower())
+    window = norm[max(0, m_start - 64):m_start]
+    cands = (
+        ("base", max((window.rfind(k) for k in _BASE_CTX_KEYS), default=-1)),
+        ("unit", max((window.rfind(k) for k in _UNIT_AFTER_KEYS), default=-1)),
+        ("total", max((window.rfind(k) for k in _TOTAL_CTX_KEYS), default=-1)),
+    )
+    role, pos = max(cands, key=lambda t: t[1])
+    return role if pos >= 0 else None
+
+
+def _money_roles_in_text(blob: str) -> dict[int, set[str | None]]:
+    """Map each VND number to the roles it carries in ``blob``."""
+    roles: dict[int, set[str | None]] = {}
+    for m in _VND_RE.finditer(blob or ""):
+        n = _to_vnd_number(m.group(1))
+        if n is None:
+            continue
+        roles.setdefault(n, set()).add(
+            _classify_money_role3(blob, m.start(), m.end()))
+    return roles
+
+
+def _require_money_role(
+    roles: dict[int, set[str | None]],
+    expected: int,
+    want: str,
+    label: str,
+) -> str | None:
+    """Check ``expected`` occurs with role ``want``; None when bound."""
+    if int(expected) not in roles:
+        return f"{label} missing (no binding)"
+    got = roles[int(expected)]
+    if want in got:
+        return None
+    known = sorted(r for r in got if r)
+    if known:
+        return f"{label} role swapped (found as {', '.join(known)})"
+    return f"{label} role unresolved, fallback required"
+
+
+_STOCK_SENT_HINT_RE = re.compile(
+    r"\b(ton|kho)\b|khong\s*du|chua\s*du|thieu|het\s*hang|chay\s*hang"
+    r"|con\s*du|san\s*giao|du\s*giao",
+)
+_STOCK_NEG_RE = re.compile(
+    r"(khong|chua)\s*du|thieu|het\s*hang|chay\s*hang",
+)
+_STOCK_POS_RE = re.compile(r"\bdu\b")
+_CLAUSE_SPLIT_RE = re.compile(r"[,;]|nhung|\bma\b", re.IGNORECASE)
+
+
+def _is_stock_sentence(sent: str, stock_qty: int, qtys: list[int]) -> bool:
+    norm = _strip_diacritics((sent or "").lower())
+    if _STOCK_SENT_HINT_RE.search(norm):
+        return True
+    if _STOCK_POS_RE.search(norm) and (
+        _count_mentioned(sent, int(stock_qty))
+        or any(_count_mentioned(sent, int(q)) for q in (qtys or []))
+    ):
+        return True
+    return False
+
+
+def _dual_stock_conclusion_ok(
+    answer: str,
+    *,
+    stock_qty: int,
+    qtys: list[int],
+) -> tuple[bool, str]:
+    """Check each option's fulfillment claim against stock, no summing."""
+    stock = int(stock_qty)
+    qs = [int(q) for q in (qtys or [])]
+    sents = [
+        s.strip()
+        for s in re.split(r"(?<=[.;!\n])\s+", answer or "")
+        if s.strip()
+    ]
+    if len(qs) >= 2:
+        combo = sum(qs)
+        if all(combo != q for q in qs):
+            for sent in sents:
+                n = _strip_diacritics(sent.lower())
+                if _count_mentioned(sent, combo) and re.search(
+                    r"ca\s*hai|cong\s*don|gop\s*don|tong\s*dat"
+                    r"|dat\s*ca|ca\s*2\s*phuong",
+                    n,
+                ):
+                    return False, "summed alternative options into one order"
+    claims = [s for s in sents if _is_stock_sentence(s, stock, qs)]
+    if not claims:
+        if not _count_mentioned(answer or "", stock):
+            return False, "missing stock qty"
+        return True, ""
+    for sent in claims:
+        mentioned = [q for q in qs if _count_mentioned(sent, q)]
+        targets = mentioned or list(qs)
+        clauses = [
+            c for c in _CLAUSE_SPLIT_RE.split(sent) if c.strip()
+        ] or [sent]
+        for q in targets:
+            truth_ok = stock >= int(q)
+            scope = sent
+            if mentioned:
+                scope = next(
+                    (c for c in clauses
+                     if re.search(rf"(?<!\d){q}\b", c)),
+                    sent,
+                )
+            win = _strip_diacritics(scope.lower())
+            neg = bool(_STOCK_NEG_RE.search(win))
+            pos = bool(_STOCK_POS_RE.search(win)) and not neg
+            if neg and not truth_ok:
+                m2 = re.search(r"thieu\s*(\d[\d.,]*)", win)
+                if m2:
+                    short = _to_vnd_number(m2.group(1))
+                    if short is not None and short != int(q) - stock:
+                        return False, (
+                            f"option qty {q} shortage figure wrong"
+                        )
+                continue
+            if neg and truth_ok:
+                return False, f"option qty {q} falsely claimed insufficient"
+            if pos and not truth_ok:
+                return False, f"option qty {q} falsely claimed sufficient"
+    return True, ""
+
 def _closest_pct_in_f(target: float, f_numbers: Sequence[float]) -> float:
     return min(f_numbers, key=lambda n: abs(n - target))
 
@@ -1757,16 +1894,27 @@ def basket_coverage_ok(
                 own = [s for s in own if s in lab_segs] or lab_segs
         if not own:
             return False, f"missing qty {q} (line {i + 1})"
-        pooled: set[int] = set()
-        for s in own:
-            pooled |= _seg_digits(s)
+        blob = " ".join(own)
+        roles = _money_roles_in_text(blob)
         if base_prices and i < len(base_prices) and base_prices[i]:
-            if int(base_prices[i]) not in pooled:
-                return False, f"line {i + 1} base price not bound to qty {q}"
-        if int(unit_prices[i]) not in pooled:
-            return False, f"line {i + 1} unit price not bound to qty {q}"
-        if int(total_prices[i]) not in pooled:
-            return False, f"line {i + 1} total not bound to qty {q}"
+            err = _require_money_role(
+                roles, int(base_prices[i]), "base",
+                f"line {i + 1} base price",
+            )
+            if err:
+                return False, f"{err} (qty {q})"
+        err = _require_money_role(
+            roles, int(unit_prices[i]), "unit",
+            f"line {i + 1} unit price",
+        )
+        if err:
+            return False, f"{err} (qty {q})"
+        err = _require_money_role(
+            roles, int(total_prices[i]), "total",
+            f"line {i + 1} total",
+        )
+        if err:
+            return False, f"{err} (qty {q})"
         if discount_pcts and i < len(discount_pcts):
             try:
                 pct = float(discount_pcts[i])
@@ -1821,16 +1969,27 @@ def dual_coverage_ok(
         own = [s for s in segs if _count_mentioned(s, q)]
         if not own:
             return False, f"missing qty {q} (option {i + 1})"
-        pooled: set[int] = set()
-        for s in own:
-            pooled |= _seg_digits(s)
+        blob = " ".join(own)
+        roles = _money_roles_in_text(blob)
         if base_prices and i < len(base_prices) and base_prices[i]:
-            if int(base_prices[i]) not in pooled:
-                return False, f"option {i + 1} base price not bound to qty {q}"
-        if int(unit_prices[i]) not in pooled:
-            return False, f"option {i + 1} unit price not bound to qty {q}"
-        if int(total_prices[i]) not in pooled:
-            return False, f"option {i + 1} total not bound to qty {q}"
+            err = _require_money_role(
+                roles, int(base_prices[i]), "base",
+                f"option {i + 1} base price",
+            )
+            if err:
+                return False, f"{err} (qty {q})"
+        err = _require_money_role(
+            roles, int(unit_prices[i]), "unit",
+            f"option {i + 1} unit price",
+        )
+        if err:
+            return False, f"{err} (qty {q})"
+        err = _require_money_role(
+            roles, int(total_prices[i]), "total",
+            f"option {i + 1} total",
+        )
+        if err:
+            return False, f"{err} (qty {q})"
         if tier_pcts and i < len(tier_pcts):
             try:
                 pct = float(tier_pcts[i])
@@ -1859,15 +2018,12 @@ def dual_coverage_ok(
         return False, "missing diff total"
     if diff_segs and int(diff_total) not in _seg_digits(" ".join(diff_segs)):
         return False, "diff not bound to diff line"
-    stock_segs = [
-        s for s in segs
-        if re.search(
-            r"\b(ton|kho|con|du\s*giao)\b",
-            _strip_diacritics((s or "").lower()),
-        ) and _count_mentioned(s, int(stock_qty))
-    ]
-    if not stock_segs:
-        return False, "missing stock qty"
+    stock_ok, stock_reason = _dual_stock_conclusion_ok(
+        answer or "", stock_qty=int(stock_qty),
+        qtys=[int(q) for q in (qtys or [])],
+    )
+    if not stock_ok:
+        return False, stock_reason
     return True, ""
 
 
