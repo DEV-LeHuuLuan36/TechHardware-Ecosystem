@@ -81,6 +81,7 @@ class ConversationState:
         "snapshot_version",
         "last_turn_kind",
         "pending_qty",
+        "confirmed_qty",
         "last_listed_products",
         "pending_accessory",
         "compare_pair",
@@ -112,6 +113,7 @@ class ConversationState:
         self.snapshot_version: int = 0
         self.last_turn_kind: Optional[str] = None
         self.pending_qty: Optional[int] = None
+        self.confirmed_qty: Optional[int] = None
         self.last_listed_products: List[Dict[str, Any]] = []
         self.pending_accessory: Optional[bool] = None
         self.compare_pair: Optional[List[Dict[str, Any]]] = None
@@ -143,6 +145,7 @@ class ConversationState:
             "snapshot_version": int(self.snapshot_version or 0),
             "last_turn_kind": self.last_turn_kind,
             "pending_qty": self.pending_qty,
+            "confirmed_qty": self.confirmed_qty,
             "last_listed_products": list(self.last_listed_products or []),
             "pending_accessory": self.pending_accessory,
             "compare_pair": list(self.compare_pair or []) if self.compare_pair else None,
@@ -176,6 +179,7 @@ class ConversationState:
         st.snapshot_version = int(doc.get("snapshot_version") or 0)
         st.last_turn_kind = doc.get("last_turn_kind")
         st.pending_qty = doc.get("pending_qty")
+        st.confirmed_qty = doc.get("confirmed_qty")
         st.last_listed_products = list(doc.get("last_listed_products") or [])
         st.pending_accessory = doc.get("pending_accessory")
         st.compare_pair = doc.get("compare_pair")
@@ -336,6 +340,80 @@ def _extract_ram_digits(text: str) -> Optional[str]:
     return None
 
 
+_QTY_UNIT_RE = re.compile(
+    r"(-?\d{1,4})\s*(chi[eế]c|c[aá]i|b[oộ]|m[aá]y|sp|con)\b",
+    re.IGNORECASE,
+)
+_STORAGE_UNIT_RE = re.compile(r"\b(\d{1,4})\s*(GB|TB|MB)\b", re.IGNORECASE)
+_BARE_NUMBER_RE = re.compile(r"(?<![\w.,])(\d{1,4})(?![\w])")
+
+
+def _strip_accents(text: str) -> str:
+    import unicodedata
+    nfkd = unicodedata.normalize("NFKD", str(text or "").lower())
+    out = "".join(ch for ch in nfkd if not unicodedata.combining(ch))
+    return out.replace("đ", "d")
+
+
+def _qty_in_text(text: str) -> Optional[int]:
+    """Quantity stated with a unit word ("3 chiếc")."""
+    m = _QTY_UNIT_RE.search(text)
+    if m is None:
+        return None
+    try:
+        n = int(m.group(1))
+    except ValueError:
+        return None
+    if re.search(r"(?i)\bâm\b", text) and n > 0:
+        n = -abs(n)
+    return n
+
+
+def _storage_in_text(text: str) -> Optional[str]:
+    """Storage stated with an explicit unit ("512GB")."""
+    m = _STORAGE_UNIT_RE.search(text)
+    if m is None:
+        return None
+    return _norm_storage(f"{m.group(1)}{m.group(2)}")
+
+
+def _bare_number_in_text(text: str) -> Optional[int]:
+    """A standalone number that is neither a quantity nor a storage unit."""
+    m = _BARE_NUMBER_RE.search(text)
+    if m is None:
+        return None
+    try:
+        return int(m.group(1))
+    except ValueError:
+        return None
+
+
+def _color_in_text(text: str, variants: List[Dict[str, Any]]) -> Optional[str]:
+    """The variant colour the user named in this turn."""
+    target = _strip_accents(text)
+    for v in variants:
+        c = str(v.get("color") or "").strip()
+        if not c:
+            continue
+        norm = _strip_accents(c)
+        if len(norm) < 2:
+            continue
+        if re.search(rf"(?<![a-z0-9]){re.escape(norm)}(?![a-z0-9])", target):
+            return c
+    return None
+
+
+def _storage_variant(
+    storage: Optional[str], variants: List[Dict[str, Any]]
+) -> Optional[Dict[str, Any]]:
+    if not storage:
+        return None
+    return next(
+        (v for v in variants if _storage_variants_match(v.get("storage"), storage)),
+        None,
+    )
+
+
 async def resolve_followup(
     *,
     state: ConversationState,
@@ -383,61 +461,68 @@ async def resolve_followup(
     if not text:
         return out
 
-    if state.pending_clarification == "qty":
-        m_qty = re.search(
-            r"(-?\d{1,4})\s*(chi[eế]c|c[aá]i|b[oộ]|m[aá]y|sp|con)\b",
-            text, re.IGNORECASE,
-        )
-        if m_qty is None and re.fullmatch(
-            r"\s*-?\d{1,4}\s*[.?!]*\s*", text
-        ):
-            m_qty = re.search(r"-?\d{1,4}", text)
-        if m_qty is not None:
-            try:
-                raw_n = int(m_qty.group(1) if m_qty.lastindex else m_qty.group(0))
-            except ValueError:
-                raw_n = 1
-            if re.search(r"(?i)\bâm\b", text) and raw_n > 0:
-                raw_n = -abs(raw_n)
-            out["qty_override"] = raw_n
-            out["storage_override"] = state.confirmed_storage
-            out["color_override"] = state.confirmed_color
-            out["resolved"] = True
-            out["pending_clarification"] = "qty"
-            return out
-
-    # A bare/unit quantity right after a unit-price answer stays on
-    # the quote even when the turn never set pending qty explicitly.
-    if (
-        state.pending_clarification is None
-        and state.active_product_id
-        and (state.confirmed_storage or state.confirmed_variant_sku)
-        and not _EXPLICIT_STORAGE_RE.search(text)
-    ):
-        m_qty2 = re.search(
-            r"(-?\d{1,4})\s*(chi[eế]c|c[aá]i|b[oộ]|m[aá]y|sp|con)\b",
-            text, re.IGNORECASE,
-        )
-        if m_qty2 is None and re.fullmatch(
-            r"\s*-?\d{1,4}\s*[.?!]*\s*", text
-        ):
-            m_qty2 = re.search(r"-?\d{1,4}", text)
-        if m_qty2 is not None:
-            try:
-                raw_n2 = int(m_qty2.group(1) if m_qty2.lastindex else m_qty2.group(0))
-            except ValueError:
-                raw_n2 = 1
-            if re.search(r"(?i)\bâm\b", text) and raw_n2 > 0:
-                raw_n2 = -abs(raw_n2)
-            out["qty_override"] = raw_n2
-            out["storage_override"] = state.confirmed_storage
-            out["color_override"] = state.confirmed_color
-            out["resolved"] = True
-            return out
-
     ram = _extract_ram_digits(text)
     if ram:
         out["ram_override"] = ram
+        out["resolved"] = True
+        return out
+
+    # Facts the user states in THIS turn always win over the saved ones.
+    turn_qty = _qty_in_text(text)
+    turn_storage = _storage_in_text(text)
+    turn_color = _color_in_text(text, variants)
+    bare = _bare_number_in_text(text)
+
+    if turn_qty is None and turn_storage is None and bare is not None:
+        if state.pending_clarification == "qty":
+            turn_qty = bare
+        elif state.pending_clarification in ("storage", "variant"):
+            turn_storage = _norm_storage(str(bare))
+        elif state.confirmed_storage or state.confirmed_variant_sku:
+            turn_qty = bare
+        else:
+            turn_storage = _norm_storage(str(bare))
+
+    if turn_storage is None and turn_qty is None and turn_color is None:
+        m_sw = re.search(
+            r"(?:đổi\s*sang|chuy[ểe]n\s*sang|l[ấa]y|"
+            r"chuy[ểe]n|đ[ổo]i|sang)\s*"
+            r"(\d{1,4})\s*(GB|TB|MB)?",
+            text,
+            re.IGNORECASE,
+        )
+        if m_sw:
+            candidate = _norm_storage(m_sw.group(1) + (m_sw.group(2) or ""))
+            if _storage_variant(candidate, variants) is not None:
+                turn_storage = candidate
+
+    if turn_storage is not None:
+        match = _storage_variant(turn_storage, variants)
+        # A storage that is not in the catalogue stays in the raw query so
+        # the resolver can report the mismatch instead of guessing.
+        turn_storage = turn_storage if match is not None else None
+
+    if turn_qty is not None or turn_storage is not None or turn_color is not None:
+        storage = turn_storage
+        color = turn_color
+        if storage is None:
+            storage = state.confirmed_storage
+            if color is None:
+                color = state.confirmed_color
+        else:
+            pool = [
+                v for v in variants
+                if _storage_variants_match(v.get("storage"), storage)
+            ]
+            if color is None and state.confirmed_color:
+                if any(
+                    str(v.get("color") or "") == state.confirmed_color
+                    for v in pool
+                ):
+                    color = state.confirmed_color
+        out["qty_override"] = turn_qty
+        out["storage_override"] = storage
+        out["color_override"] = color
         out["resolved"] = True
         return out
 
@@ -452,38 +537,6 @@ async def resolve_followup(
         return out
 
     if state.pending_clarification in ("storage", "variant"):
-        m = re.search(r"\b(\d{1,4})\b", text)
-        if m:
-            chosen_storage = _norm_storage(m.group(1))
-            match = next(
-                (
-                    v for v in variants
-                    if _storage_variants_match(v.get("storage"), chosen_storage)
-                ),
-                None,
-            )
-            if match:
-                actual = str(match.get("storage") or "").strip().upper()
-                out["storage_override"] = actual
-                out["color_override"] = state.confirmed_color
-                out["resolved"] = True
-                return out
-        m2 = re.search(r"(\d{1,4})\s*(GB|TB|MB)?", text, re.IGNORECASE)
-        if m2 and m2.group(2):
-            chosen_storage = _norm_storage(m2.group(1) + (m2.group(2) or ""))
-            match = next(
-                (
-                    v for v in variants
-                    if _storage_variants_match(v.get("storage"), chosen_storage)
-                ),
-                None,
-            )
-            if match:
-                actual = str(match.get("storage") or "").strip().upper()
-                out["storage_override"] = actual
-                out["color_override"] = state.confirmed_color
-                out["resolved"] = True
-                return out
         if re.search(r"(b[ảa]n\s*đầu|đầu\s*tiên|rẻ\s*nhất|thấp\s*nhất)", text, re.IGNORECASE):
             cheapest = min(
                 (v for v in variants if isinstance(v.get("price"), (int, float))),
@@ -496,36 +549,7 @@ async def resolve_followup(
                 out["resolved"] = True
                 return out
 
-    if state.pending_clarification == "color":
-        from services.context_assembly.extractor import _strip_diacritics_local
-        target = _strip_diacritics_local(text).lower()
-        for v in variants:
-            c = (v.get("color") or "").strip().lower()
-            if c and _strip_diacritics_local(c) in target:
-                out["color_override"] = v.get("color")
-                if state.confirmed_storage:
-                    out["storage_override"] = state.confirmed_storage
-                out["resolved"] = True
-                return out
-
     if not state.pending_clarification:
-        m = re.fullmatch(r"\s*(\d{1,4})\s*", text)
-        if m:
-            chosen_storage = _norm_storage(m.group(1))
-            match = next(
-                (
-                    v for v in variants
-                    if _storage_variants_match(v.get("storage"), chosen_storage)
-                ),
-                None,
-            )
-            if match:
-                actual = str(match.get("storage") or "").strip().upper()
-                out["storage_override"] = actual
-                out["color_override"] = state.confirmed_color
-                out["resolved"] = True
-                return out
-
         if re.search(
             r"(bao\s*nhi[êe]u\s*(gb|tb|mb|kb)?|"
             r"dung\s*l[ưu][ợo]ng|"
@@ -541,31 +565,6 @@ async def resolve_followup(
             out["storage_override"] = None
             out["capacity_list"] = True
             return out
-
-        m_sw = re.search(
-            r"(?:đổi\s*sang|chuy[ểe]n\s*sang|l[ấa]y|"
-            r"chuy[ểe]n|đ[ổo]i|sang)\s*"
-            r"(\d{1,4})\s*(GB|TB|MB)?",
-            text,
-            re.IGNORECASE,
-        )
-        if m_sw:
-            chosen_storage = _norm_storage(
-                m_sw.group(1) + (m_sw.group(2) or "")
-            )
-            match = next(
-                (
-                    v for v in variants
-                    if _storage_variants_match(v.get("storage"), chosen_storage)
-                ),
-                None,
-            )
-            if match:
-                actual = str(match.get("storage") or "").strip().upper()
-                out["storage_override"] = actual
-                out["color_override"] = state.confirmed_color
-                out["resolved"] = True
-                return out
 
     return out
 
@@ -591,6 +590,7 @@ async def update_state_from_turn(
     exclude_color: Optional[str] = None,
     confirmed_variant_sku: Optional[str] = None,
     pending_qty: Optional[int] = None,
+    confirmed_qty: Optional[int] = None,
     last_listed_products: Optional[List[Dict[str, Any]]] = None,
     pending_accessory: Optional[bool] = None,
     compare_pair: Optional[List[Dict[str, Any]]] = None,
@@ -647,6 +647,8 @@ async def update_state_from_turn(
             setattr(state, _attr, _val if str(_val).strip() else None)
     if pending_qty is not None:
         state.pending_qty = pending_qty
+    if confirmed_qty is not None:
+        state.confirmed_qty = confirmed_qty
     if last_listed_products is not None:
         state.last_listed_products = list(last_listed_products)
     if pending_accessory is not None:

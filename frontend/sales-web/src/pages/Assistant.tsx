@@ -406,13 +406,12 @@ function splitConflictDisplay(content: string): { prefix: string; notice: string
   };
 }
 
-// Copy uses the effective answer; retracted text never copies alone.
+// Copy uses the effective answer; the retracted text is never copied.
 function conflictCopyText(content: string, replacement?: string | null): string {
   const cleanReplacement = (replacement || '').trim();
   if (cleanReplacement) return markdownToPlainText(cleanReplacement);
-  const { prefix } = splitConflictDisplay(content);
-  const cleanPrefix = markdownToPlainText(prefix || content);
-  return `[${STREAM_RETRACTED_LABEL}]\n${cleanPrefix}`;
+  const { notice } = splitConflictDisplay(content);
+  return markdownToPlainText(notice || content || '');
 }
 
 export const Assistant: React.FC = () => {
@@ -1672,24 +1671,10 @@ export const Assistant: React.FC = () => {
                     placeholder={t('assistant.draftPlaceholder')}
                   />
                 ) : turn.kind === 'qa' && turn.role === 'assistant' && turn.data?.stream_conflict ? (
+                  // The rejected text is kept in the audit log, never shown
+                  // as a long card: only the verified answer is displayed.
                   <div className="space-y-3">
-                    <div
-                      data-testid="stream-conflict-retracted"
-                      className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 opacity-80"
-                    >
-                      <div className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-amber-300">
-                        {STREAM_RETRACTED_LABEL}
-                      </div>
-                      <div className="whitespace-pre-line text-[14px] text-th-text-muted line-through">
-                        {splitConflictDisplay(turn.content).prefix}
-                      </div>
-                      {splitConflictDisplay(turn.content).notice && (
-                        <div className="mt-2 text-[12px] text-amber-200/90">
-                          {splitConflictDisplay(turn.content).notice}
-                        </div>
-                      )}
-                    </div>
-                    {turn.data?.verified_alternative && (
+                    {turn.data?.verified_alternative ? (
                       <div
                         data-testid="stream-conflict-replacement"
                         className="rounded-xl border border-emerald-500/40 bg-emerald-500/10 p-3"
@@ -1700,6 +1685,14 @@ export const Assistant: React.FC = () => {
                         <div className="whitespace-pre-line text-[15px] text-th-text">
                           {turn.data.verified_alternative}
                         </div>
+                      </div>
+                    ) : (
+                      <div
+                        data-testid="stream-conflict-notice"
+                        className="rounded-xl border border-th-border bg-th-surface-1 p-3 text-[14px] text-th-text"
+                      >
+                        {splitConflictDisplay(turn.content).notice ||
+                          t('assistant.noVerifiedAnswer', 'Em chưa có đáp án đã xác minh cho câu hỏi này. Anh/chị cho em biết cụ thể hơn giúp em tra nhé.')}
                       </div>
                     )}
                   </div>
@@ -1835,27 +1828,8 @@ export const Assistant: React.FC = () => {
                       </div>
                     )}
 
-                    {/* Smooth typewriter controls: stay visible while the queue owns the turn. */}
-                    {turn.kind === 'qa' && turn.role === 'assistant' && (turn.typewriterActive || (turn.progressiveFull && !turn.progressiveDone)) && (
-                      <>
-                        <button
-                          type="button"
-                          data-testid="progressive-stop"
-                          onClick={() => stopProgressiveTurn(idx)}
-                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-medium transition-colors cursor-pointer bg-transparent hover:bg-th-surface-2 border-th-border-strong text-th-text-muted hover:text-th-text"
-                        >
-                          {t('assistant.stopProgressive', 'Dừng')}
-                        </button>
-                        <button
-                          type="button"
-                          data-testid="progressive-show-all"
-                          onClick={() => showAllProgressiveTurn(idx)}
-                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-medium transition-colors cursor-pointer bg-transparent hover:bg-th-surface-2 border-th-border-strong text-th-text-muted hover:text-th-text"
-                        >
-                          {t('assistant.showAllProgressive', 'Hiện toàn bộ')}
-                        </button>
-                      </>
-                    )}
+                    {/* The typewriter is stopped from the composer; the bubble
+                        keeps only the feedback actions. */}
 
                     {/* Source arrow. Hidden for answers that carry no
                         citation metadata at all (e.g. a bare greeting). */}
@@ -2044,111 +2018,6 @@ onClick={() => setTurns((prev) => {
             'assistant.restoreFailed',
             'Không mở lại được cuộc trò chuyện cũ. Đã bắt đầu cuộc trò chuyện mới.',
           )}
-        </div>
-      )}
-
-      {/* ---- Clarification buttons ---- */}
-      {clarificationData && mode === 'qa' && (
-        <div className="shrink-0 mb-2 bg-th-surface-1 border border-th-warning/30 rounded-xl p-4 space-y-3">
-          <div className="text-xs text-amber-200 font-semibold">
-            {clarificationData.reason ||
-              t('assistant.clarificationPrompt', 'Vui lòng chọn một tùy chọn:')}
-          </div>
-          <div className="flex flex-wrap gap-2">
-            {clarificationData.candidates.map((c, i) => {
-              const isProductPick = (clarificationData as any)?.field === 'product';
-              const label = isProductPick
-                ? ((c as any).product_name || `Tùy chọn ${i + 1}`)
-                : [
-                c.storage || '',
-                c.color || '',
-                c.price != null ? c.price.toLocaleString('vi-VN') + 'đ' : '',
-              ]
-                .filter(Boolean)
-                .join(' · ');
-              const disabled = isProductPick ? false : (c.price == null || c.price <= 0);
-              const optId = (c as any).option_id || (c as any).product_id || (c as any).variant_sku || '';
-              return (
-                <button
-                  key={(c as any).option_id || (c as any).product_id || (c as any).variant_sku || i}
-                  type="button"
-                  disabled={disabled || isRunning}
-                  onClick={() => {
-                    if (isRunning) return;
-                    const clarId = (clarificationData as any)?.clarification_id ?? null;
-                    if (isProductPick) {
-                      sendQa((c as any).product_name || label, {
-                        clarification_id: clarId,
-                        option_id: optId || null,
-                        selected_product_id: (c as any).product_id || optId || null,
-                      });
-                      return;
-                    }
-                    sendQa(
-                      (c.storage ? 'bản ' + c.storage + ' ' : '') +
-                      (c.color ? c.color + ' ' : '') +
-                      (c.price != null && c.price > 0
-                        ? 'giá ' + c.price.toLocaleString('vi-VN') + 'đ'
-                        : ''),
-                      { clarification_id: clarId, option_id: optId || null },
-                    );
-                  }}
-                  className="px-3.5 py-2 bg-th-surface-2 hover:bg-th-surface-2 disabled:bg-th-bg disabled:text-th-text-faint text-th-text text-xs rounded-full border border-th-border-strong font-medium transition-colors disabled:cursor-not-allowed cursor-pointer"
-                >
-                  {label || `Tùy chọn ${i + 1}`}
-                </button>
-              );
-            })}
-          </div>
-          <div className="flex flex-wrap gap-2 pt-1">
-            <button
-              type="button"
-              disabled={isRunning}
-              onClick={() => {
-                if (isRunning) return;
-                const clarId = (clarificationData as any)?.clarification_id ?? null;
-                sendQa('Bỏ qua lựa chọn', { clarification_id: clarId, is_skip: true });
-              }}
-              className="px-3 py-1.5 text-xs rounded-full border border-th-border-strong text-th-text-muted hover:text-th-text disabled:cursor-not-allowed cursor-pointer"
-            >
-              {t('assistant.clarificationSkip', 'Bỏ qua')}
-            </button>
-            {!clarCustomOpen ? (
-              <button
-                type="button"
-                disabled={isRunning}
-                onClick={() => setClarCustomOpen(true)}
-                className="px-3 py-1.5 text-xs rounded-full border border-th-border-strong text-th-text-muted hover:text-th-text disabled:cursor-not-allowed cursor-pointer"
-              >
-                {t('assistant.clarificationCustom', 'Nhập khác')}
-              </button>
-            ) : (
-              <div className="flex gap-2 items-center w-full">
-                <input
-                  value={clarCustomText}
-                  onChange={(e) => setClarCustomText(e.target.value)}
-                  placeholder={t('assistant.clarificationCustomPh', 'Nhập dung lượng / màu / nhu cầu khác…')}
-                  className="flex-1 px-3 py-1.5 text-xs rounded-full bg-th-bg border border-th-border-strong text-th-text outline-none"
-                />
-                <button
-                  type="button"
-                  disabled={isRunning || !clarCustomText.trim()}
-                  onClick={() => {
-                    if (isRunning) return;
-                    const v = clarCustomText.trim();
-                    if (!v) return;
-                    const clarId = (clarificationData as any)?.clarification_id ?? null;
-                    setClarCustomOpen(false);
-                    setClarCustomText('');
-                    sendQa(v, { clarification_id: clarId, custom_input: v });
-                  }}
-                  className="px-3 py-1.5 text-xs rounded-full bg-th-primary text-white disabled:opacity-50 cursor-pointer"
-                >
-                  {t('common.send', 'Gửi')}
-                </button>
-              </div>
-            )}
-          </div>
         </div>
       )}
 

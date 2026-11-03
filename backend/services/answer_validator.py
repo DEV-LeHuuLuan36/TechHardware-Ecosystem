@@ -18,8 +18,8 @@ except Exception:  # pragma: no cover
 RULE_NUMERIC_MISMATCH = "numeric_mismatch"
 RULE_HALLUCINATED_PRODUCT = "hallucinated_product"
 RULE_NO_CITATIONS = "no_citations"
-                                                                 
 RULE_HALLUCINATED_SPEC = "hallucinated_spec"
+RULE_ARITHMETIC_MISMATCH = "arithmetic_mismatch"
 
 @dataclass
 class ValidationFinding:
@@ -363,6 +363,45 @@ def _classify_money_role(sentence: str, m_start: int, m_end: int) -> str | None:
         return "total" if total_pos > unit_pos else "unit"
     return None
 
+
+_MULT_EXPR_RE = re.compile(
+    r"(?P<qty>\d{1,5})\s*(?:x|×|\*)\s*"
+    r"(?P<unit>[\d][\d.,]*)\s*(?:đ|đồng|dong|vnd|vnđ)?\s*"
+    r"(?:==|=|→|->)\s*"
+    r"(?P<total>[\d][\d.,]*)",
+    re.IGNORECASE,
+)
+
+_UNIT_SUFFIX_RE = re.compile(
+    r"\s*(?:đ|đồng|dong|vnd|vnđ)"
+    r"(?:\s*/\s*(?:chiếc|chiec|cái|cai|máy|may|sp))?"
+    r"|\s*/\s*(?:chiếc|chiec|cái|cai|máy|may|sp)"
+    r"|\s*(?:chiếc|chiec|cái|cai|máy|may|sp)\b",
+    re.IGNORECASE,
+)
+
+
+def _money_role_in_expression(
+    sentence: str,
+    m_start: int,
+    m_end: int,
+) -> str | None:
+    """Bind a money mention that is an operand of ``qty × unit = total``.
+
+    Inside an equation the unit operand is the unit price and the result
+    is the total, whatever the surrounding keywords suggest. Without this
+    a leading "thành tiền" makes the unit price look like a total, and
+    the normalizer then rewrites it into a broken equation.
+    """
+    for m in _MULT_EXPR_RE.finditer(sentence or ""):
+        u_start, u_end = m.span("unit")
+        t_start, t_end = m.span("total")
+        if m_start < u_end and m_end > u_start:
+            return "unit"
+        if m_start < t_end and m_end > t_start:
+            return "total"
+    return None
+
 _BASE_CTX_KEYS = (
     "gia ap dung", "gia niem yet", "gia ban", "gia khuyen mai",
     "gia goc", "gia list", "list price",
@@ -536,7 +575,11 @@ def _normalize_answer_numeric_consistency(
             ans_n = _to_vnd_number(m.group(1))
             if ans_n is None:
                 continue
-            role = _classify_money_role(s_text, m.start(), m.end()) if roles_available else None
+            role = None
+            if roles_available:
+                role = _money_role_in_expression(s_text, m.start(), m.end())
+                if role is None:
+                    role = _classify_money_role(s_text, m.start(), m.end())
             if role == "unit":
                 candidates = list(s_unit)
                 field_name = "unit_price_vnd"
@@ -628,9 +671,9 @@ def _normalize_answer_numeric_consistency(
             abs_end = s_start + m.end()
                                                                     
             tail = s_text[m.end():]
-            unit_match = re.match(r"\s*([^\d\s.,;:!?]*)", tail)
-            unit = unit_match.group(1) if unit_match else ""
-                                                                    
+            unit_match = _UNIT_SUFFIX_RE.match(tail)
+            unit = unit_match.group(0) if unit_match else ""
+
             if replacement.endswith("đ") and unit.startswith("đ"):
                 unit = unit[1:]
             repl_full = f"{replacement}{unit}"
@@ -701,6 +744,106 @@ def _normalize_answer_numeric_consistency(
         out = out[:s] + repl + out[e:]
         findings.append(finding)
     return out, findings
+
+
+def _verify_multiplication_expressions(
+    answer: str,
+    structured_pricing_results: Sequence[Any] | None,
+) -> list[ValidationFinding]:
+    """Check every ``qty × unit = total`` expression in the answer.
+
+    The operands must match the verified pricing roles (quantity,
+    unit price, total) and the arithmetic itself must hold. A wrong
+    operand is NOT rewritten from a number pool: the draft is
+    rejected so the Rule Engine facts are shown instead.
+    """
+    findings: list[ValidationFinding] = []
+    if not answer:
+        return findings
+    qtys: list[int] = []
+    units: list[int] = []
+    totals: list[int] = []
+    for pr in structured_pricing_results or []:
+        if not isinstance(pr, dict):
+            continue
+        if pr.get("data_error") or pr.get("discontinued"):
+            continue
+        try:
+            q = int(pr.get("qty") or 0)
+            if q > 0:
+                qtys.append(q)
+        except (TypeError, ValueError):
+            pass
+        for key, bucket in (
+            ("list_price", units),
+            ("unit_price_after_discount", units),
+            ("total_price", totals),
+        ):
+            try:
+                raw = pr.get(key)
+                if raw is not None and float(raw) > 0:
+                    bucket.append(int(round(float(raw))))
+            except (TypeError, ValueError):
+                continue
+    for m in _MULT_EXPR_RE.finditer(answer):
+        qty_n = _to_vnd_number(m.group("qty"))
+        unit_n = _to_vnd_number(m.group("unit"))
+        total_n = _to_vnd_number(m.group("total"))
+        if qty_n is None or unit_n is None or total_n is None:
+            continue
+        snippet = m.group(0)
+        if qtys and qty_n not in qtys:
+            findings.append(ValidationFinding(
+                rule=RULE_ARITHMETIC_MISMATCH,
+                field="qty",
+                original_value=snippet,
+                replaced_with=None,
+                reason=(
+                    "Số lượng trong phép tính không khớp số lượng đã xác minh; "
+                    "cần FALLBACK về dữ liệu Rule Engine"
+                ),
+                snippet=snippet,
+            ))
+            continue
+        if units and not any(abs(unit_n - u) <= 10_000 for u in units):
+            findings.append(ValidationFinding(
+                rule=RULE_ARITHMETIC_MISMATCH,
+                field="unit_price_vnd",
+                original_value=snippet,
+                replaced_with=None,
+                reason=(
+                    "Đơn giá trong phép tính không khớp dữ liệu hệ thống; "
+                    "cần FALLBACK về dữ liệu Rule Engine"
+                ),
+                snippet=snippet,
+            ))
+            continue
+        if totals and not any(abs(total_n - t) <= 10_000 for t in totals):
+            findings.append(ValidationFinding(
+                rule=RULE_ARITHMETIC_MISMATCH,
+                field="total_price_vnd",
+                original_value=snippet,
+                replaced_with=None,
+                reason=(
+                    "Tổng tiền trong phép tính không khớp dữ liệu hệ thống; "
+                    "cần FALLBACK về dữ liệu Rule Engine"
+                ),
+                snippet=snippet,
+            ))
+            continue
+        if qty_n * unit_n != total_n:
+            findings.append(ValidationFinding(
+                rule=RULE_ARITHMETIC_MISMATCH,
+                field="total_price_vnd",
+                original_value=snippet,
+                replaced_with=None,
+                reason=(
+                    f"Phép tính sai: {qty_n} × {unit_n} = {qty_n * unit_n}, "
+                    f"không phải {total_n}; cần FALLBACK về dữ liệu Rule Engine"
+                ),
+                snippet=snippet,
+            ))
+    return findings
 
 
 def _candidate_model_families(build: Any) -> list[str]:
@@ -2168,6 +2311,62 @@ def _format_fblock_as_answer(f_block_text: str) -> str:
     return "\n".join(lines)
 
 
+_FBLOCK_QUOTED_NAME_RE = re.compile(r'"([^"]+)"')
+_FBLOCK_SKU_RE = re.compile(r"\b[A-Z0-9]+(?:-[A-Z0-9]+){1,}\b")
+
+
+def _scope_fblock_to_product(
+    f_block_text: str,
+    *,
+    product_name: str,
+    variant_skus: Sequence[str] | None = None,
+) -> str:
+    """Keep only the F-block fact lines that belong to one product.
+
+    The Rule Engine renders a fact line per catalogue row, so a turn
+    that resolved a single product would otherwise answer with the
+    warranty, stock and price of every product in the session. A line
+    is kept when it quotes the product name or names one of its
+    variant SKUs; a line that names no product at all (a discount
+    tier, a policy) is kept as well because it belongs to the quote,
+    not to the catalogue.
+    """
+    if not f_block_text:
+        return ""
+    name = str(product_name or "").strip()
+    if not name:
+        return f_block_text
+    base = name
+    try:
+        from services.product_display import base_product_name
+        base = base_product_name(name) or name
+    except Exception:
+        base = name
+
+    wanted_names = {n.lower() for n in (name, base) if n}
+    wanted_skus = {str(s).strip().lower() for s in (variant_skus or []) if s}
+
+    kept: list[str] = []
+    for ln in _collect_fblock_lines(f_block_text):
+        quoted = {m.group(1).strip().lower() for m in _FBLOCK_QUOTED_NAME_RE.finditer(ln)}
+        skus = {m.group(0).lower() for m in _FBLOCK_SKU_RE.finditer(ln)}
+        if wanted_skus & skus:
+            kept.append(ln)
+            continue
+        if quoted & wanted_names:
+            kept.append(ln)
+            continue
+        # A line that names no product and no SKU belongs to the
+        # quote itself (discount tier, policy), so it stays.
+        if not quoted and not skus:
+            kept.append(ln)
+    if not kept:
+        return ""
+    lines = ["Thông tin đã xác minh từ hệ thống:", ""]
+    lines.extend(f"- {ln}" for ln in kept)
+    return "\n".join(lines)
+
+
 def _segment_field(seg: Any, name: str) -> Any:
     """Read one field of a segment.
 
@@ -2298,6 +2497,22 @@ def validate_answer(
         answer, f_block_text, structured_pricing_results=pricing_results,
     )
     findings.extend(f_numeric)
+
+    # A wrong multiplication is a wrong answer, not a formatting nit:
+    # the operands and the result must all be the verified ones.
+    f_math = _verify_multiplication_expressions(
+        corrected, structured_pricing_results=pricing_results,
+    )
+    if f_math:
+        findings.extend(f_math)
+        return ValidationOutcome(
+            outcome="FALLBACK",
+            corrected_answer=_format_fblock_as_answer(f_block_text),
+            findings=findings,
+            warnings=[
+                "arithmetic_expression_mismatch; Rule Engine facts returned verbatim"
+            ],
+        )
 
     if is_refusal_answer(answer):
         findings.append(ValidationFinding(

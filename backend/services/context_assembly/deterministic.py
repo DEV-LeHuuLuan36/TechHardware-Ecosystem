@@ -685,7 +685,7 @@ async def variant_price(
         lines.append(f"{base_label}: {_vnd(eff)}/chiếc.")
         if pct > 0:
             lines.append(
-                f"Chiết khấu {pct:g}% (bậc {tier} chiếc): "
+                f"Chiết khấu {pct:g}% (bậc {tier}): "
                 f"{_vnd(unit_after)}/chiếc."
             )
         elif tier:
@@ -745,14 +745,17 @@ async def variant_price(
                 discount_policy_version_no=getattr(priced, "discount_policy_version_no", None),
                 discount_percent=float(pct or 0.0),
             )
-    lines.append(
-        "Báo giá trên áp dụng cho 1 chiếc."
-        if qty <= 1 and qty_confirmed else
-        "Từ 10 chiếc trở lên áp dụng chiết khấu theo số lượng — "
-        "anh/chị cho em biết số lượng cần để em báo giá chi tiết nhé."
-        if qty <= 1 else
-        "Anh/chị cho em biết số lượng chốt để em giữ hàng nhé."
-    )
+    if qty <= 1:
+        lines.append(
+            "Báo giá trên áp dụng cho 1 chiếc."
+            if qty_confirmed else
+            "Từ 10 chiếc trở lên áp dụng chiết khấu theo số lượng — "
+            "anh/chị cho em biết số lượng cần để em báo giá chi tiết nhé."
+        )
+    else:
+        # The quantity is already known: the quote is scoped to it and
+        # never promises to hold stock or create an order.
+        lines.append(f"Báo giá trên áp dụng cho {qty} chiếc.")
     return DeterministicAnswer(
         answer="\n".join(lines),
         product_id=str(product.get("_id") or product.get("id") or ""),

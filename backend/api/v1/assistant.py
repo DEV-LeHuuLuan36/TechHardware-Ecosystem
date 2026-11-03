@@ -10,7 +10,7 @@ import time
 import uuid
 from collections.abc import AsyncIterator
 from datetime import datetime
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import StreamingResponse
@@ -35,6 +35,7 @@ from services.answer_validator import (
     validate_answer,
 )
 from services.assistant_queue import AssistantQueue
+from services.conversation_state import update_state_from_turn
 from services.llm_gateway import LLMRequest, LLMStreamEvent, llm_gateway
 
 logger = logging.getLogger("ipksa.assistant")
@@ -173,6 +174,12 @@ def _build_quote_facts(
         lines.append("Số lượng này chưa đạt bậc chiết khấu nào")
     lines.append(f"Đơn giá sau chiết khấu: {_vnd_text(priced.unit_price_after_discount)}/chiếc")
     lines.append(f"Thành tiền {qty} chiếc: {_vnd_text(priced.total_price)}")
+    # State the multiplication explicitly so the model copies the
+    # verified operands instead of recomputing them.
+    lines.append(
+        f"Phép tính thành tiền: {qty} × "
+        f"{_vnd_text(priced.unit_price_after_discount)} = {_vnd_text(priced.total_price)}"
+    )
     if isinstance(stock, (int, float)):
         stock_n = int(stock)
         if stock_n < qty:
@@ -351,6 +358,66 @@ def _parse_vnd_amounts(text: str) -> list[int]:
     return out
 
 
+async def _match_pending_product_by_text(
+    *,
+    state: Any,
+    raw_query: str,
+    product_repo: Any,
+) -> Optional[Dict[str, Any]]:
+    """Match a pending product clarification answered in plain text.
+
+    The Sales Web client no longer sends ``option_id``, so the customer
+    types the product line ("iPhone 18 Pro 256GB"). The candidate rows
+    the assistant listed last turn are the only ones that may match.
+    """
+    listed = list(getattr(state, "last_listed_products", None) or [])
+    if not listed or product_repo is None:
+        return None
+    query = _norm_lower(raw_query or "")
+    if not query:
+        return None
+    hits: list[tuple[int, Dict[str, Any]]] = []
+    for row in listed:
+        pid = str(row.get("id") or row.get("product_id") or "").strip()
+        if not pid:
+            continue
+        try:
+            doc = await product_repo.get_by_id(pid)
+        except Exception:
+            doc = None
+        if not isinstance(doc, dict) or not doc.get("name"):
+            continue
+        name = str(doc.get("name") or "")
+        name_key = _norm_lower(name)
+        if not name_key or name_key not in query:
+            continue
+        hits.append((len(name_key), doc))
+    if not hits:
+        return None
+    # The most specific catalogue name wins.
+    hits.sort(key=lambda t: t[0], reverse=True)
+    top_len = hits[0][0]
+    best = [d for ln, d in hits if ln == top_len]
+    if len(best) != 1:
+        return None
+    doc = best[0]
+    try:
+        from core.database import get_database as _gdb_txt
+        db = _gdb_txt()
+        cur = (
+            await db["docx_sessions"].find_one({"status": "Current"})
+            if db is not None else None
+        )
+        csid = str(cur["_id"]) if cur and cur.get("_id") else None
+    except Exception:
+        csid = None
+    doc_sid = doc.get("current_session_id")
+    doc_sid = str(doc_sid) if doc_sid is not None else None
+    if csid and doc_sid is not None and doc_sid != csid:
+        return None
+    return doc
+
+
 async def _resolve_pending_selection(
     *,
     state: Any,
@@ -393,6 +460,15 @@ async def _resolve_pending_selection(
         if selected_product_id and option_id and selected_product_id != option_id:
             return "stale", {"pool": list(getattr(state, "candidate_variants", None) or [])}
         if not _prod_pick and not _has_custom:
+            # No option_id came with the turn: the answer may still name
+            # the product line in plain text.
+            _text_pick = await _match_pending_product_by_text(
+                state=state, raw_query=raw_query, product_repo=product_repo,
+            )
+            if _text_pick is not None:
+                return "product_resolved", {
+                    "product": _text_pick, "product_id": str(_text_pick.get("_id") or ""),
+                }
             return "none", None
         _listed = list(getattr(state, "last_listed_products", None) or [])
         _cands_prod = list(getattr(state, "candidate_variants", None) or [])
@@ -991,6 +1067,33 @@ async def _synthesize_bulk_quote(
     if validation.outcome == "FALLBACK":
         fallback["warnings"] = ["llm_rejected_by_validator", *validation.warnings]
         fallback["model_used"] = llm_result.model_used
+        # The rejected draft stays in the audit log; the bubble shows
+        # the Rule Engine quote instead.
+        try:
+            from repositories.documents import audit_log_repo as _quote_audit_repo
+            await _quote_audit_repo.create({
+                "actor_username": "",
+                "actor_role": "",
+                "action": "post_validator_can_thiep",
+                "target_type": "assistant_message",
+                "target_id": str(build.id or "unknown"),
+                "details": {
+                    "changes": [
+                        {
+                            "rule": f.rule,
+                            "field": f.field,
+                            "original_value": f.original_value,
+                            "replaced_with": f.replaced_with,
+                            "reason": f.reason,
+                        }
+                        for f in validation.findings
+                    ],
+                    "rejected_draft": (llm_result.answer or "")[:2000],
+                },
+                "created_at": datetime.utcnow(),
+            })
+        except Exception:
+            pass
         return fallback
     final_text = validation.corrected_answer or ""
     if not _quote_answer_complete(final_text, priced):
@@ -1091,6 +1194,54 @@ def _extract_f_block(prompt_text: str) -> str:
     end_match = re.search(r"=== |\[RÀNG BUỘC", prompt_text[m.end():])
     end = (m.end() + end_match.start()) if end_match else len(prompt_text)
     return prompt_text[start:end].strip()
+
+
+async def _scoped_fallback_facts(
+    *,
+    f_block_text: str,
+    primary_product: Optional[Dict[str, Any]],
+    state: Any,
+    variant_skus: Optional[List[str]] = None,
+    grounded_lines: Optional[List[str]] = None,
+) -> str:
+    """Build the fallback answer from one product's verified facts.
+
+    The Rule Engine renders a fact line per catalogue row, so a turn
+    that resolved a single product must not answer with the warranty
+    and price of the whole session. The grounded facts the pipeline
+    already computed come first; the F-block is only used to fill the
+    gaps and only for the product the turn resolved.
+    """
+    product_name = ""
+    variants: List[Dict[str, Any]] = []
+    if primary_product is not None:
+        product_name = str(primary_product.get("name") or "")
+        variants = [
+            v for v in (primary_product.get("variants") or [])
+            if isinstance(v, dict)
+        ]
+    if not product_name:
+        product_name = str(getattr(state, "active_product_name", None) or "")
+    if not product_name:
+        return "\n".join(grounded_lines or [])
+
+    skus = {str(v.get("variant_sku") or "").strip() for v in variants}
+    skus.discard("")
+    skus.update(str(s).strip() for s in (variant_skus or []) if s)
+
+    from services.answer_validator import _scope_fblock_to_product
+    scoped = _scope_fblock_to_product(
+        f_block_text,
+        product_name=product_name,
+        variant_skus=sorted(skus),
+    )
+    # The grounded facts are the more precise answer (they name the
+    # variant the turn resolved), so they win; the scoped F-block only
+    # fills in when the pipeline computed no fact of its own.
+    grounded = "\n".join(grounded_lines or [])
+    if grounded.strip():
+        return grounded
+    return scoped
 
 
 def _corrections_to_contract_fields(
@@ -1845,8 +1996,18 @@ def _is_topic_switch(
     return bool(new_brand_key and saved_brand_key and new_brand_key != saved_brand_key)
 
 
+_QUERY_SWITCH_WORDS = frozenset({
+    "sang", "chuyen", "chuyển", "doi", "đổi", "thay", "lay", "lấy",
+    "chose", "chon", "chọn", "mua", "dat", "đặt", "go", "gửi",
+})
+
+
 def _distinctive_query_tokens(keywords: Optional[List[str]]) -> List[str]:
-    """Typed names that are neither generic nouns nor storage/number tokens."""
+    """Typed names that are neither generic nouns nor storage/number tokens.
+
+    A verb like "sang" in "chuyển sang Samsung ..." must not veto the
+    product match, so switch words are dropped here.
+    """
     from services.context_assembly.extractor import _GENERIC_NOUNS
 
     out: List[str] = []
@@ -1855,6 +2016,8 @@ def _distinctive_query_tokens(keywords: Optional[List[str]]) -> List[str]:
         if len(k) < 4 or _GENERIC_NOUNS.fullmatch(k.lower()):
             continue
         if re.fullmatch(r"\d+\s*(?:gb|tb|mb|kb)?", k, re.IGNORECASE):
+            continue
+        if _norm_lower(k) in _QUERY_SWITCH_WORDS:
             continue
         out.append(k)
     return out
@@ -2028,6 +2191,77 @@ def _decide_is_followup_budget(
     if word_count > 8:
         return False
     return True
+
+
+def _label_warranty_variant(
+    answer: str,
+    *,
+    product_name: str,
+    confirmed_variant_sku: str,
+    variants: List[Dict[str, Any]],
+) -> str:
+    """Name the confirmed variant in a warranty answer.
+
+    A catalogue product row carries one base name even when it holds
+    several storage and colour variants, so a customer who already
+    confirmed 512GB would otherwise be told about the 256GB row.
+    """
+    base = str(product_name or "").strip()
+    sku = str(confirmed_variant_sku or "").strip()
+    if not answer or not base or not sku:
+        return answer
+    try:
+        from services.product_display import base_product_name
+        stem = base_product_name(base) or base
+    except Exception:
+        stem = base
+    for variant in variants or []:
+        if not isinstance(variant, dict):
+            continue
+        if str(variant.get("variant_sku") or "") != sku:
+            continue
+        parts = [
+            str(variant.get("storage") or "").strip(),
+            str(variant.get("color") or "").strip(),
+        ]
+        suffix = " · ".join(p for p in parts if p)
+        if not suffix:
+            break
+        # The catalogue name already ends in the base capacity, so the
+        # variant label replaces it instead of being appended to it.
+        label = f"{stem} — {suffix}"
+        return answer.replace(base, label, 1)
+    return answer
+
+
+def _is_capability_query(query: str) -> bool:
+    """Return True when the user asks what the assistant can do.
+
+    "Chào bạn, bạn hỗ trợ được gì?" is a greeting plus a capability
+    question; it must be answered from the assistant identity config
+    instead of falling through to the product pipeline.
+    """
+    norm = _norm_lower(query or "")
+    if not norm:
+        return False
+    if re.search(r"\d", norm):
+        return False
+    for kw in (
+        "giá", "bao nhiêu", "còn hàng", "bảo hành", "dung lượng",
+        "mua", "so sánh", "chính sách", "tương thích", "tồn kho",
+    ):
+        if kw in norm:
+            return False
+    return bool(re.search(
+        r"(hỗ\s*trợ\s*được\s*gì|ho\s*tro\s*duoc\s*gi|"
+        r"làm\s*được\s*gì|lam\s*duoc\s*gi|"
+        r"giúp\s*được\s*gì|giup\s*duoc\s*gi|"
+        r"biết\s*làm\s*gì|biet\s*lam\s*gi|"
+        r"chức\s*năng\s*gì|chuc\s*nang\s*gi|"
+        r"làm\s*được\s*những\s*gì|lam\s*duoc\s*nhung\s*gi|"
+        r"có\s*thể\s*làm\s*gì|co\s*the\s*lam\s*gi)",
+        norm,
+    ))
 
 
 def _is_pure_greeting(query: str) -> bool:
@@ -2260,6 +2494,53 @@ async def _maybe_handle_smalltalk_or_overview(
             yield {"type": "citations", "items": []}
             yield {"type": "final", "response": greeting_resp}
         return _gen()
+    if _is_capability_query(query):
+        latency_ms = int((time.perf_counter() - t_start) * 1000)
+        try:
+            from config.assistant_identity import capability_answer
+            answer = capability_answer()
+        except Exception:
+            answer = (
+                "Mình hỗ trợ tra cứu sản phẩm, báo giá theo dung lượng, "
+                "màu và số lượng, cùng tồn kho và bảo hành. "
+                "Anh/chị cần hỏi sản phẩm nào ạ?"
+            )
+        capability_resp = AssistantAskResponse(
+            answer=answer,
+            citations=[],
+            context_build_id="capability",
+            outcome="OK",
+            mode="FALLBACK",
+            snapshot_version=1,
+            latency_ms=latency_ms,
+            model_used=None,
+            warnings=["smalltalk_capability"],
+            conversation_id=state.conversation_id,
+        )
+        message_id = await _persist_message(
+            user=user, payload=payload, response=capability_resp,
+            conversation_id=state.conversation_id,
+        )
+        if message_id:
+            capability_resp.message_id = message_id
+        try:
+            await update_state_from_turn(
+                state=state,
+                raw_query=payload.query,
+                active_product=None,
+                confirmed_storage=state.confirmed_storage,
+                confirmed_color=state.confirmed_color,
+                pending_clarification=state.pending_clarification,
+                last_turn_kind="smalltalk",
+                snapshot_version=1,
+            )
+        except Exception:
+            pass
+
+        async def _gen_capability():
+            yield {"type": "citations", "items": []}
+            yield {"type": "final", "response": capability_resp}
+        return _gen_capability()
     if _is_overview_query(query):
         overview = await _catalog_overview_payload()
         latency_ms = int((time.perf_counter() - t_start) * 1000)
@@ -2936,11 +3217,35 @@ async def _run_ask_pipeline(
             if _rv.resolved and isinstance(_rv.variant, dict):
                 _rv_var = dict(_rv.variant)
                 _rv_sku = str(_rv_var.get("variant_sku") or "")
-                resp = await _short_answer(
-                    f"Em đã chốt {_prod_for_rv.get('name') or ''}"
+                _rv_label = (
+                    f"{_prod_for_rv.get('name') or ''}"
                     f"{(' ' + str(_rv_var.get('storage'))) if _rv_var.get('storage') else ''}"
                     f"{(' · ' + str(_rv_var.get('color'))) if _rv_var.get('color') else ''} "
-                    f"(mã {_rv_sku}). Anh/chị muốn báo giá bao nhiêu chiếc bản này ạ?",
+                    f"(mã {_rv_sku})"
+                )
+                _rv_answer = ""
+                if IntentKind.PRICING in entities.intents:
+                    try:
+                        from services.context_assembly.deterministic import (
+                            variant_price as _det_variant_price,
+                        )
+                        _det_rv = await _det_variant_price(
+                            _prod_for_rv, _rv_var, qty=1, qty_confirmed=False,
+                        )
+                    except Exception:
+                        _det_rv = None
+                    if _det_rv is not None and (_det_rv.answer or "").strip():
+                        _rv_answer = _det_rv.answer
+                if not _rv_answer:
+                    from services.assistant_turn.dialogue import (
+                        qty_request_text as _dlg_qty_request,
+                    )
+                    _rv_answer = (
+                        f"Em đã chốt {_rv_label}. "
+                        + _dlg_qty_request(variant_label="bản này")
+                    )
+                resp = await _short_answer(
+                    _rv_answer,
                     warnings=["product_selection_resolved"],
                     kind="variant_selection",
                 )
@@ -2971,9 +3276,15 @@ async def _run_ask_pipeline(
                 return
             if _rv.needs_clarification:
                 _pr_clar_id = uuid.uuid4().hex
+                from services.assistant_turn.dialogue import (
+                    variant_question as _dlg_variant_question,
+                )
                 resp = await _short_answer(
-                    "Em để các lựa chọn đúng nguồn bên dưới, "
-                    "anh/chị chọn một giúp em nhé.",
+                    _dlg_variant_question(
+                        field_name=_rv.field_name,
+                        product_name=str(_prod_for_rv.get("name") or ""),
+                        candidates=list(_rv.candidates or []),
+                    ),
                     outcome="NEEDS_CLARIFICATION",
                     warnings=["variant_selection_after_product"],
                     needs_clar=_rv.to_payload(_pr_clar_id),
@@ -3094,9 +3405,17 @@ async def _run_ask_pipeline(
                 pass
         except Exception:
             pass
+        from services.assistant_turn.dialogue import (
+            variant_question as _dlg_variant_question,
+        )
         resp = await _short_answer(
-            "Em để các lựa chọn đúng nguồn bên dưới, "
-            "anh/chị chọn một giúp em nhé.",
+            _dlg_variant_question(
+                field_name="variant",
+                product_name=str(
+                    (getattr(state, "active_product_name", None) or "")
+                ),
+                candidates=list(_pool),
+            ),
             outcome="NEEDS_CLARIFICATION",
             warnings=["variant_selection_ambiguous"],
             needs_clar={
@@ -3132,12 +3451,25 @@ async def _run_ask_pipeline(
             )
         except (TypeError, ValueError):
             _follow_q = None
+        _turn_qty = int(getattr(entities, "qty", 1) or 1)
+        _qty_stated = bool(
+            getattr(entities, "qty_explicit", False)
+            or _follow_q is not None
+            or _turn_qty > 1
+        )
         if (
             _res_sku
-            and _res_sku == str(getattr(state, "confirmed_variant_sku", None) or "")
             and (
-                int(getattr(entities, "qty", 1) or 1) > 1
-                or _follow_q is not None
+                (
+                    _res_sku == str(getattr(state, "confirmed_variant_sku", None) or "")
+                    and (
+                        _turn_qty > 1
+                        or _follow_q is not None
+                    )
+                )
+                # A variant switch that also names a quantity updates
+                # both in the same turn; the quote path keeps the qty.
+                or _qty_stated
             )
         ):
             _sel_status = "none"
@@ -3173,10 +3505,36 @@ async def _run_ask_pipeline(
             str(v.get("variant_sku") or "") == _sel_sku
             for v in _cands_of(_owner_doc)
         ):
-            resp = await _short_answer(
-                f"Em đã chốt {_sel_variant.get('storage') or ''}"
+            _sel_label = (
+                f"{_sel_variant.get('storage') or ''}"
                 f"{(' · ' + str(_sel_variant.get('color'))) if _sel_variant.get('color') else ''} "
-                f"(mã {_sel_sku}). Anh/chị muốn báo giá bao nhiêu chiếc bản này ạ?",
+                f"(mã {_sel_sku})"
+            )
+            # A price question is answered with the price; the quantity
+            # stays open so a later "3 chiếc" updates the same variant.
+            _sel_answer = ""
+            if IntentKind.PRICING in entities.intents:
+                try:
+                    from services.context_assembly.deterministic import (
+                        variant_price as _det_variant_price,
+                    )
+                    _det_sel = await _det_variant_price(
+                        _owner_doc, _sel_variant, qty=1, qty_confirmed=False,
+                    )
+                except Exception:
+                    _det_sel = None
+                if _det_sel is not None and (_det_sel.answer or "").strip():
+                    _sel_answer = _det_sel.answer
+            if not _sel_answer:
+                from services.assistant_turn.dialogue import (
+                    qty_request_text as _dlg_qty_request,
+                )
+                _sel_answer = (
+                    f"Em đã chốt {_sel_label}. "
+                    + _dlg_qty_request(variant_label="bản này")
+                )
+            resp = await _short_answer(
+                _sel_answer,
                 warnings=["variant_selection_resolved"],
                 kind="variant_selection",
             )
@@ -3215,14 +3573,23 @@ async def _run_ask_pipeline(
         or getattr(payload, "selected_color", None)
         or getattr(payload, "selected_product_id", None)
     ):
-        _names = ", ".join(
-            f"{str(v.get('storage') or '—')} · {str(v.get('color') or '—')}"
-            for v in (list((_sel_info or {}).get("pool") or [])[:6])
+        from services.assistant_turn.dialogue import (
+            no_match_question as _dlg_no_match,
         )
+        _pool_rows = [
+            v for v in (list((_sel_info or {}).get("pool") or []))
+            if isinstance(v, dict)
+        ]
+        _available = [
+            f"{str(v.get('storage') or '—')} · {str(v.get('color') or '—')}"
+            for v in _pool_rows
+        ]
         resp = await _short_answer(
-            "Thông tin anh/chị vừa gửi chưa khớp biến thể nào trong các lựa chọn "
-            f"đang chờ ({_names or 'chưa có danh sách'}). "
-            "Anh/chị chọn lại đúng một lựa chọn giúp em nhé.",
+            _dlg_no_match(
+                product_name=str(getattr(state, "active_product_name", None) or ""),
+                given=str(payload.query or ""),
+                available=_available,
+            ),
             outcome="NEEDS_CLARIFICATION",
             warnings=["variant_selection_no_match"],
             needs_clar={
@@ -5153,9 +5520,14 @@ async def _run_ask_pipeline(
                 _pline_listed.append({
                     "id": _pid, "name": str(_d.get("name") or ""),
                 })
+            from services.assistant_turn.dialogue import (
+                product_line_question as _dlg_line_question,
+            )
             resp = await _short_answer(
-                "Em để các dòng máy đúng nguồn bên dưới, "
-                "anh/chị chọn một giúp em nhé.",
+                _dlg_line_question(
+                    _pline_names,
+                    subject=f"dòng {resolution.product}",
+                ),
                 outcome="NEEDS_CLARIFICATION",
                 warnings=["product_line_clarification_needed"],
                 needs_clar={
@@ -5356,9 +5728,10 @@ async def _run_ask_pipeline(
                     ),
                 })
 
+    # The variant is already fully confirmed for the pinned product, so
+    # a clarification question would only ask the customer to repeat it.
     skip_clarification = (
         variant_resolution.needs_clarification
-        and (intent_pricing or in_pending_pricing_session)
         and state.active_product_id is not None
         and primary_product is not None
         and str(primary_product.get("id") or primary_product.get("_id") or "")
@@ -5369,10 +5742,14 @@ async def _run_ask_pipeline(
     if variant_resolution.needs_clarification and (intent_pricing or in_pending_pricing_session) and not skip_clarification and _sel_status != "skipped":
         latency_ms = int((time.perf_counter() - t_start) * 1000)
         _clar_id = uuid.uuid4().hex
+        from services.assistant_turn.dialogue import (
+            variant_question as _dlg_variant_question,
+        )
         clr_resp = AssistantAskResponse(
-            answer=(
-                "Em để các lựa chọn đúng nguồn bên dưới, "
-                "anh/chị chọn một giúp em nhé."
+            answer=_dlg_variant_question(
+                field_name=variant_resolution.field_name,
+                product_name=variant_resolution.product_name or "",
+                candidates=list(variant_resolution.candidates or []),
             ),
             citations=[],
             context_build_id=str(build.id or "clarification"),
@@ -5429,6 +5806,16 @@ async def _run_ask_pipeline(
         _qty_confirmed = bool(getattr(entities, "qty_explicit", False)) or (
             followup_resolution.get("qty_override") is not None
         )
+        # A quantity the customer already confirmed stays in force until
+        # a new turn states a different one.
+        if not _qty_confirmed and quote_qty <= 1:
+            try:
+                _prev_qty = int(getattr(state, "confirmed_qty", None) or 0)
+            except (TypeError, ValueError):
+                _prev_qty = 0
+            if _prev_qty > 1:
+                quote_qty = _prev_qty
+                _qty_confirmed = True
         det_v = await variant_price(
             active_doc or {"name": variant_resolution.product_name},
             variant_resolution.variant or {},
@@ -5459,6 +5846,7 @@ async def _run_ask_pipeline(
                 "confirmed_variant_sku": str(
                     (variant_resolution.variant or {}).get("variant_sku") or ""
                 ) or None,
+                "confirmed_qty": int(quote_qty) if _qty_confirmed else None,
             })
             if primary_product is None and variant_resolution.product_id:
                 primary_product = {
@@ -5568,6 +5956,7 @@ async def _run_ask_pipeline(
                 pending_clarification=None,
                 last_turn_kind="pricing",
                 snapshot_version=int(build.snapshot_version or 0),
+                confirmed_qty=int(quote_qty) if _qty_confirmed else None,
             )
             latency_ms = int((time.perf_counter() - t_start) * 1000)
             quote_items: list[AssistantCitation] = []
@@ -5761,9 +6150,11 @@ async def _run_ask_pipeline(
                         "stock_qty": None,
                     })
                     _amb_listed.append({"id": _hpid, "name": str(_h.get("name") or "")})
+                from services.assistant_turn.dialogue import (
+                    product_line_question as _dlg_line_question,
+                )
                 _amb_resp2 = await _short_answer(
-                    "Em để các dòng máy đúng nguồn bên dưới, "
-                    "anh/chị chọn một giúp em nhé.",
+                    _dlg_line_question(_amb_names, subject=f"dòng {target}"),
                     outcome="NEEDS_CLARIFICATION",
                     warnings=["product_line_clarification_needed"],
                     needs_clar={
@@ -5849,6 +6240,53 @@ async def _run_ask_pipeline(
                         "variants": prod.get("variants") or [],
                     }
 
+    # A turn that only names a product ("iPhone 18 Pro 256GB") asks
+    # nothing specific, so the model would read the whole catalogue
+    # F-block and enumerate every product. Ask the customer what they
+    # want to know about that product instead.
+    _bare_product_turn = (
+        not intent_pricing
+        and IntentKind.UNKNOWN in entities.intents
+        and not list(getattr(entities, "sku_mentions", None) or [])
+        and resolution.product is not None
+        and not resolution.is_listing
+        and not resolution.is_brand_question
+        and _sel_status not in ("resolved", "product_resolved", "skipped")
+    )
+    if _bare_product_turn:
+        _bare_name = str(
+            (primary_product or {}).get("name") or resolution.product or ""
+        )
+        _bare_resp = await _short_answer(
+            f"Anh/chị muốn hỏi gì về {_bare_name} ạ? "
+            "Em có thể tra giá, tồn kho, bảo hành hay thông số cho anh/chị.",
+            outcome="NEEDS_CLARIFICATION",
+            warnings=["product_turn_needs_intent"],
+            needs_clar={
+                "field": "intent",
+                "reason": (
+                    f"Khách chỉ nêu tên sản phẩm {_bare_name} mà chưa nêu "
+                    "cần tra thông tin gì."
+                ),
+            },
+            kind="bare_product",
+        )
+        try:
+            await update_state_from_turn(
+                state=state, raw_query=payload.query,
+                active_product=primary_product,
+                confirmed_storage=state.confirmed_storage,
+                confirmed_color=state.confirmed_color,
+                pending_clarification=None,
+                last_turn_kind="product_intent",
+                snapshot_version=int(build.snapshot_version or 0),
+            )
+        except Exception:
+            pass
+        yield {"type": "citations", "items": []}
+        yield {"type": "final", "response": _bare_resp}
+        return
+
     if IntentKind.WARRANTY in entities.intents and state.active_product_id and not resolution.product:
         det = await det_product_warranty(state.active_product_id)
         if det is not None and det.product_id:
@@ -5863,6 +6301,73 @@ async def _run_ask_pipeline(
                     "brand": det.brand,
                 },
             })
+
+    # A pure warranty question about the product already in the
+    # conversation is answered from the Rule Engine facts alone: the
+    # model must not read the whole catalogue F-block and enumerate
+    # every product's warranty.
+    _warranty_only = (
+        IntentKind.WARRANTY in entities.intents
+        and IntentKind.PRICING not in entities.intents
+        and IntentKind.STOCK not in entities.intents
+        and IntentKind.CAPACITY not in entities.intents
+        and IntentKind.COLOR not in entities.intents
+    )
+    if _warranty_only:
+        _warranty_pid = ""
+        _warranty_name = ""
+        if primary_product is not None:
+            _warranty_pid = str(
+                primary_product.get("id") or primary_product.get("_id") or ""
+            )
+            _warranty_name = str(primary_product.get("name") or "")
+        if not _warranty_pid and state.active_product_id:
+            _warranty_pid = str(state.active_product_id)
+            _warranty_name = str(getattr(state, "active_product_name", None) or "")
+        if _warranty_pid:
+            _warranty_det = await det_product_warranty(_warranty_pid)
+            if (
+                _warranty_det is not None
+                and _warranty_det.product_id
+                and (_warranty_det.answer or "").strip()
+            ):
+                _warranty_answer = str(_warranty_det.answer).strip()
+                _warranty_answer = _label_warranty_variant(
+                    _warranty_answer,
+                    product_name=str(_warranty_det.product_name or ""),
+                    confirmed_variant_sku=str(
+                        getattr(state, "confirmed_variant_sku", None) or ""
+                    ),
+                    variants=list(
+                        (primary_product or {}).get("variants") or []
+                    ),
+                )
+                try:
+                    await update_state_from_turn(
+                        state=state,
+                        raw_query=payload.query,
+                        active_product={
+                            "id": _warranty_det.product_id,
+                            "_id": _warranty_det.product_id,
+                            "name": _warranty_det.product_name,
+                            "brand": _warranty_det.brand,
+                        },
+                        confirmed_storage=state.confirmed_storage,
+                        confirmed_color=state.confirmed_color,
+                        pending_clarification=None,
+                        last_turn_kind="warranty",
+                        snapshot_version=int(build.snapshot_version or 0),
+                    )
+                except Exception:
+                    pass
+                resp = await _short_answer(
+                    _warranty_answer,
+                    warnings=["deterministic_warranty"],
+                    kind="warranty",
+                )
+                yield {"type": "citations", "items": []}
+                yield {"type": "final", "response": resp}
+                return
 
     system_rules, user_content = split_system_and_prompt(build.C)
     if _grounded_state_updates:
@@ -5893,6 +6398,7 @@ async def _run_ask_pipeline(
                     exclude_color=_merged.get("exclude_color"),
                     confirmed_variant_sku=_merged.get("confirmed_variant_sku"),
                     pending_qty=_merged.get("pending_qty"),
+                    confirmed_qty=_merged.get("confirmed_qty"),
                     last_listed_products=_merged.get("last_listed_products"),
                     pending_accessory=_merged.get("pending_accessory"),
                     compare_pair=_merged.get("compare_pair"),
@@ -6140,6 +6646,32 @@ async def _run_ask_pipeline(
             validation.outcome, validation.outcome
         )
         _final_answer = validation.corrected_answer or ""
+        # The validator falls back to the whole F-block, which would
+        # dump the entire catalogue. When the turn already resolved a
+        # product, only that object's facts are shown.
+        _scoped_lines = [
+            t.strip() for t in (_grounded_supplement or [])
+            if t and str(t).strip()
+        ]
+        if validation.outcome == "FALLBACK":
+            _scoped_facts = await _scoped_fallback_facts(
+                f_block_text=f_block_text,
+                primary_product=primary_product,
+                state=state,
+                variant_skus=_target_skus,
+                grounded_lines=_scoped_lines,
+            )
+            if _scoped_facts:
+                _final_answer = _scoped_facts
+        if not (_final_answer or "").strip():
+            _final_answer = (
+                "\n".join(_scoped_lines)
+                if _scoped_lines else
+                "Em chưa có đáp án đã xác minh cho câu hỏi này. "
+                "Anh/chị cho em biết cụ thể hơn giúp em tra nhé."
+            )
+            if response_outcome == "OK":
+                response_outcome = "FALLBACK"
         _final_warnings = list(validation.warnings)
         _stream_conflict: str | None = None
         _verified_alternative: str | None = None
@@ -6157,6 +6689,16 @@ async def _run_ask_pipeline(
                     _stream_conflict,
                     validation.outcome,
                     validation.corrected_answer or "",
+                )
+                # The rejected text stays in the audit log; the bubble
+                # only shows the verified answer.
+                _final_answer = (
+                    _verified_alternative
+                    or ("\n".join(_scoped_lines) if _scoped_lines else "")
+                    or (
+                        "Em chưa có đáp án đã xác minh cho câu hỏi này. "
+                        "Anh/chị cho em biết cụ thể hơn giúp em tra nhé."
+                    )
                 )
                 logger.warning(
                     "[assistant] stream conflict %s: kept %d shown chars, "
@@ -6618,6 +7160,22 @@ _TEMPLATE_LEAK_TOKENS: tuple = (
     "[/INST]",
 )
 
+# Script layout the model copies out of the source documents instead of
+# answering as the assistant. Each marker must start a line (bold and
+# heading marks are allowed before it) so a normal sentence mentioning
+# "trả lời:" is not caught.
+_SCRIPT_LEAK_RE = re.compile(
+    r"(?:^|\n)[ \t]*(?:\*{1,3}|#{1,6}[ \t]*)?(?:"
+    r"Câu\s*hỏi|"
+    r"Đáp|"
+    r"Trả\s*lời|"
+    r"Khách\s*hàng|"
+    r"Chuyên\s*viên|"
+    r"Tôi"
+    r")[ \t]*[:：]",
+    re.IGNORECASE,
+)
+
 
 def _is_template_leak(answer: str) -> bool:
     """True when the LLM answer contains chat-template artifacts.
@@ -6636,6 +7194,10 @@ def _is_template_leak(answer: str) -> bool:
     * the response STARTS with "assistant" — even on a single line
       — because that means the model re-emitted its role label
       as the first word of its reply.
+    * the response carries a Vietnamese script marker ("Câu hỏi:",
+      "Đáp:", "Trả lời:", "Khách hàng:") — the model copied the
+      FAQ/sales-script layout of the source documents instead of
+      answering as the assistant.
     """
     if not answer:
         return False
@@ -6646,6 +7208,8 @@ def _is_template_leak(answer: str) -> bool:
         else:
             if re.search(r"(?:^|[\s\n])" + re.escape(tok) + r"(?:[\s\n]|$)", answer):
                 return True
+    if _SCRIPT_LEAK_RE.search(answer):
+        return True
     label_lines = sum(
         1
         for line in answer.splitlines()
