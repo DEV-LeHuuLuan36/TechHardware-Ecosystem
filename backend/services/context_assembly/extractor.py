@@ -27,6 +27,7 @@ class Entities:
     product_keywords: List[str] = field(default_factory=list)
     sku_mentions: List[str] = field(default_factory=list)
     qty: int = 1
+    qty_explicit: bool = field(default=False)
     intents: List[IntentKind] = field(default_factory=lambda: [IntentKind.UNKNOWN])
     raw_query: str = ""
 
@@ -424,6 +425,19 @@ def _detect_colors(text: str) -> List[str]:
     return out
 
 
+def _qty_is_explicit(text: str) -> bool:
+    """True when the query states a quantity (including 0/negative)."""
+    if not text:
+        return False
+    if _NEG_QTY_RE.search(text) or _NEG_BARE_RE.match(text):
+        return True
+    if _ZERO_BARE_RE.match(text) or _ZERO_QTY_RE.search(text):
+        return True
+    if re.fullmatch(r"\s*\d{1,5}\s*[.?!]*\s*", text or ""):
+        return True
+    return any(pat.search(text) for pat in _QTY_PATTERNS)
+
+
 def _detect_qty(text: str) -> int:
     """Return qty in ``text``; 0/negative stay invalid, default 1."""
     if not text:
@@ -780,6 +794,7 @@ def extract(query: str) -> Entities:
     keywords = _extract_product_keywords(raw, exclude=skus)
     intents = _detect_intents(raw)
     qty = _detect_qty(raw)
+    qty_explicit = _qty_is_explicit(raw)
     storage = _detect_storage(raw)
     colors = _detect_colors(raw)
     budget_full = _detect_budget_full(raw)
@@ -790,6 +805,7 @@ def extract(query: str) -> Entities:
         product_keywords=keywords,
         sku_mentions=skus,
         qty=qty,
+        qty_explicit=qty_explicit,
         intents=intents,
         raw_query=raw,
         storage=storage,

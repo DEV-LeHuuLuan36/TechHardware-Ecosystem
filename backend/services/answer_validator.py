@@ -407,9 +407,48 @@ def _normalize_answer_numeric_consistency(
                 candidates = list(s_total)
                 field_name = "total_price_vnd"
             else:
+                # Unknown money role: accept values from either pool,
+                # else flag FALLBACK instead of guessing unit vs total.
+                if roles_available:
+                    _pools = list(s_unit) + list(s_total)
+                    if _pools and any(_vnd_close(ans_n, fv) for fv in _pools):
+                        continue
+                    edits.append((
+                        (s_start + m.start(), s_start + m.end()),
+                        s_text[m.start():m.end()],
+                        ValidationFinding(
+                            rule=RULE_NUMERIC_MISMATCH,
+                            field="unit_price_vnd",
+                            original_value=s_text[m.start():m.end()].strip(),
+                            replaced_with=None,
+                            reason=(
+                                "Số tiền trong câu trả lời không xác định "
+                                "được vai trò đơn giá hay tổng tiền; cần FALLBACK"
+                            ),
+                            snippet=s_text,
+                        ),
+                    ))
+                    continue
                 candidates = list(f_vnd)
                 field_name = "unit_price_vnd"
             if candidates and any(_vnd_close(ans_n, fv) for fv in candidates):
+                continue
+            if len(list(structured_pricing_results or [])) > 1:
+                edits.append((
+                    (s_start + m.start(), s_start + m.end()),
+                    s_text[m.start():m.end()],
+                    ValidationFinding(
+                        rule=RULE_NUMERIC_MISMATCH,
+                        field=field_name,
+                        original_value=s_text[m.start():m.end()].strip(),
+                        replaced_with=None,
+                        reason=(
+                            "Số tiền không khớp phương án này; "
+                            "không dùng số của phương án khác để sửa, cần FALLBACK"
+                        ),
+                        snippet=s_text,
+                    ),
+                ))
                 continue
             if role in ("unit", "total") and not candidates:
                 edits.append((
@@ -1603,6 +1642,147 @@ def _strip_audit_bracket(text: str) -> str:
     return re.sub(r"\s*\[[^\[\]]*×[^\[\]]*\]\s*$", "", text).strip()
 
 
+_REFUSAL_PATTERNS = (
+    r"tôi xin lỗi",
+    r"xin lỗi[,.]?\s*(nhưng\s*)?(tôi\s*)?không thể giúp",
+    r"không thể (giúp|hỗ trợ|trả lời)",
+    r"không giúp được",
+    r"rất tiếc[,.]?\s*(tôi\s*)?không thể",
+    r"as an ai",
+    r"i('m| am) an ai",
+    r"i can('t|not) help",
+    r"i('m| am) unable to help",
+    r"sorry[,.]?\s*i can('t|not) help",
+)
+
+_REFUSAL_RE = re.compile("|".join(f"(?:{p})" for p in _REFUSAL_PATTERNS), re.IGNORECASE)
+
+
+def is_refusal_answer(answer: str) -> bool:
+    """True when the draft refuses instead of answering."""
+    text = (answer or "").strip()
+    if not text:
+        return True
+    if len(text) > 600:
+        return False
+    return bool(_REFUSAL_RE.search(text))
+
+
+def _digits_of(text: str) -> set[int]:
+    out: set[int] = set()
+    for m in re.finditer(r"\d[\d.,]*", text or ""):
+        n = _to_vnd_number(m.group(0))
+        if n is not None:
+            out.add(n)
+    return out
+
+
+def _count_mentioned(text: str, n: int) -> bool:
+    return re.search(
+        rf"(?<!\d){n}\s*(chiếc|chiec|máy|may|cái|cai)\b",
+        text or "", re.IGNORECASE,
+    ) is not None
+
+
+def basket_coverage_ok(
+    answer: str,
+    *,
+    qtys: list[int],
+    unit_prices: list[int],
+    total_prices: list[int],
+    grand_total: int,
+) -> tuple[bool, str]:
+    """Check every basket line plus the grand total in the answer."""
+    if is_refusal_answer(answer or ""):
+        return False, "refusal"
+    quoted = _digits_of(answer or "")
+    for i, q in enumerate(qtys or []):
+        if not _count_mentioned(answer or "", int(q)):
+            return False, f"missing qty {q} (line {i + 1})"
+    for i, u in enumerate(unit_prices or []):
+        if int(u) not in quoted:
+            return False, f"missing unit price (line {i + 1})"
+    for i, t in enumerate(total_prices or []):
+        if int(t) not in quoted:
+            return False, f"missing line total (line {i + 1})"
+    if int(grand_total) not in quoted:
+        return False, "missing grand total"
+    return True, ""
+
+
+def dual_coverage_ok(
+    answer: str,
+    *,
+    qtys: list[int],
+    unit_prices: list[int],
+    total_prices: list[int],
+    diff_total: int,
+    stock_qty: int,
+) -> tuple[bool, str]:
+    """Check both quantity options are quoted independently."""
+    if is_refusal_answer(answer or ""):
+        return False, "refusal"
+    quoted = _digits_of(answer or "")
+    for i, q in enumerate(qtys or []):
+        if not _count_mentioned(answer or "", int(q)):
+            return False, f"missing qty {q} (option {i + 1})"
+    for i, u in enumerate(unit_prices or []):
+        if int(u) not in quoted:
+            return False, f"missing unit price (option {i + 1})"
+    for i, t in enumerate(total_prices or []):
+        if int(t) not in quoted:
+            return False, f"missing option total (option {i + 1})"
+    if int(diff_total) not in quoted:
+        return False, "missing diff total"
+    if not _count_mentioned(answer or "", int(stock_qty)):
+        return False, "missing stock qty"
+    return True, ""
+
+
+def _looks_like_listing_question(text: str) -> bool:
+    norm = _strip_diacritics((text or "").lower())
+    return bool(re.search(r"\b(dung luong|mau|mau sac|bien the|phien ban)\b", norm))
+
+
+def _asks_price_or_stock(text: str) -> bool:
+    norm = _strip_diacritics((text or "").lower())
+    return bool(re.search(
+        r"\b(gia|bao nhieu|ton|con hang|ton kho)\b",
+        norm,
+    ))
+
+
+def variant_listing_ok(
+    answer: str,
+    *,
+    raw_query: str,
+    variants: list[dict],
+) -> tuple[bool, str]:
+    """Check a storage/color listing covers variants without extra facts."""
+    if is_refusal_answer(answer or ""):
+        return False, "refusal"
+    ans_norm = _strip_diacritics((answer or "").lower())
+    for v in variants or []:
+        if not isinstance(v, dict):
+            continue
+        stor = str(v.get("storage") or "").strip().lower()
+        col = str(v.get("color") or "").strip().lower()
+        if stor and stor not in ans_norm:
+            return False, f"missing storage {stor}"
+        if col and _strip_diacritics(col) not in ans_norm:
+            return False, f"missing color {col}"
+    if _looks_like_listing_question(raw_query) and not _asks_price_or_stock(raw_query):
+        if _VND_RE.search(answer or ""):
+            return False, "unsolicited price"
+        if re.search(
+            r"\b\d+\b.*\b(chiec|may|con|ton|kho)\b"
+            r"|\b(chiec|may|con|ton|kho)\b.*\b\d+\b",
+            answer or "", re.IGNORECASE,
+        ):
+            return False, "unsolicited stock"
+    return True, ""
+
+
 _FBLOCK_SECTION_RE = re.compile(r"^[-=*]{2,}\s*(.+?)\s*[-=*]{2,}$")
 
 
@@ -1620,14 +1800,7 @@ def _collect_fblock_lines(f_block_text: str) -> list[str]:
 
 
 def _format_fblock_as_answer(f_block_text: str) -> str:
-    """Render verified F-block facts as a short, plain Vietnamese answer.
-
-    Used when the LLM reply is unusable (FALLBACK guard fired). No second
-    LLM call: the Rule Engine facts are already verified, so we only
-    strip the internal markers (banner, ``--- SECTION ---`` headers and
-    ``[product × rule]`` audit brackets) and drop the per-product
-    bookkeeping lines the customer never asked for.
-    """
+    """Render verified F-block facts as a plain Vietnamese answer."""
     if not f_block_text:
         return (
             "Hiện tại hệ thống AI chưa thể trả lời câu hỏi này "
@@ -1782,6 +1955,36 @@ def validate_answer(
         answer, f_block_text, structured_pricing_results=pricing_results,
     )
     findings.extend(f_numeric)
+
+    if is_refusal_answer(answer):
+        findings.append(ValidationFinding(
+            rule=RULE_NUMERIC_MISMATCH,
+            field="answer",
+            original_value=(answer or "")[:120],
+            replaced_with=None,
+            reason="LLM refused instead of answering; Rule Engine facts returned",
+            snippet=(answer or "")[:120],
+        ))
+        return ValidationOutcome(
+            outcome="FALLBACK",
+            corrected_answer=_format_fblock_as_answer(f_block_text),
+            findings=findings,
+            warnings=["llm_refusal_detected; Rule Engine facts returned verbatim"],
+        )
+
+    if any(
+        f.rule == RULE_NUMERIC_MISMATCH and f.replaced_with is None
+        for f in f_numeric
+    ):
+        return ValidationOutcome(
+            outcome="FALLBACK",
+            corrected_answer=_format_fblock_as_answer(f_block_text),
+            findings=findings,
+            warnings=[
+                "unresolvable money role or missing amount; "
+                "Rule Engine facts returned verbatim"
+            ],
+        )
 
     corrected = _scrub_internal_labels(corrected)
 
@@ -2077,7 +2280,11 @@ __all__ = [
     "RULE_NUMERIC_MISMATCH",
     "ValidationFinding",
     "ValidationOutcome",
+    "basket_coverage_ok",
     "build_citations_from_segments",
+    "dual_coverage_ok",
+    "is_refusal_answer",
     "validate_answer",
+    "variant_listing_ok",
     "_detect_hallucinated_specs",
 ]

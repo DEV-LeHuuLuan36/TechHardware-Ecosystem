@@ -636,16 +636,9 @@ async def product_price(product: Dict[str, Any]) -> DeterministicAnswer:
 async def variant_price(
     product: Dict[str, Any], variant: Dict[str, Any],
     qty: int = 1,
+    qty_confirmed: bool = False,
 ) -> Optional[DeterministicAnswer]:
-    """Quote ONE confirmed variant.
-
-    Used once storage and colour have narrowed the catalogue to a
-    single row. Same price source as ``product_price`` (in-effect
-    price_list first, variant price as fallback) so the two paths can
-    never disagree; returns ``None`` when no price can be grounded.
-    When ``qty`` reaches a discount tier, the answer quotes the
-    engine-computed unit/total instead of the single-unit price.
-    """
+    """Quote ONE confirmed variant; qty=1 tail skips re-ask when confirmed."""
     if not product or not variant:
         return None
     sku = str(variant.get("variant_sku") or "").strip()
@@ -753,6 +746,8 @@ async def variant_price(
                 discount_percent=float(pct or 0.0),
             )
     lines.append(
+        "Em đã chốt đúng 1 chiếc theo yêu cầu để anh/chị giữ hàng nhé."
+        if qty <= 1 and qty_confirmed else
         "Từ 10 chiếc trở lên áp dụng chiết khấu theo số lượng — "
         "anh/chị cho em biết số lượng cần để em báo giá chi tiết nhé."
         if qty <= 1 else

@@ -3184,6 +3184,7 @@ async def _run_ask_pipeline(
         _scope_variant_total = 0
         _scope_fact = ""
         _scope_directive = ""
+        _valid_vars: list = []
         _line_tok = _scope_line_token(payload.query, resolution.brand)
         _model_name = str(resolution.product or "").strip()
         _brand_name = str(resolution.brand or "").strip()
@@ -3345,6 +3346,28 @@ async def _run_ask_pipeline(
             _recs = await _async_recommended_products(payload.query)
             yield {"type": "citations", "items": _cits}
             if _llm.ok and (_llm.answer or "").strip():
+                if _asks_model_variants and _scope_fact and _valid_vars:
+                    from services.answer_validator import (
+                        variant_listing_ok as _var_list_ok,
+                    )
+                    try:
+                        _list_ok, _list_reason = _var_list_ok(
+                            str(_llm.answer or ""),
+                            raw_query=str(payload.query or ""),
+                            variants=list(_valid_vars or []),
+                        )
+                    except Exception:
+                        _list_ok, _list_reason = True, ""
+                    if not _list_ok:
+                        _fb_list = await _short_answer(
+                            _scope_fact,
+                            outcome="FALLBACK",
+                            warnings=["model_scope_listing_incomplete", f"variant_listing:{_list_reason}"],
+                            kind="model_scope",
+                        )
+                        yield {"type": "citations", "items": _cits}
+                        yield {"type": "final", "response": _fb_list}
+                        return
                 if _scope_variant_total and _scope_fact:
                     _ans_txt = str(_llm.answer or "")
                     _bad_count = False
@@ -3578,6 +3601,27 @@ async def _run_ask_pipeline(
                 pricing_results=[_pricing_result_to_dict(_ln["priced"]) for _ln in _blines],
                 target_variant_skus=[str(_ln["variant"].get("variant_sku") or "") for _ln in _blines],
             )
+            from services.answer_validator import (
+                _format_fblock_as_answer as _fmt_fblock,
+                basket_coverage_ok as _basket_ok,
+            )
+            _b_cov_ok, _b_cov_reason = _basket_ok(
+                _b_val.corrected_answer or "",
+                qtys=[int(_ln["qty"]) for _ln in _blines],
+                unit_prices=[int(round(float(_ln["priced"].unit_price_after_discount or 0))) for _ln in _blines],
+                total_prices=[int(round(float(_ln["priced"].total_price or 0))) for _ln in _blines],
+                grand_total=int(_grand),
+            )
+            if not _b_cov_ok:
+                _b_fb = await _short_answer(
+                    _fmt_fblock(_basket_facts),
+                    outcome="FALLBACK",
+                    warnings=["llm_basket_synthesis", *_b_val.warnings, f"basket_coverage:{_b_cov_reason}"],
+                    kind="basket",
+                )
+                yield {"type": "citations", "items": _b_cits}
+                yield {"type": "final", "response": _b_fb}
+                return
             if _b_val.outcome != "FALLBACK":
                 _b_corr = _corrections_to_contract_fields(_b_val.findings)
                 if _b_corr:
@@ -3681,6 +3725,34 @@ async def _run_ask_pipeline(
                 pricing_results=[_prd2(_o0["priced"]), _prd2(_o1["priced"])],
                 target_variant_skus=[_dsku],
             )
+            from services.answer_validator import (
+                _format_fblock_as_answer as _fmt_dblock,
+                dual_coverage_ok as _dual_ok,
+            )
+            _d_cov_ok, _d_cov_reason = _dual_ok(
+                _d_val.corrected_answer or "",
+                qtys=[int(_o0["qty"]), int(_o1["qty"])],
+                unit_prices=[
+                    int(round(float(_o0["priced"].unit_price_after_discount or 0))),
+                    int(round(float(_o1["priced"].unit_price_after_discount or 0))),
+                ],
+                total_prices=[
+                    int(round(float(_o0["priced"].total_price or 0))),
+                    int(round(float(_o1["priced"].total_price or 0))),
+                ],
+                diff_total=int(abs(_diff)),
+                stock_qty=int(_dv.get("stock_qty") or 0),
+            )
+            if not _d_cov_ok:
+                _d_fb = await _short_answer(
+                    _fmt_dblock(_d_facts),
+                    outcome="FALLBACK",
+                    warnings=["llm_dual_qty_synthesis", *_d_val.warnings, f"dual_coverage:{_d_cov_reason}"],
+                    kind="dual_qty",
+                )
+                yield {"type": "citations", "items": _d_cit}
+                yield {"type": "final", "response": _d_fb}
+                return
             if _d_val.outcome != "FALLBACK":
                 _d_corr = _corrections_to_contract_fields(_d_val.findings)
                 if _d_corr:
@@ -5214,10 +5286,14 @@ async def _run_ask_pipeline(
             quote_qty = 1
         if quote_qty <= 1 and int(payload.qty or 1) > 1:
             quote_qty = int(payload.qty or 1)
+        _qty_confirmed = bool(getattr(entities, "qty_explicit", False)) or (
+            followup_resolution.get("qty_override") is not None
+        )
         det_v = await variant_price(
             active_doc or {"name": variant_resolution.product_name},
             variant_resolution.variant or {},
             qty=quote_qty,
+            qty_confirmed=_qty_confirmed,
         )
         if det_v is not None and quote_qty <= 1:
             if det_v.answer:
