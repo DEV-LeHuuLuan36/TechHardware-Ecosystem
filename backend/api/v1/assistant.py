@@ -625,6 +625,29 @@ async def _resolve_pending_selection(
     return "no_match", {"pool": list(cands)}
 
 
+async def _basket_spans(raw_query: str) -> list[dict[str, Any]] | None:
+    """Split a multi-quantity order into per-line spans.
+
+    Shared by the basket resolver and its gate. ``None`` unless
+    every quantity segment carries its own product mention.
+    """
+    matches = list(_QTY_SEG_RE.finditer(raw_query or ""))
+    if len(matches) < 2:
+        return None
+    spans: list[dict[str, Any]] = []
+    for i, m in enumerate(matches):
+        end = matches[i + 1].start() if i + 1 < len(matches) else len(raw_query)
+        span = (raw_query[m.end():end] or "").strip(" ,;:—-–")
+        cut = _MULTI_CUT_RE.search(span)
+        span = span[:cut.start()].strip(" ,;:—-–") if cut else span.strip()
+        span = re.sub(r"^(và|va|\+|,)\s+", "", span, flags=re.IGNORECASE).strip()
+        span = re.sub(r"\s+(và|va)$", "", span, flags=re.IGNORECASE).strip()
+        if int(m.group(1)) < 1 or len(span) < 3:
+            return None
+        spans.append({"qty": int(m.group(1)), "text": span})
+    return spans
+
+
 async def _resolve_basket_lines(
     *,
     raw_query: str,
@@ -636,31 +659,33 @@ async def _resolve_basket_lines(
         return None
     from services.assistant_turn.variant_resolution import resolve_variant
     from services.context_assembly.extractor import extract as _extract
+    from services.context_assembly.product_resolver import resolve_query as _rquery
     from services.rule_engine.pricing import compute_pricing
     lines: list[dict[str, Any]] = []
     unclear: list[dict[str, Any]] = []
-    for i, m in enumerate(matches):
-        qty = int(m.group(1))
-        end = matches[i + 1].start() if i + 1 < len(matches) else len(raw_query)
-        span = (raw_query[m.end():end] or "").strip(" ,;:—-–")
-        cut = _MULTI_CUT_RE.search(span)
-        span = span[:cut.start()].strip(" ,;:—-–") if cut else span.strip()
-        span = re.sub(r"^(và|va|\+|,)\s+", "", span, flags=re.IGNORECASE).strip()
-        span = re.sub(r"\s+(và|va)$", "", span, flags=re.IGNORECASE).strip()
-        if qty < 1 or len(span) < 3:
-            return None
+    for _span in (await _basket_spans(raw_query or "") or []):
+        qty, span = int(_span["qty"]), str(_span["text"])
         lent = _extract(span)
-        # Lookup prefers the span naming storage/color; the catalogue
-        # product name carries no storage or color suffix, so fall back
-        # to the stripped name when the full span stays unresolved.
-        doc = await _lookup_product_by_name(product_repo, None, span)
-        if doc is None:
-            lookup_span = span
-            for _tok in list(lent.storage or []) + list(lent.colors or []):
-                lookup_span = re.sub(rf"(?i)\b{re.escape(_tok)}\b", " ", lookup_span)
-            lookup_span = re.sub(r"\s+", " ", lookup_span).strip(" ,;:—-–")
-            if len(lookup_span) >= 3 and lookup_span != span:
-                doc = await _lookup_product_by_name(product_repo, None, lookup_span)
+        # The catalogue product name carries no storage or color
+        # suffix, so fall back to the resolver's product phrase and
+        # then to the stripped name when the full span is unresolved.
+        cands = [span]
+        try:
+            _rq = _rquery(span)
+            if _rq and _rq.product:
+                cands.append(_rq.product)
+        except Exception:
+            pass
+        for _tok in list(lent.storage or []) + list(lent.colors or []):
+            _stripped = re.sub(rf"(?i)\b{re.escape(_tok)}\b", " ", span)
+            _stripped = re.sub(r"\s+", " ", _stripped).strip(" ,;:—-–")
+            if len(_stripped) >= 3 and _stripped not in cands:
+                cands.append(_stripped)
+        doc = None
+        for _cand in cands:
+            doc = await _lookup_product_by_name(product_repo, None, _cand)
+            if doc is not None:
+                break
         if doc is None:
             unclear.append({"qty": qty, "text": span, "reason": "product"})
             continue
@@ -705,17 +730,37 @@ async def _resolve_dual_qty(
     qtys = [int(m.group(1)) for m in matches]
     if any(q < 1 for q in qtys) or qtys[0] == qtys[1]:
         return None
-    remainder = _QTY_SEG_RE.sub(" ", raw_query or "")
-    remainder = re.sub(
-        r"\b(và|va|hoặc|hoac|phương án|phuong an|moc|mốc|báo giá|bao gia|"
-        r"chênh lệch|chenh lech|tổng tiền|tong tien|loại giá|loai gia|"
-        r"cơ sở|co so|khả năng|kha nang|giao đủ|giao du|chiếc|chiec|cai|máy|may)\b",
-        " ", remainder, flags=re.IGNORECASE,
+    from services.context_assembly.product_resolver import (
+        resolve_query as _dual_rquery,
     )
-    remainder = re.sub(r"\s+", " ", remainder).strip(" ,;:—-–.")
-    if len(remainder) < 3:
-        return None
-    doc = await _lookup_product_by_name(product_repo, None, remainder)
+    cands: list[str] = []
+    try:
+        _rq = _dual_rquery(raw_query or "")
+        if _rq is not None and _rq.product:
+            cands.append(str(_rq.product))
+    except Exception:
+        pass
+    # Product text lives around the qty segments; the comparison tail
+    # carries the request, not the name, so cut it before lookup.
+    _mid = (raw_query[matches[0].end():matches[1].start()] or "").strip(" ,;:—-–")
+    _tail = (raw_query[matches[-1].end():] or "").strip(" ,;:—-–")
+    _cut = _MULTI_CUT_RE.search(_tail)
+    _tail = _tail[:_cut.start()].strip(" ,;:—-–") if _cut else _tail.strip()
+    _head = (raw_query[:matches[0].start()] or "").strip(" ,;:—-–")
+    for _txt in (_mid, _tail, _head):
+        if len(_txt) >= 3 and _txt not in cands:
+            cands.append(_txt)
+        try:
+            _seg_rq = _dual_rquery(_txt)
+            if _seg_rq is not None and _seg_rq.product and str(_seg_rq.product) not in cands:
+                cands.append(str(_seg_rq.product))
+        except Exception:
+            pass
+    doc = None
+    for _cand in cands:
+        doc = await _lookup_product_by_name(product_repo, None, _cand)
+        if doc is not None:
+            break
     if doc is None:
         return None
     from services.assistant_turn.variant_resolution import resolve_variant
@@ -3566,13 +3611,26 @@ async def _run_ask_pipeline(
             "[SỰ KIỆN ĐÃ XÁC MINH — nguồn: Rule Engine]\n"
             + "\n".join(_fact_rows)
             + f"\nTổng giỏ: {_vnd_text(_grand)}."
-            + "\nMỗi dòng do engine tính độc lập theo số lượng của dòng đó; "
-            "phép tính này không cộng gộp số lượng các dòng."
+            + "\nHiện chưa đủ căn cứ gộp số lượng các dòng để tính chung một bậc giá, "
+            "nên mỗi dòng do engine tính độc lập theo số lượng của dòng đó."
         )
         if _unclear:
             _basket_facts += "\nDòng chưa rõ: " + "; ".join(
                 f"{_u.get('qty')} chiếc «{_u.get('text')}»" for _u in _unclear
             ) + " — cần tên máy kèm dung lượng và màu để tra tiếp."
+        if _unclear:
+            from services.answer_validator import (
+                _format_fblock_as_answer as _fmt_fblock_unclear,
+            )
+            _b_fb_unclear = await _short_answer(
+                _fmt_fblock_unclear(_basket_facts),
+                outcome="FALLBACK",
+                warnings=["basket_incomplete_lines", "basket_needs_clarification"],
+                kind="basket",
+            )
+            yield {"type": "citations", "items": [c.model_dump(exclude_none=True) for c in _cite_items]}
+            yield {"type": "final", "response": _b_fb_unclear}
+            return
         from services.context_assembly.layout import SYSTEM_PROMPT, split_system_and_prompt
         from services.context_assembly.orchestrator import _pricing_result_to_dict
         _b_base, _ = split_system_and_prompt(build.C or "")
@@ -3593,6 +3651,19 @@ async def _run_ask_pipeline(
             _b_cits = [c.model_dump(exclude_none=True) for c in _b_enr]
         except Exception:
             _b_cits = []
+        if not (_b_llm.ok and (_b_llm.answer or "").strip() and not _is_template_leak(_b_llm.answer or "")):
+            from services.answer_validator import (
+                _format_fblock_as_answer as _fmt_fblock0,
+            )
+            _b_fb0 = await _short_answer(
+                _fmt_fblock0(_basket_facts),
+                outcome="FALLBACK",
+                warnings=["llm_basket_synthesis", "basket_llm_unavailable"],
+                kind="basket",
+            )
+            yield {"type": "citations", "items": _b_cits}
+            yield {"type": "final", "response": _b_fb0}
+            return
         if _b_llm.ok and (_b_llm.answer or "").strip() and not _is_template_leak(_b_llm.answer or ""):
             _b_val = validate_answer(
                 answer=_b_llm.answer or "", build=build,
@@ -3624,6 +3695,16 @@ async def _run_ask_pipeline(
                 )
                 yield {"type": "citations", "items": _b_cits}
                 yield {"type": "final", "response": _b_fb}
+                return
+            if _b_val.outcome == "FALLBACK":
+                _b_fb2 = await _short_answer(
+                    _fmt_fblock(_basket_facts),
+                    outcome="FALLBACK",
+                    warnings=["llm_basket_synthesis", *_b_val.warnings, "basket_validator_fallback"],
+                    kind="basket",
+                )
+                yield {"type": "citations", "items": _b_cits}
+                yield {"type": "final", "response": _b_fb2}
                 return
             if _b_val.outcome != "FALLBACK":
                 _b_corr = _corrections_to_contract_fields(_b_val.findings)
@@ -3720,6 +3801,19 @@ async def _run_ask_pipeline(
             _d_cit = [c.model_dump(exclude_none=True) for c in _d_enr]
         except Exception:
             _d_cit = []
+        if not (_d_llm.ok and (_d_llm.answer or "").strip() and not _is_template_leak(_d_llm.answer or "")):
+            from services.answer_validator import (
+                _format_fblock_as_answer as _fmt_dblock0,
+            )
+            _d_fb0 = await _short_answer(
+                _fmt_dblock0(_d_facts),
+                outcome="FALLBACK",
+                warnings=["llm_dual_qty_synthesis", "dual_llm_unavailable"],
+                kind="dual_qty",
+            )
+            yield {"type": "citations", "items": _d_cit}
+            yield {"type": "final", "response": _d_fb0}
+            return
         if _d_llm.ok and (_d_llm.answer or "").strip() and not _is_template_leak(_d_llm.answer or ""):
             _d_val = validate_answer(
                 answer=_d_llm.answer or "", build=build,
@@ -3763,6 +3857,16 @@ async def _run_ask_pipeline(
                 )
                 yield {"type": "citations", "items": _d_cit}
                 yield {"type": "final", "response": _d_fb}
+                return
+            if _d_val.outcome == "FALLBACK":
+                _d_fb2 = await _short_answer(
+                    _fmt_dblock(_d_facts),
+                    outcome="FALLBACK",
+                    warnings=["llm_dual_qty_synthesis", *_d_val.warnings, "dual_validator_fallback"],
+                    kind="dual_qty",
+                )
+                yield {"type": "citations", "items": _d_cit}
+                yield {"type": "final", "response": _d_fb2}
                 return
             if _d_val.outcome != "FALLBACK":
                 _d_corr = _corrections_to_contract_fields(_d_val.findings)
@@ -5339,6 +5443,81 @@ async def _run_ask_pipeline(
                     "variants": ((active_doc or {}).get("variants")
                                  or [variant_resolution.variant or {}]),
                 }
+        if det_v is not None and quote_qty <= 1 and _qty_confirmed:
+            await update_state_from_turn(
+                state=state,
+                raw_query=payload.query,
+                active_product={
+                    "id": variant_resolution.product_id,
+                    "_id": variant_resolution.product_id,
+                    "name": variant_resolution.product_name,
+                    "brand": (active_doc or {}).get("brand"),
+                    "model_family": (active_doc or {}).get("model_family"),
+                    "variant_sku": (variant_resolution.variant or {}).get("variant_sku"),
+                },
+                confirmed_storage=(
+                    str((variant_resolution.variant or {}).get("storage") or "")
+                    or state.confirmed_storage
+                ),
+                confirmed_color=(
+                    str((variant_resolution.variant or {}).get("color") or "")
+                    or state.confirmed_color
+                ),
+                pending_clarification=None,
+                last_turn_kind="pricing",
+                snapshot_version=int(build.snapshot_version or 0),
+            )
+            latency_ms = int((time.perf_counter() - t_start) * 1000)
+            single_items: list[AssistantCitation] = []
+            _spid = str(det_v.product_id or variant_resolution.product_id or "")
+            if _spid:
+                single_items.append(AssistantCitation(
+                    source_type="product",
+                    source_id=_spid,
+                    version_no=1,
+                ))
+            if getattr(det_v, "price_list_id", None):
+                try:
+                    single_items.append(AssistantCitation(
+                        source_type="document",
+                        source_id=str(det_v.price_list_id or ""),
+                        version_no=int(det_v.price_list_version_no or 1),
+                    ))
+                except (TypeError, ValueError):
+                    pass
+            try:
+                single_deduped = _dedupe_citations_by_source(
+                    [(c, 0.0) for c in single_items]
+                )
+                single_enriched = await _enrich_citations(
+                    single_deduped, context_build_id=build.id,
+                )
+                single_citations = [
+                    c.model_dump(exclude_none=True) for c in single_enriched
+                ]
+            except Exception:
+                single_citations = []
+            single_resp = AssistantAskResponse(
+                answer=det_v.answer,
+                citations=single_citations,
+                context_build_id=str(build.id or "deterministic"),
+                outcome="OK",
+                mode="FALLBACK",
+                snapshot_version=int(build.snapshot_version or 0) or 1,
+                latency_ms=latency_ms,
+                model_used=None,
+                warnings=["deterministic_variant_quote"],
+                conversation_id=conversation_id,
+            )
+            message_id = await _persist_message(
+                user=user, payload=payload, response=single_resp,
+                conversation_id=conversation_id,
+            )
+            if message_id:
+                single_resp.message_id = message_id
+            yield {"type": "citations", "items": single_citations}
+            yield {"type": "final", "response": single_resp}
+            return
         if det_v is not None and quote_qty <= 1:
             pass
         if det_v is not None and quote_qty > 1:
