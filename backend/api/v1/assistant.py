@@ -189,6 +189,32 @@ def _build_quote_facts(
     return "\n".join(lines)
 
 
+def _dual_base_price_label(priced: Any) -> str:
+    """Name the base price from its source metadata, never by amount."""
+    return "Giá khuyến mãi đang áp dụng" if getattr(priced, "price_list_promo", False) else "Giá niêm yết"
+
+
+def _dual_stock_note(stock: Any, qty: int) -> str:
+    """State per-option fulfillment from ``stock >= qty``."""
+    try:
+        stock_n = int(stock or 0)
+    except (TypeError, ValueError):
+        stock_n = 0
+    if stock_n >= int(qty):
+        return f"tồn {stock_n} chiếc (đủ giao {int(qty)} chiếc)"
+    return f"tồn {stock_n} chiếc (chưa đủ giao {int(qty)} chiếc)"
+
+
+def _dual_diff_sentence(total_a: Any, total_b: Any) -> str:
+    """Describe the total gap in its true direction, no signed formula."""
+    diff = int(round(float(total_b or 0))) - int(round(float(total_a or 0)))
+    if diff > 0:
+        return f"Chênh lệch tổng: Phương án B cao hơn A {_vnd_text(diff)}."
+    if diff < 0:
+        return f"Chênh lệch tổng: Phương án B thấp hơn A {_vnd_text(-diff)}."
+    return "Chênh lệch tổng: Hai phương án có tổng tiền bằng nhau."
+
+
 def _quote_answer_complete(answer: str, priced: Any) -> bool:
     """True when the answer states both the discounted unit price and the total."""
     quoted: set[int] = set()
@@ -3764,16 +3790,15 @@ async def _run_ask_pipeline(
         _d_facts = (
             "[SỰ KIỆN ĐÃ XÁC MINH — nguồn: Rule Engine]\n"
             f"Sản phẩm: {_dname} (mã {_dsku}). Hai phương án thay thế, không cộng dồn.\n"
-            f"Phương án A: {_o0['qty']} chiếc — giá áp dụng {_vnd_text(_o0['priced'].list_price)}/chiếc; "
+            f"Phương án A: {_o0['qty']} chiếc — {_dual_base_price_label(_o0['priced'])} {_vnd_text(_o0['priced'].list_price)}/chiếc; "
             f"chiết khấu {float(_o0['priced'].discount_percent or 0):g}%; "
             f"đơn giá sau giảm {_vnd_text(_o0['priced'].unit_price_after_discount)}/chiếc; "
-            f"tổng {_vnd_text(_o0['priced'].total_price)}; tồn {int(_dv.get('stock_qty') or 0)} chiếc.\n"
-            f"Phương án B: {_o1['qty']} chiếc — giá áp dụng {_vnd_text(_o1['priced'].list_price)}/chiếc; "
+            f"tổng {_vnd_text(_o0['priced'].total_price)}; {_dual_stock_note(_dv.get('stock_qty'), _o0['qty'])}.\n"
+            f"Phương án B: {_o1['qty']} chiếc — {_dual_base_price_label(_o1['priced'])} {_vnd_text(_o1['priced'].list_price)}/chiếc; "
             f"chiết khấu {float(_o1['priced'].discount_percent or 0):g}%; "
             f"đơn giá sau giảm {_vnd_text(_o1['priced'].unit_price_after_discount)}/chiếc; "
-            f"tổng {_vnd_text(_o1['priced'].total_price)}; tồn {int(_dv.get('stock_qty') or 0)} chiếc.\n"
-            f"Chênh lệch tổng (B − A): {_vnd_text(abs(_diff))} "
-            f"({'B cao hơn A' if _diff >= 0 else 'B thấp hơn A — bậc giảm mới bù số lượng tăng thêm'})."
+            f"tổng {_vnd_text(_o1['priced'].total_price)}; {_dual_stock_note(_dv.get('stock_qty'), _o1['qty'])}.\n"
+            f"{_dual_diff_sentence(_o0['priced'].total_price, _o1['priced'].total_price)}"
         )
         from services.context_assembly.layout import SYSTEM_PROMPT as _SYS2, split_system_and_prompt as _split2
         from services.context_assembly.orchestrator import _pricing_result_to_dict as _prd2
