@@ -6808,13 +6808,13 @@ async def submit_message_feedback(
 ) -> FeedbackResponse:
     """Persist Sales' thumbs-up/down on a single assistant answer.
 
-    Idempotent: a second submission overwrites the first. Pass
-    ``rating: null`` (or omit it) to clear the existing feedback —
-    used by the FE when the user un-clicks a thumbs button.
-    The endpoint always belongs to the message's owner; cross-user
-    writes are not supported (we re-use the message-lookup gate from
-    the history list, so SALES can only rate their own messages and
-    SALES_MANAGER / SYSTEM_ADMIN can rate any).
+    A second submission supersedes the first but keeps the prior vote
+    in the stored history. Pass ``rating: null`` (or omit it) to clear
+    the existing feedback — used by the FE when the user un-clicks a
+    thumbs button. The endpoint always belongs to the message's owner;
+    cross-user writes are not supported (we re-use the message-lookup
+    gate from the history list, so SALES can only rate their own
+    messages and SALES_MANAGER / SYSTEM_ADMIN can rate any).
     """
     existing = await messages_repo.get_by_id(message_id)
     if not existing:
@@ -6830,9 +6830,57 @@ async def submit_message_feedback(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="not_owner",
             )
-    await messages_repo.set_feedback(
-        message_id,
-        rating=payload.rating,
-        comment=payload.comment,
-    )
+    try:
+        await messages_repo.set_feedback(
+            message_id,
+            rating=payload.rating,
+            comment=payload.comment,
+            suggested_answer=payload.suggested_answer,
+            reviewer=str(user.get("username") or user.get("id") or ""),
+            expected_version=payload.expected_version,
+        )
+    except ValueError as exc:
+        if str(exc).startswith("version_conflict"):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="feedback_version_conflict",
+            )
+        raise
     return FeedbackResponse(ok=True, message_id=str(message_id))
+
+
+@router.get(
+    "/messages/{message_id}/feedback/history",
+    response_model=dict,
+)
+async def message_feedback_history(
+    message_id: str,
+    user: dict = Depends(get_current_user),
+) -> dict:
+    """Return the current vote plus version history for one answer."""
+    existing = await messages_repo.get_by_id(message_id)
+    if not existing:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="message_not_found",
+        )
+    if user.get("role") == "SALES":
+        owner_id = str(existing.get("user_id") or "")
+        caller_id = str(user.get("id") or user.get("_id") or "")
+        if owner_id and caller_id and owner_id != caller_id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="not_owner",
+            )
+    fb = existing.get("feedback") or {}
+    at_value = fb.get("at")
+    return {
+        "message_id": str(message_id),
+        "rating": fb.get("rating"),
+        "comment": fb.get("comment"),
+        "suggested_answer": fb.get("suggested_answer"),
+        "reviewer": fb.get("reviewer"),
+        "at": at_value.isoformat() if hasattr(at_value, "isoformat") else at_value,
+        "version": int(fb.get("version") or 0),
+        "history": fb.get("history") or [],
+    }

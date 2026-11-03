@@ -104,6 +104,13 @@ async def create_product(product_in: ProductCreate, user: dict = Depends(require
 @router.put("/{product_id}", response_model=ProductResponse)
 async def update_product(product_id: str, product_in: ProductUpdate, user: dict = Depends(require_role(Role.PRODUCT_ADMIN, Role.SYSTEM_ADMIN))):
     update_data = {k: v for k, v in product_in.model_dump().items() if v is not None}
+    # Guard against variant-wipe: an empty variants list must never
+    # erase the stored variants. When the caller sends no meaningful
+    # variant (e.g. legacy single-variant form), keep existing array.
+    if "variants" in update_data and not update_data["variants"]:
+        existing = await product_repo.get_by_id(product_id)
+        if existing and (existing.get("variants") or []):
+            update_data.pop("variants", None)
     updated = await product_repo.update(product_id, update_data)
     if not updated:
         raise HTTPException(status_code=404, detail="Product not found")

@@ -430,6 +430,12 @@ export const historyAPI = {
   getTrace: (messageId: string) => api.get(`/messages/${messageId}/trace`),
 };
 
+export const feedbackAPI = {
+  submit: (messageId: string, payload: { rating: 'up' | 'down' | null; comment?: string | null; suggested_answer?: string | null; expected_version?: number | null }) =>
+    api.post(`/assistant/messages/${messageId}/feedback`, payload),
+  history: (messageId: string) => api.get(`/assistant/messages/${messageId}/feedback/history`),
+};
+
 export const contextAPI = {
   forMessage: (messageId: string) =>
     api.get(`/context/for-message/${messageId}`),
@@ -540,20 +546,30 @@ export interface UsageMetrics {
 }
 
 export interface QualityMetrics {
-  citation_rate: number;
-  positive_feedback_rate: number;
+  citation_rate: number | null;
+  positive_feedback_rate: number | null;
   total_with_feedback: number;
-  no_data_rate: number;
-  corrected_rate: number;
+  no_data_rate: number | null;
+  corrected_rate: number | null;
+  fallback_rate: number | null;
+  needs_clarification_rate: number | null;
+  fallback_count: number;
+  needs_clarification_count: number;
+  eligible_answers: number;
 }
 
 export interface PerformanceMetrics {
-  latency_p50_ms: number;
-  latency_p95_ms: number;
+  latency_p50_ms: number | null;
+  latency_p95_ms: number | null;
+  latency_available: boolean;
+  latency_samples: number;
   ttft_available: boolean;
   ttft_p50_ms: number | null;
   ttft_p95_ms: number | null;
-  context_utilisation: number;
+  ttft_samples: number;
+  ttft_definition: string;
+  first_sse_excluded: boolean;
+  context_utilisation: number | null;
   b_eff: number;
 }
 
@@ -566,12 +582,12 @@ export interface DataQualityMetrics {
 export interface AIEditMetrics {
   total_contents: number;
   edited_count: number;
-  edit_rate: number;
+  edit_rate: number | null;
   by_content_type: Array<{
     content_type: string;
     total: number;
     edited_count: number;
-    edit_rate: number;
+    edit_rate: number | null;
   }>;
 }
 
@@ -579,7 +595,7 @@ export interface SalesFeedbackMetrics {
   total_ratings: number;
   useful_count: number;
   not_useful_count: number;
-  useful_rate: number;
+  useful_rate: number | null;
 }
 
 export interface QualityDashboardData {
@@ -689,12 +705,17 @@ export interface KBOverviewResponse {
     version_no: number;
     title: string;
     token_count: number;
+    kind?: string;
   }>;
   documents_by_kind: { guide?: number; policy?: number; other?: number; [k: string]: number | undefined };
   included_policy_count: number;
-  products_by_category: Record<string, { name: string; count: number }>;
+  products_by_category: Record<string, { name: string; count: number; in_session?: number; out_of_session?: number }>;
+  products_total: number;
+  variants_total: number;
   products_in_current_session: number;
   products_out_of_current_session: number;
+  images_in_docx?: number;
+  images_persisted?: number;
   excluded_documents: Array<{
     version_id: string;
     title: string;

@@ -29,17 +29,20 @@ class ProductRepository(BaseRepository):
 
         if category_id:
             from repositories.base import get_database
+            from bson import ObjectId as _OID
             db = get_database()
             cat_keys: list[str] = [category_id]
-            cat_doc = await db["categories"].find_one(
-                {"$or": [
-                    {"_id": category_id} if ObjectId.is_valid(category_id)
-                    else {"_id": None},
-                    {"id": category_id},
-                    {"slug": category_id},
-                    {"name": category_id},
-                ]}
-            )
+            or_clauses: list[dict] = [
+                {"id": category_id},
+                {"slug": category_id},
+                {"name": category_id},
+            ]
+            try:
+                if _OID.is_valid(category_id):
+                    or_clauses.insert(0, {"_id": _OID(category_id)})
+            except Exception:
+                pass
+            cat_doc = await db["categories"].find_one({"$or": or_clauses})
             if cat_doc:
                 cat_keys.extend([
                     str(cat_doc.get("_id") or ""),

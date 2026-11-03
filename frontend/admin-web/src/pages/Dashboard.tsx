@@ -1,23 +1,20 @@
-import React, { useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
 import {
   Cpu,
   Database,
   ArrowUpRight,
   Bot,
-  MessageSquare,
-  Users,
-  TrendingUp,
-  Calendar,
 } from 'lucide-react';
 import {
-  LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer,
+  BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Cell,
 } from 'recharts';
 import {
   productsAPI,
   categoriesAPI,
   documentsAPI,
   dashboardAPI,
+  knowledgeBaseAPI,
   getErrorMessage,
 } from '../services/api';
 import { useTranslation } from '../context/I18nContext';
@@ -40,12 +37,14 @@ const computeDefaultRange = (): { from: string; to: string } => {
 
 const AssistantUsageBlock: React.FC = () => {
   const { t } = useTranslation();
+  const navigate = useNavigate();
+  const range = useMemo(computeDefaultRange, []);
   const [data, setData] = useState<AssistantUsageData | null>(null);
+  const [period, setPeriod] = useState<{ from: string; to: string } | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    const range = computeDefaultRange();
     let cancelled = false;
     (async () => {
       try {
@@ -60,6 +59,8 @@ const AssistantUsageBlock: React.FC = () => {
           active_users: res.data.usage.active_users,
           queries_per_day: res.data.usage.queries_per_day || [],
         });
+        const p = res.data.period || null;
+        setPeriod(p ? { from: String(p.from).slice(0, 10), to: String(p.to).slice(0, 10) } : range);
       } catch (e) {
         if (!cancelled) {
           setError(getErrorMessage(e, t('common.error')));
@@ -72,10 +73,37 @@ const AssistantUsageBlock: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const daysWithData = data?.queries_per_day.length ?? 0;
-  const avgPerActiveDay = data && daysWithData > 0
-    ? Math.round(data.total_queries / daysWithData)
-    : 0;
+  const days = useMemo(() => {
+    const map = new Map((data?.queries_per_day || []).map((r) => [r.date.slice(0, 10), r.count]));
+    const out: { date: string; count: number }[] = [];
+    try {
+      const s = new Date((period?.from || range.from) + 'T00:00:00');
+      const e = new Date((period?.to || range.to) + 'T00:00:00');
+      for (let d = new Date(s); d <= e && out.length <= 62; d.setDate(d.getDate() + 1)) {
+        const p = (n: number) => String(n).padStart(2, '0');
+        const key = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+        out.push({ date: key, count: map.get(key) ?? 0 });
+      }
+    } catch {
+      return data?.queries_per_day || [];
+    }
+    return out;
+  }, [data, period, range]);
+
+  const fmtDay = (iso: string) => {
+    const d = new Date(iso + 'T00:00:00');
+    if (Number.isNaN(d.getTime())) return iso.slice(5);
+    const p = (n: number) => String(n).padStart(2, '0');
+    return `${p(d.getDate())}/${p(d.getMonth() + 1)}`;
+  };
+
+  const periodLabel = period || range;
+  const fmtFullDay = (iso: string) => {
+    const d = new Date(iso + 'T00:00:00');
+    if (Number.isNaN(d.getTime())) return iso;
+    const p = (n: number) => String(n).padStart(2, '0');
+    return `${p(d.getDate())}/${p(d.getMonth() + 1)}/${d.getFullYear()}`;
+  };
 
   return (
     <section className="space-y-4">
@@ -102,79 +130,41 @@ const AssistantUsageBlock: React.FC = () => {
         </div>
       )}
 
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="p-4 rounded-2xl bg-slate-900 border border-slate-800 space-y-2">
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
-              {t('dashboard.assistantTotalQueries')}
-            </span>
-            <MessageSquare className="w-3.5 h-3.5 text-blue-400" />
-          </div>
-          <div className="text-2xl font-extrabold text-white">
-            {loading || !data ? '...' : data.total_queries.toLocaleString('vi-VN')}
-          </div>
-        </div>
-        <div className="p-4 rounded-2xl bg-slate-900 border border-slate-800 space-y-2">
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
-              {t('dashboard.assistantActiveUsers')}
-            </span>
-            <Users className="w-3.5 h-3.5 text-cyan-400" />
-          </div>
-          <div className="text-2xl font-extrabold text-white">
-            {loading || !data ? '...' : data.active_users.toLocaleString('vi-VN')}
-          </div>
-        </div>
-        <div className="p-4 rounded-2xl bg-slate-900 border border-slate-800 space-y-2">
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
-              {t('dashboard.assistantAvgPerDay')}
-            </span>
-            <TrendingUp className="w-3.5 h-3.5 text-emerald-400" />
-          </div>
-          <div className="text-2xl font-extrabold text-white">
-            {loading || !data ? '...' : avgPerActiveDay.toLocaleString('vi-VN')}
-          </div>
-        </div>
-        <div className="p-4 rounded-2xl bg-slate-900 border border-slate-800 space-y-2">
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
-              {t('dashboard.assistantDaysWithData')}
-            </span>
-            <Calendar className="w-3.5 h-3.5 text-purple-400" />
-          </div>
-          <div className="text-2xl font-extrabold text-white">
-            {loading ? '...' : daysWithData.toLocaleString('vi-VN')}
-          </div>
-        </div>
-      </div>
+      <p className="text-sm text-slate-300 bg-slate-900 border border-slate-800 rounded-xl px-4 py-3">
+        {loading || !data ? '...' : `${data.total_queries.toLocaleString('vi-VN')} lượt hỏi · ${data.active_users.toLocaleString('vi-VN')} người dùng · ${fmtFullDay(periodLabel.from)} → ${fmtFullDay(periodLabel.to)}`}
+      </p>
 
       <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4">
-        {data && data.queries_per_day.length > 0 ? (
+        <h3 className="text-sm font-bold text-slate-100 mb-2">Lượt hỏi theo ngày</h3>
+        {data && days.length > 0 ? (
           <ResponsiveContainer width="100%" height={200}>
-            <LineChart data={data.queries_per_day}>
+            <BarChart data={days}>
               <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
               <XAxis
                 dataKey="date"
                 tick={{ fill: '#64748b', fontSize: 10 }}
-                tickFormatter={(v: string) => v.slice(5)}
+                tickFormatter={(v: string) => fmtDay(v)}
+                interval="preserveStartEnd"
               />
-              <YAxis tick={{ fill: '#64748b', fontSize: 10 }} width={36} />
+              <YAxis tick={{ fill: '#64748b', fontSize: 10 }} width={36} allowDecimals={false} label={{ value: 'lượt hỏi', angle: -90, position: 'insideLeft', fill: '#64748b', fontSize: 10 }} />
               <Tooltip
                 contentStyle={{ background: '#0f172a', border: '1px solid #1e293b', borderRadius: 8, fontSize: 12 }}
                 labelStyle={{ color: '#94a3b8' }}
                 itemStyle={{ color: '#60a5fa' }}
+                labelFormatter={(v: string) => fmtFullDay(String(v).slice(0, 10))}
               />
-              <Line
-                type="monotone"
+              <Bar
                 dataKey="count"
                 name="Lượt hỏi"
-                stroke="#3b82f6"
-                strokeWidth={2}
-                dot={false}
-                activeDot={{ r: 4, fill: '#3b82f6' }}
-              />
-            </LineChart>
+                fill="#3b82f6"
+                onClick={(d) => { const day = (d as { date?: string })?.date; if (day) navigate(`/quality?day=${String(day).slice(0, 10)}`); }}
+                cursor="pointer"
+              >
+                {days.map((d) => (
+                  <Cell key={d.date} fill={d.count === 0 ? '#334155' : '#3b82f6'} />
+                ))}
+              </Bar>
+            </BarChart>
           </ResponsiveContainer>
         ) : (
           <p className="text-slate-500 text-xs">
@@ -192,6 +182,7 @@ export const Dashboard: React.FC = () => {
     products: 0,
     categories: 0,
     documents: 0,
+    productsInSession: 0,
   });
   const [loading, setLoading] = useState(true);
 
@@ -203,11 +194,19 @@ export const Dashboard: React.FC = () => {
           categoriesAPI.list(),
           documentsAPI.list(),
         ]);
+        let inSession = 0;
+        try {
+          const ov = await knowledgeBaseAPI.overview();
+          inSession = ov.data?.products_in_current_session ?? 0;
+        } catch {
+          inSession = 0;
+        }
 
         setStats({
           products: prodRes.data.total || 0,
           categories: catRes.data?.length || 0,
           documents: docRes.data?.length || 0,
+          productsInSession: inSession,
         });
       } catch (err) {
         console.error('Failed to load dashboard metrics', err);
@@ -239,7 +238,12 @@ export const Dashboard: React.FC = () => {
               <Cpu className="w-4 h-4" />
             </div>
           </div>
-          <div className="text-2xl font-extrabold text-white">{loading ? '...' : stats.products}</div>
+          <div className="text-2xl font-extrabold text-white">{loading ? '...' : stats.products.toLocaleString('vi-VN')}</div>
+          <p className="text-[11px] text-slate-500">
+            {stats.productsInSession > 0
+              ? `${stats.productsInSession.toLocaleString('vi-VN')} trong phiên Current · ${(stats.products - stats.productsInSession).toLocaleString('vi-VN')} ngoài phiên · Toàn hệ thống mọi phiên bản dữ liệu`
+              : 'Toàn hệ thống · mọi phiên bản dữ liệu'}
+          </p>
           <Link to="/products" className="text-[11px] text-blue-400 hover:underline flex items-center gap-1 font-semibold">
             {t('dashboard.manageCatalog')} <ArrowUpRight className="w-3 h-3" />
           </Link>
@@ -254,7 +258,8 @@ export const Dashboard: React.FC = () => {
               <Database className="w-4 h-4" />
             </div>
           </div>
-          <div className="text-2xl font-extrabold text-white">{loading ? '...' : stats.categories}</div>
+          <div className="text-2xl font-extrabold text-white">{loading ? '...' : stats.categories.toLocaleString('vi-VN')}</div>
+          <p className="text-[11px] text-slate-500">Toàn hệ thống</p>
           <Link to="/categories" className="text-[11px] text-cyan-400 hover:underline flex items-center gap-1 font-semibold">
             {t('dashboard.viewCategories')} <ArrowUpRight className="w-3 h-3" />
           </Link>
@@ -269,7 +274,8 @@ export const Dashboard: React.FC = () => {
               <Bot className="w-4 h-4" />
             </div>
           </div>
-          <div className="text-2xl font-extrabold text-white">{loading ? '...' : stats.documents}</div>
+          <div className="text-2xl font-extrabold text-white">{loading ? '...' : stats.documents.toLocaleString('vi-VN')}</div>
+          <p className="text-[11px] text-slate-500">Toàn hệ thống · mọi trạng thái duyệt</p>
           <Link to="/documents" className="text-[11px] text-purple-400 hover:underline flex items-center gap-1 font-semibold">
             {t('dashboard.manageDocuments')} <ArrowUpRight className="w-3 h-3" />
           </Link>

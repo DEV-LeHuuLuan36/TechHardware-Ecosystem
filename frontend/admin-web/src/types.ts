@@ -16,6 +16,11 @@ export interface MessageListItem {
   outcome?: AssistantOutcome | string | null;
   mode?: string | null;
   snapshot_version?: number | null;
+  latency_ms?: number | null;
+  prompt_tokens?: number | null;
+  completion_tokens?: number | null;
+  ttft_ms?: number | null;
+  conversation_id?: string | null;
   has_citations: boolean;
   has_feedback: boolean;
   feedback_rating?: 'up' | 'down' | null;

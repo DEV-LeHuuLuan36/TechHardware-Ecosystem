@@ -587,15 +587,16 @@ class AssistantCitationsResponse(BaseModel):
 class FeedbackRequest(BaseModel):
     """Body of POST /api/v1/assistant/messages/{id}/feedback.
 
-    The endpoint is idempotent: a second submission overwrites the
-    first. Setting ``rating`` to ``None`` (or omitting the field
-    entirely) clears the previous feedback. The FE uses this when the
-    user re-clicks the same thumbs-up/down button to undo their vote
-    — the backend never has a half-cleared state.
+    A second submission supersedes the first but keeps the prior vote
+    in the stored history. Setting ``rating`` to ``None`` (or omitting
+    the field entirely) clears the current feedback. ``expected_version``
+    lets the caller detect a concurrent write and fail with 409.
     """
 
     rating: _Literal["up", "down"] | None = None
     comment: str | None = Field(default=None, max_length=2000)
+    suggested_answer: str | None = Field(default=None, max_length=8000)
+    expected_version: int | None = Field(default=None, ge=0)
 
 
 class FeedbackResponse(BaseModel):

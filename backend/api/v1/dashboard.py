@@ -64,14 +64,14 @@ async def get_quality_dashboard_endpoint(
     _user: dict = Depends(require_manager_or_admin),  # noqa: B008
 ) -> dict[str, Any]:
     """
-    Return quality metrics across four groups for the specified period.
+    Return quality metrics for the period.
 
     **Allowed roles:** SALES_MANAGER, SYSTEM_ADMIN.
 
     Groups:
     1. **Usage** — total queries, active users, queries/day
-    2. **Quality** — citation rate, positive feedback rate, NO_DATA rate, CORRECTED rate
-    3. **Performance** — p50/p95 latency, TTFT (if available), context utilisation
+    2. **Quality** — citation/feedback rates, outcome rates
+    3. **Performance** — latency/TTFT percentiles, context utilisation
     4. **Data quality** — pending docs, expired docs, top-N NO_DATA queries
     5. **AI Edit rate** — edit rate per content_type from generated_contents
     """
@@ -171,6 +171,10 @@ async def export_quality_xlsx(
                          "Tỷ lệ câu trả lời 'chưa có dữ liệu' — hệ thống không gọi mô hình"))
     metrics_rows.append(("Chất lượng", "Tỷ lệ CORRECTED", q["corrected_rate"], "%",
                          "Tỷ lệ câu trả lời đã được sửa số liệu cho khớp"))
+    metrics_rows.append(("Chất lượng", "Tỷ lệ FALLBACK", q.get("fallback_rate"), "%",
+                         "Tỷ lệ dùng đáp án dự phòng — routing, không phải lỗi"))
+    metrics_rows.append(("Chất lượng", "Tỷ lệ cần làm rõ", q.get("needs_clarification_rate"), "%",
+                         "Tỷ lệ cần thêm thông tin — routing, không phải lỗi"))
 
     p = data["performance"]
     metrics_rows.append(("Vận hành", "Độ trễ p50", p["latency_p50_ms"], "ms",
@@ -178,15 +182,15 @@ async def export_quality_xlsx(
     metrics_rows.append(("Vận hành", "Độ trễ p95", p["latency_p95_ms"], "ms",
                          "Top 5% câu trả chậm nhất"))
     metrics_rows.append(("Vận hành", "TTFT khả dụng", p["ttft_available"], "Có/Không",
-                         "Đã bật đo thời gian phản hồi đầu tiên hay chưa"))
+                         "Có phép đo TTFT nội dung hay chưa"))
     metrics_rows.append(("Vận hành", "TTFT p50",
                          p["ttft_p50_ms"] if p["ttft_p50_ms"] is not None else "",
                          "ms",
-                         "Thời gian tới token đầu tiên — trung vị"))
+                         "TTFT nội dung — trung vị, đã loại first SSE"))
     metrics_rows.append(("Vận hành", "TTFT p95",
                          p["ttft_p95_ms"] if p["ttft_p95_ms"] is not None else "",
                          "ms",
-                         "Thời gian tới token đầu tiên — p95"))
+                         "TTFT nội dung — p95, đã loại first SSE"))
     metrics_rows.append(("Vận hành", "Sử dụng ngữ cảnh", p["context_utilisation"], "%",
                          "Tỷ lệ dùng ngân sách token ngữ cảnh trung bình"))
     metrics_rows.append(("Vận hành", "Ngân sách ngữ cảnh (b_eff)", p["b_eff"], "token",
@@ -225,13 +229,17 @@ async def export_quality_xlsx(
 
     pct_keys = {
         "Tỷ lệ có trích dẫn", "Tỷ lệ phản hồi tích cực", "Tỷ lệ NO_DATA",
-        "Tỷ lệ CORRECTED", "Sử dụng ngữ cảnh", "Tỷ lệ sửa", "Tỷ lệ chỉnh sửa",
+        "Tỷ lệ CORRECTED", "Tỷ lệ FALLBACK", "Tỷ lệ cần làm rõ",
+        "Sử dụng ngữ cảnh", "Tỷ lệ sửa", "Tỷ lệ chỉnh sửa",
     }
     bool_keys = {"TTFT khả dụng"}
     for r_idx, (group, name, value, unit, desc) in enumerate(metrics_rows, start=7):
         ws.cell(row=r_idx, column=1, value=group).border = border
         ws.cell(row=r_idx, column=2, value=name).border = border
-        val_cell = ws.cell(row=r_idx, column=3, value=value)
+        if value is None:
+            val_cell = ws.cell(row=r_idx, column=3, value="Chưa thu")
+        else:
+            val_cell = ws.cell(row=r_idx, column=3, value=value)
         val_cell.border = border
         if name in pct_keys and isinstance(value, (int, float)):
             val_cell.number_format = "0.00%"
@@ -354,7 +362,10 @@ async def export_quality_csv(
     ]
 
     def add_row(group: str, metric: str, value: Any) -> None:
-        rows.append([period_from, period_to, str(inc_test), group, metric, str(value)])
+        rows.append([
+            period_from, period_to, str(inc_test), group, metric,
+            "" if value is None else str(value),
+        ])
 
     u = data["usage"]
     add_row("usage", "total_queries", u["total_queries"])
@@ -372,13 +383,20 @@ async def export_quality_csv(
     add_row("quality", "total_with_feedback", q["total_with_feedback"])
     add_row("quality", "no_data_rate", q["no_data_rate"])
     add_row("quality", "corrected_rate", q["corrected_rate"])
+    add_row("quality", "fallback_rate", q.get("fallback_rate"))
+    add_row("quality", "needs_clarification_rate", q.get("needs_clarification_rate"))
+    add_row("quality", "eligible_answers", q.get("eligible_answers"))
 
     p = data["performance"]
     add_row("performance", "latency_p50_ms", p["latency_p50_ms"])
     add_row("performance", "latency_p95_ms", p["latency_p95_ms"])
+    add_row("performance", "latency_available", p.get("latency_available"))
+    add_row("performance", "latency_samples", p.get("latency_samples"))
     add_row("performance", "ttft_available", p["ttft_available"])
     add_row("performance", "ttft_p50_ms", p["ttft_p50_ms"])
     add_row("performance", "ttft_p95_ms", p["ttft_p95_ms"])
+    add_row("performance", "ttft_samples", p.get("ttft_samples"))
+    add_row("performance", "ttft_definition", p.get("ttft_definition"))
     add_row("performance", "context_utilisation", p["context_utilisation"])
     add_row("performance", "b_eff", p["b_eff"])
 

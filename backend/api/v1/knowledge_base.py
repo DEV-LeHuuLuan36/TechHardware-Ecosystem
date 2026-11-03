@@ -55,6 +55,7 @@ async def kb_overview(
     included_policies = snapshot.get("included_policy_versions", []) if snapshot else []
 
     doc_breakdown: Dict[str, int] = {"guide": 0, "policy": 0, "other": 0}
+    kind_by_version: Dict[str, str] = {}
     if included_docs:
         ids = [d.get("version_id") for d in included_docs if d.get("version_id")]
         if ids:
@@ -69,6 +70,7 @@ async def kb_overview(
                                                           projection={"kind": 1}):
                 kind = (row.get("kind") or "other").lower()
                 doc_breakdown[kind] = doc_breakdown.get(kind, 0) + 1
+                kind_by_version[str(row.get("_id"))] = kind
 
     product_pipeline = [
         {"$match": {}},
@@ -85,21 +87,83 @@ async def kb_overview(
     async for row in db["products"].aggregate(product_pipeline):
         products_by_category[str(row.get("_id") or "unknown")] = int(row.get("count") or 0)
 
+    # Per-scope breakdown so FE can keep Current/all consistent
+    # between cards, charts and filters.
+    in_session_by_raw: Dict[str, int] = {}
+    try:
+        async for row in db["products"].aggregate([
+            {"$match": {"current_session_id": {"$ne": None}}},
+            {"$group": {"_id": "$category_id", "count": {"$sum": 1}}},
+        ]):
+            in_session_by_raw[str(row.get("_id") or "unknown")] = int(row.get("count") or 0)
+    except Exception:
+        in_session_by_raw = {}
+
     category_names: Dict[str, str] = {}
+    category_canonical: Dict[str, str] = {}
     if products_by_category:
-        async for cat in db["categories"].find(
-            {"slug": {"$in": list(products_by_category.keys())}},
+        cats = await db["categories"].find(
+            {},
             projection={"slug": 1, "name": 1},
-        ):
-            slug = str(cat.get("slug") or "")
-            if slug:
-                category_names[slug] = cat.get("name") or slug
+        ).to_list(length=500)
+        by_key: Dict[str, str] = {}
+        canonical_by_key: Dict[str, str] = {}
+        for cat in cats:
+            label = cat.get("name") or cat.get("slug") or ""
+            canonical = str(cat.get("slug") or cat.get("_id") or cat.get("id") or label)
+            for key in (str(cat.get("_id") or ""), str(cat.get("id") or ""),
+                        str(cat.get("slug") or ""), str(cat.get("name") or "")):
+                if key and key not in by_key:
+                    by_key[key] = label
+                    canonical_by_key[key] = canonical
+        for key in list(products_by_category.keys()):
+            if key in by_key:
+                category_names[key] = by_key[key]
+                category_canonical[key] = canonical_by_key.get(key, by_key[key])
+            else:
+                category_canonical[key] = key
+    # Merge raw ObjectId/slug duplicates by resolved name/canonical id
+    # so one real category renders exactly one bar.
     products_by_category_labeled: Dict[str, Any] = {}
-    for slug, count in products_by_category.items():
-        products_by_category_labeled[slug] = {
-            "name": category_names.get(slug, slug),
-            "count": count,
-        }
+    in_session_merged: Dict[str, int] = {}
+    for raw, count in products_by_category.items():
+        resolved = category_names.get(raw)
+        canonical = category_canonical.get(raw, raw)
+        label = resolved or ""
+        merge_key = canonical if label else f"unknown:{raw}"
+        entry = products_by_category_labeled.get(merge_key)
+        if entry is None:
+            products_by_category_labeled[merge_key] = {
+                "name": label,
+                "count": count,
+                "in_session": 0,
+            }
+        else:
+            entry["count"] = int(entry.get("count") or 0) + count
+            if label and not entry.get("name"):
+                entry["name"] = label
+    for raw, count in in_session_by_raw.items():
+        canonical = category_canonical.get(raw, raw)
+        resolved = category_names.get(raw)
+        merge_key = canonical if resolved else (canonical if canonical in products_by_category_labeled else f"unknown:{raw}")
+        if merge_key in products_by_category_labeled:
+            products_by_category_labeled[merge_key]["in_session"] = (
+                int(products_by_category_labeled[merge_key].get("in_session") or 0) + count
+            )
+        elif resolved:
+            products_by_category_labeled[merge_key] = {"name": resolved, "count": 0, "in_session": count}
+    for entry in products_by_category_labeled.values():
+        entry["out_of_session"] = max(int(entry.get("count") or 0) - int(entry.get("in_session") or 0), 0)
+    variants_total = 0
+    try:
+        async for row in db["products"].aggregate([
+            {"$project": {"n": {"$size": {"$ifNull": ["$variants", []]}}}},
+            {"$group": {"_id": None, "total": {"$sum": "$n"}}},
+        ]):
+            variants_total = int(row.get("total") or 0)
+    except Exception:
+        variants_total = 0
+    products_total = sum(products_by_category.values())
 
     excluded_docs: List[Dict[str, Any]] = []
     async for v in db["document_versions"].find(
@@ -145,16 +209,21 @@ async def kb_overview(
                 "version_no": d.get("version_no"),
                 "title": d.get("title"),
                 "token_count": int(d.get("token_count") or 0),
+                "kind": kind_by_version.get(str(d.get("version_id")), "other"),
             }
             for d in included_docs
         ],
         "documents_by_kind": doc_breakdown,
         "included_policy_count": len(included_policies),
         "products_by_category": products_by_category_labeled,
+        "products_total": products_total,
+        "variants_total": variants_total,
         "products_in_current_session": in_session,
         "products_out_of_current_session": out_of_session,
         "excluded_documents": excluded_docs,
         "counts": (current.get("counts") if current else (snapshot.get("counts") if snapshot else {})),
+        "images_in_docx": int(((current.get("counts") or {}) if current else {}).get("images") or 0),
+        "images_persisted": int(((current.get("applied_counts") or {}) if current else {}).get("images_persisted") or 0),
     }
 
 

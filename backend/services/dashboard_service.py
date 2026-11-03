@@ -88,6 +88,8 @@ async def quality_metrics(
     to_date: datetime,
     include_test: bool,
 ) -> dict[str, Any]:
+    # Citation/feedback/outcome rates over assistant messages. Missing
+    # denominators return None so callers can render "missing".
     base_match: dict[str, Any] = {
         "role": "assistant",
         "created_at": {"$gte": from_date, "$lte": to_date},
@@ -106,7 +108,7 @@ async def quality_metrics(
         cited_count = await _count("messages", cited_match)
         citation_rate = round(cited_count / non_no_data_total, 4)
     else:
-        citation_rate = 0.0
+        citation_rate = None
 
     has_feedback_match = {**base_match, "feedback": {"$exists": True, "$ne": None}}
     total_with_feedback = await _count("messages", has_feedback_match)
@@ -115,7 +117,7 @@ async def quality_metrics(
         up_count = await _count("messages", up_match)
         positive_feedback_rate = round(up_count / total_with_feedback, 4)
     else:
-        positive_feedback_rate = 0.0
+        positive_feedback_rate = None
 
     total_base = await _count("messages", base_match)
     if total_base > 0:
@@ -125,11 +127,24 @@ async def quality_metrics(
         corrected_count = await _count(
             "messages", {**base_match, "outcome": "CORRECTED"}
         )
+        fallback_count = await _count(
+            "messages", {**base_match, "outcome": "FALLBACK"}
+        )
+        clarify_count = await _count(
+            "messages", {**base_match, "outcome": "NEEDS_CLARIFICATION"}
+        )
         no_data_rate = round(no_data_count / total_base, 4)
         corrected_rate = round(corrected_count / total_base, 4)
+        # FALLBACK and NEEDS_CLARIFICATION are routing outcomes, not errors.
+        fallback_rate = round(fallback_count / total_base, 4)
+        needs_clarification_rate = round(clarify_count / total_base, 4)
     else:
-        no_data_rate = 0.0
-        corrected_rate = 0.0
+        no_data_rate = None
+        corrected_rate = None
+        fallback_count = 0
+        clarify_count = 0
+        fallback_rate = None
+        needs_clarification_rate = None
 
     return {
         "citation_rate": citation_rate,
@@ -137,6 +152,11 @@ async def quality_metrics(
         "total_with_feedback": total_with_feedback,
         "no_data_rate": no_data_rate,
         "corrected_rate": corrected_rate,
+        "fallback_rate": fallback_rate,
+        "needs_clarification_rate": needs_clarification_rate,
+        "fallback_count": fallback_count,
+        "needs_clarification_count": clarify_count,
+        "eligible_answers": total_base,
     }
 
 
@@ -147,6 +167,8 @@ async def performance_metrics(
     include_test: bool,
     b_eff: int,
 ) -> dict[str, Any]:
+    # Latency/TTFT cover OK + CORRECTED only. ttft_ms is content
+    # TTFT from the gateway; first SSE/meta is excluded.
     match: dict[str, Any] = {
         "role": "assistant",
         "created_at": {"$gte": from_date, "$lte": to_date},
@@ -161,19 +183,28 @@ async def performance_metrics(
     ]
     rows = await _aggregate("messages", pipeline)
     if rows:
-        latencies = sorted([l for l in rows[0]["latencies"] if l is not None])
+        latencies = sorted(
+            l for l in rows[0]["latencies"]
+            if isinstance(l, (int, float)) and l >= 0
+        )
         n = len(latencies)
         if n > 0:
             p50_idx = int(n * 0.50)
             p95_idx = min(int(n * 0.95), n - 1)
             latency_p50 = latencies[p50_idx]
             latency_p95 = latencies[p95_idx]
+            latency_available = True
+            latency_samples = n
         else:
-            latency_p50 = 0
-            latency_p95 = 0
+            latency_p50 = None
+            latency_p95 = None
+            latency_available = False
+            latency_samples = 0
     else:
-        latency_p50 = 0
-        latency_p95 = 0
+        latency_p50 = None
+        latency_p95 = None
+        latency_available = False
+        latency_samples = 0
 
                                                                  
     ttft_match = {**match, "ttft_ms": {"$exists": True, "$ne": None}}
@@ -182,15 +213,26 @@ async def performance_metrics(
         {"$group": {"_id": None, "ttfts": {"$push": "$ttft_ms"}}},
     ])
     if ttft_rows and ttft_rows[0]["ttfts"]:
-        ttfts = sorted(ttft_rows[0]["ttfts"])
+        ttfts = sorted(
+            t for t in ttft_rows[0]["ttfts"]
+            if isinstance(t, (int, float)) and t >= 0
+        )
         n = len(ttfts)
-        ttft_p50 = ttfts[int(n * 0.50)]
-        ttft_p95 = ttfts[min(int(n * 0.95), n - 1)]
-        ttft_available = True
+        if n > 0:
+            ttft_p50 = ttfts[int(n * 0.50)]
+            ttft_p95 = ttfts[min(int(n * 0.95), n - 1)]
+            ttft_available = True
+            ttft_samples = n
+        else:
+            ttft_p50 = None
+            ttft_p95 = None
+            ttft_available = False
+            ttft_samples = 0
     else:
         ttft_p50 = None
         ttft_p95 = None
         ttft_available = False
+        ttft_samples = 0
 
     ctx_match: dict[str, Any] = {
         "created_at": {"$gte": from_date, "$lte": to_date},
@@ -210,17 +252,25 @@ async def performance_metrics(
     ]
     ctx_rows = await _aggregate("context_builds", ctx_pipeline)
     if ctx_rows and ctx_rows[0]["count"] > 0:
-        avg_tokens = ctx_rows[0]["avg_tokens_used"] or 0
-        context_utilisation = round(avg_tokens / b_eff, 4)
+        avg_tokens = ctx_rows[0]["avg_tokens_used"]
+        if avg_tokens is None:
+            context_utilisation = None
+        else:
+            context_utilisation = round(avg_tokens / b_eff, 4)
     else:
-        context_utilisation = 0.0
+        context_utilisation = None
 
     return {
         "latency_p50_ms": latency_p50,
         "latency_p95_ms": latency_p95,
+        "latency_available": latency_available,
+        "latency_samples": latency_samples,
         "ttft_p50_ms": ttft_p50,
         "ttft_p95_ms": ttft_p95,
         "ttft_available": ttft_available,
+        "ttft_samples": ttft_samples,
+        "ttft_definition": "content",
+        "first_sse_excluded": True,
         "context_utilisation": context_utilisation,
         "b_eff": b_eff,
     }
@@ -292,7 +342,7 @@ async def ai_edit_metrics(
 
     edited_match = {**match, "edited_at": {"$ne": None}}
     edited_count = await _count("generated_contents", edited_match)
-    edit_rate = round(edited_count / total, 4) if total > 0 else 0.0
+    edit_rate = round(edited_count / total, 4) if total > 0 else None
 
     type_pipeline = [
         {"$match": match},
@@ -319,7 +369,7 @@ async def ai_edit_metrics(
                 "content_type": t,
                 "total": tot,
                 "edited_count": ed,
-                "edit_rate": round(ed / tot, 4) if tot > 0 else 0.0,
+                "edit_rate": round(ed / tot, 4) if tot > 0 else None,
             }
         )
 
@@ -337,18 +387,8 @@ async def sales_feedback_metrics(
     to_date: datetime,
     include_test: bool,
 ) -> dict[str, Any]:
-    """Counts of Sales user feedback (thumbs up / down) over the period.
-
-    Counts BOTH assistant messages and generated content drafts.
-    Only records whose ``feedback.rating`` is currently set count
-    towards the totals. The Quality Dashboard renders "Chưa có đánh
-    giá" when ``total_ratings == 0``; we still return zeroed numbers
-    so the FE does not have to defend against nulls.
-
-    NOTE: We intentionally ignore ``generated_contents.edited_at``
-    here. Editing a content draft is not the same signal as the user
-    finding an assistant answer helpful — they are orthogonal
-    signals and were never correlated historically.
+    """Sales thumbs up/down from feedback.rating only.
+    QA verdicts stay offline and never enter this denominator.
     """
     base_match: dict[str, Any] = {
         "created_at": {"$gte": from_date, "$lte": to_date},
@@ -383,7 +423,7 @@ async def sales_feedback_metrics(
     if total_ratings > 0:
         useful_rate = round(up_count / total_ratings, 4)
     else:
-        useful_rate = 0.0
+        useful_rate = None
 
     return {
         "total_ratings": total_ratings,

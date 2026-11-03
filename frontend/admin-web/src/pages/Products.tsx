@@ -67,19 +67,18 @@ interface AdminProduct {
   current_session_id?: string | null;
 }
 
-function cheapestVariant(p: AdminProduct): VariantSpec | null {
-  if (!p.variants || p.variants.length === 0) return null;
-  return p.variants.reduce((acc, v) => (v.price < acc.price ? v : acc), p.variants[0]);
-}
-
 function totalStock(p: AdminProduct): number {
   if (!p.variants) return 0;
   return p.variants.reduce((sum, v) => sum + (v.stock_qty || 0), 0);
 }
 
-function priceLabel(p: AdminProduct): string {
-  const v = cheapestVariant(p);
-  return v ? formatVND(v.price) : '—';
+function priceRangeLabel(p: AdminProduct): string {
+  const prices = (p.variants || []).map((v) => Number(v.price) || 0);
+  if (prices.length === 0) return '—';
+  const min = Math.min(...prices);
+  const max = Math.max(...prices);
+  if (min === max) return formatVND(min);
+  return `${formatVND(min)} – ${formatVND(max)}`;
 }
 
 function specsToMap(specs: ProductSpec[] | undefined): Record<string, string> {
@@ -111,10 +110,13 @@ export const Products: React.FC = () => {
 
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [editingVariants, setEditingVariants] = useState<VariantSpec[]>([]);
+  const [expandedRows, setExpandedRows] = useState<Set<string>>(new Set());
   const [saving, setSaving] = useState(false);
   const [modalError, setModalError] = useState<string | null>(null);
   const [imageBusy, setImageBusy] = useState(false);
   const [imageError, setImageError] = useState<string | null>(null);
+  const [zoomImage, setZoomImage] = useState<{ src: string; alt: string } | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
 
                                           
@@ -171,6 +173,7 @@ export const Products: React.FC = () => {
 
   const handleOpenAdd = () => {
     setEditingId(null);
+    setEditingVariants([]);
     setFormData({
       name: '',
       slug: '',
@@ -199,6 +202,7 @@ export const Products: React.FC = () => {
 
   const handleOpenEdit = (p: AdminProduct) => {
     const firstVariant = (p.variants && p.variants[0]) || null;
+    setEditingVariants((p.variants || []).map((v) => ({ ...v })));
     const variantImage =
       (p.variants || []).find((v) => (v as any).image_url)
         ?.image_url || '';
@@ -263,8 +267,27 @@ export const Products: React.FC = () => {
     setModalError(null);
 
     const specs = parseSpecs(formData.specs_text);
-    const variants: VariantSpec[] = [];
-    if (formData.variant_sku) {
+    // Preserve all stored variants: update the edited row in place,
+    // keep every other variant (SKU, price, stock, specs, image).
+    let variants: VariantSpec[] = [];
+    if (editingId) {
+      const base = (editingVariants || []).map((v) => ({ ...v }));
+      const idx = base.findIndex((v) => v.variant_sku === formData.variant_sku);
+      const patched: VariantSpec = {
+        variant_sku: formData.variant_sku,
+        storage: formData.variant_storage || null,
+        color: formData.variant_color || null,
+        region: formData.variant_region || null,
+        price: Number(formData.variant_price),
+        stock_qty: Number(formData.variant_stock_qty),
+        image_url: (base[idx] as any)?.image_url ?? (base[0] as any)?.image_url ?? null,
+      };
+      if (formData.variant_sku) {
+        if (idx >= 0) base[idx] = { ...base[idx], ...patched };
+        else base.unshift(patched);
+      }
+      variants = base.filter((v) => v.variant_sku);
+    } else if (formData.variant_sku) {
       variants.push({
         variant_sku: formData.variant_sku,
         storage: formData.variant_storage || null,
@@ -515,12 +538,21 @@ export const Products: React.FC = () => {
               ) : (
                 pageRows.map((p) => {
                   const stock = totalStock(p);
-                  const cheapest = cheapestVariant(p);
+                  const expanded = expandedRows.has(p.id);
+                  const toggleRow = () => {
+                    setExpandedRows((prev) => {
+                      const next = new Set(prev);
+                      if (next.has(p.id)) next.delete(p.id);
+                      else next.add(p.id);
+                      return next;
+                    });
+                  };
                   return (
-                    <tr key={p.id} className="hover:bg-slate-800/40">
+                    <React.Fragment key={p.id}>
+                    <tr className="hover:bg-slate-800/40">
                       <td className="p-4">
                         <div className="flex items-center gap-3">
-                          <ProductImageCell product={p} />
+                          <ProductImageCell product={p} onZoom={(src, alt) => setZoomImage({ src, alt })} />
                           <div>
                             <div className="font-bold text-white line-clamp-1 max-w-xs">
                               {p.name}
@@ -538,11 +570,23 @@ export const Products: React.FC = () => {
                         <div className="text-[10px] text-slate-500">{p.model_family}</div>
                       </td>
                       <td className="p-4 font-extrabold text-cyan-400">
-                        {priceLabel(p)}
-                        {p.variants?.length > 1 && (
-                          <span className="ml-1 text-[10px] text-slate-500 font-normal">
-                            ({p.variants.length} {t('products.variantsSuffix')})
-                          </span>
+                        {priceRangeLabel(p)}
+                        <div className="text-[10px] text-slate-500 font-normal mt-0.5">
+                          {(p.variants?.length || 0) > 1
+                            ? t('products.priceFromHint', 'Giá từ biến thể rẻ nhất trong phạm vi đang chọn')
+                            : t('products.singlePriceHint', 'Giá niêm yết biến thể duy nhất')}
+                        </div>
+                        {(p.variants?.length || 0) > 1 && (
+                          <button
+                            type="button"
+                            onClick={toggleRow}
+                            className="mt-1 text-[10px] text-slate-400 hover:text-cyan-300 font-semibold"
+                            aria-expanded={expanded}
+                          >
+                            {expanded
+                              ? t('products.hideVariants', 'Ẩn {n} biến thể').replace('{n}', String(p.variants.length))
+                              : t('products.showVariants', 'Xem {n} biến thể').replace('{n}', String(p.variants.length))}
+                          </button>
                         )}
                       </td>
                       <td className="p-4">
@@ -552,6 +596,7 @@ export const Products: React.FC = () => {
                               ? 'bg-emerald-500/10 text-emerald-400'
                               : 'bg-rose-500/10 text-rose-400'
                           }`}
+                          title={t('products.totalStockHint', 'Tổng tồn các biến thể trong phạm vi đang chọn')}
                         >
                           {stock} {t('products.inStockSuffix')}
                         </span>
@@ -602,6 +647,30 @@ export const Products: React.FC = () => {
                         </button>
                       </td>
                     </tr>
+                    {expanded && (p.variants?.length || 0) > 1 && (
+                      <tr className="bg-slate-950/60">
+                        <td colSpan={8} className="px-6 pb-4">
+                          <div className="text-[11px] text-slate-400 font-semibold mb-1">
+                            {t('products.colVariants', 'Biến thể')} · {t('products.sessionFilterLabel', 'Phạm vi')}: {sessionFilter === 'current' ? t('products.sessionFilterCurrent') : sessionFilter === 'all' ? t('products.sessionFilterAll') : t('products.sessionFilterOut')}
+                          </div>
+                          <div className="overflow-x-auto border border-slate-800 rounded-lg">
+                            <table className="w-full text-[11px]">
+                              <tbody className="divide-y divide-slate-800/60">
+                                {(p.variants || []).map((v) => (
+                                  <tr key={v.variant_sku}>
+                                    <td className="px-3 py-1.5 font-mono text-slate-300">{v.variant_sku}</td>
+                                    <td className="px-3 py-1.5 text-slate-400">{[v.storage, v.color, v.region].filter(Boolean).join(' · ') || '—'}</td>
+                                    <td className="px-3 py-1.5 text-cyan-300 font-semibold whitespace-nowrap">{formatVND(Number(v.price) || 0)}</td>
+                                    <td className="px-3 py-1.5 text-slate-300 whitespace-nowrap">{v.stock_qty} {t('products.inStockSuffix')}</td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        </td>
+                      </tr>
+                    )}
+                    </React.Fragment>
                   );
                 })
               )}
@@ -722,6 +791,51 @@ export const Products: React.FC = () => {
                 <div className="font-bold text-cyan-400 flex items-center gap-1.5">
                   <Layers className="w-3.5 h-3.5" /> {t('products.variantHeader')}
                 </div>
+                {editingId && editingVariants.length > 1 && (
+                  <div className="overflow-x-auto border border-slate-800 rounded-lg">
+                    <table className="w-full text-[11px]">
+                      <thead>
+                        <tr className="text-slate-500 text-left">
+                          <th className="px-2 py-1.5 font-semibold">{t('products.colVariants', 'Biến thể')}</th>
+                          <th className="px-2 py-1.5 font-semibold">{t('products.variantPrice')}</th>
+                          <th className="px-2 py-1.5 font-semibold">{t('products.variantStock')}</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-800/60">
+                        {editingVariants.map((v) => (
+                          <tr key={v.variant_sku}>
+                            <td className="px-2 py-1.5 font-mono text-slate-200">{v.variant_sku}</td>
+                            <td className="px-2 py-1.5">
+                              <input
+                                type="number"
+                                step="1000"
+                                value={v.price}
+                                onChange={(e) => {
+                                  const price = Number(e.target.value);
+                                  setEditingVariants((prev) => prev.map((x) => (x.variant_sku === v.variant_sku ? { ...x, price } : x)));
+                                  if (v.variant_sku === formData.variant_sku) setFormData((f) => ({ ...f, variant_price: price }));
+                                }}
+                                className="w-28 px-2 py-1 bg-slate-900 border border-slate-700 rounded text-white"
+                              />
+                            </td>
+                            <td className="px-2 py-1.5">
+                              <input
+                                type="number"
+                                value={v.stock_qty}
+                                onChange={(e) => {
+                                  const stock_qty = Number(e.target.value);
+                                  setEditingVariants((prev) => prev.map((x) => (x.variant_sku === v.variant_sku ? { ...x, stock_qty } : x)));
+                                  if (v.variant_sku === formData.variant_sku) setFormData((f) => ({ ...f, variant_stock_qty: stock_qty }));
+                                }}
+                                className="w-20 px-2 py-1 bg-slate-900 border border-slate-700 rounded text-white"
+                              />
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
                   <div className="space-y-1">
                     <label className="text-slate-400">{t('products.variantSku')}</label>
@@ -938,6 +1052,33 @@ export const Products: React.FC = () => {
         </div>
       )}
 
+      {zoomImage && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/85 backdrop-blur-sm"
+          onClick={() => setZoomImage(null)}
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Ảnh lớn ${zoomImage.alt}`}
+        >
+          <div className="relative max-w-3xl w-full" onClick={(e) => e.stopPropagation()}>
+            <img
+              src={zoomImage.src}
+              alt={zoomImage.alt}
+              className="w-full max-h-[80vh] object-contain rounded-2xl bg-slate-950 border border-slate-800"
+            />
+            <p className="mt-2 text-xs text-slate-400 truncate">{zoomImage.alt}</p>
+            <button
+              type="button"
+              onClick={() => setZoomImage(null)}
+              className="absolute top-2 right-2 p-2 rounded-lg bg-slate-900/85 text-slate-200 hover:text-white border border-slate-700"
+              aria-label="Đóng ảnh lớn"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      )}
+
       {}
       {totalPages > 1 && (
         <div className="flex items-center justify-end gap-3 text-xs text-slate-400">
@@ -972,29 +1113,42 @@ export const Products: React.FC = () => {
 /** Small image cell that renders the first image (or thumbnail)
  *  cropped with object-cover. If no image is set we show a
  *  deterministic placeholder so the row never goes solid black. */
-const ProductImageCell: React.FC<{ product: AdminProduct }> = ({ product }) => {
+const ProductImageCell: React.FC<{ product: AdminProduct; onZoom?: (src: string, alt: string) => void }> = ({ product, onZoom }) => {
   const variantImage =
     (product.variants || []).find((v) => (v as any).image_url)
       ?.image_url || '';
   const candidate = product.thumbnail
     || (product.images && product.images.length > 0 ? product.images[0] : '')
     || variantImage;
-  if (!candidate) {
+  const [failed, setFailed] = useState(false);
+  if (!candidate || failed) {
     return (
       <div
-        className="w-10 h-10 rounded bg-slate-900 border border-slate-800 flex items-center justify-center text-slate-600"
+        className="w-10 h-10 rounded bg-slate-900 border border-slate-800 flex flex-col items-center justify-center text-slate-600"
         data-testid="product-image-placeholder"
+        title="Chưa có ảnh"
       >
         <ImageIcon className="w-5 h-5" />
+        <span className="text-[8px] mt-0.5">Chưa có ảnh</span>
       </div>
     );
   }
+  const src = productImageUrl(candidate);
   return (
-    <img
-      src={productImageUrl(candidate)}
-      alt={product.name}
-      loading="lazy"
-      className="w-10 h-10 rounded bg-slate-950 p-1 border border-slate-800 object-cover"
-    />
+    <button
+      type="button"
+      onClick={() => onZoom?.(src, product.name)}
+      title="Xem ảnh lớn"
+      aria-label={`Xem ảnh lớn ${product.name}`}
+      className="shrink-0 rounded focus:outline-none focus:ring-2 focus:ring-cyan-500"
+    >
+      <img
+        src={src}
+        alt={product.name}
+        loading="lazy"
+        onError={() => setFailed(true)}
+        className="w-10 h-10 rounded bg-slate-950 border border-slate-800 object-cover hover:border-cyan-500/60 transition-colors"
+      />
+    </button>
   );
 };
