@@ -384,16 +384,55 @@ async def resolve_followup(
         return out
 
     if state.pending_clarification == "qty":
-        m_qty = re.search(r"\d{1,4}", text)
-        if m_qty:
+        m_qty = re.search(
+            r"(-?\d{1,4})\s*(chi[eế]c|c[aá]i|b[oộ]|m[aá]y|sp|con)\b",
+            text, re.IGNORECASE,
+        )
+        if m_qty is None and re.fullmatch(
+            r"\s*-?\d{1,4}\s*[.?!]*\s*", text
+        ):
+            m_qty = re.search(r"-?\d{1,4}", text)
+        if m_qty is not None:
             try:
-                out["qty_override"] = max(int(m_qty.group(0)), 1)
+                raw_n = int(m_qty.group(1) if m_qty.lastindex else m_qty.group(0))
             except ValueError:
-                out["qty_override"] = 1
+                raw_n = 1
+            if re.search(r"(?i)\bâm\b", text) and raw_n > 0:
+                raw_n = -abs(raw_n)
+            out["qty_override"] = raw_n
             out["storage_override"] = state.confirmed_storage
             out["color_override"] = state.confirmed_color
             out["resolved"] = True
             out["pending_clarification"] = "qty"
+            return out
+
+    # A bare/unit quantity right after a unit-price answer stays on
+    # the quote even when the turn never set pending qty explicitly.
+    if (
+        state.pending_clarification is None
+        and state.active_product_id
+        and (state.confirmed_storage or state.confirmed_variant_sku)
+        and not _EXPLICIT_STORAGE_RE.search(text)
+    ):
+        m_qty2 = re.search(
+            r"(-?\d{1,4})\s*(chi[eế]c|c[aá]i|b[oộ]|m[aá]y|sp|con)\b",
+            text, re.IGNORECASE,
+        )
+        if m_qty2 is None and re.fullmatch(
+            r"\s*-?\d{1,4}\s*[.?!]*\s*", text
+        ):
+            m_qty2 = re.search(r"-?\d{1,4}", text)
+        if m_qty2 is not None:
+            try:
+                raw_n2 = int(m_qty2.group(1) if m_qty2.lastindex else m_qty2.group(0))
+            except ValueError:
+                raw_n2 = 1
+            if re.search(r"(?i)\bâm\b", text) and raw_n2 > 0:
+                raw_n2 = -abs(raw_n2)
+            out["qty_override"] = raw_n2
+            out["storage_override"] = state.confirmed_storage
+            out["color_override"] = state.confirmed_color
+            out["resolved"] = True
             return out
 
     ram = _extract_ram_digits(text)

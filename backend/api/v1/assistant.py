@@ -167,7 +167,7 @@ def _build_quote_facts(
         tier_text = f"từ {tier_min} chiếc trở lên"
     else:
         tier_text = f"từ {tier_min} đến {tier_max} chiếc"
-    if pct > 0 and tier_text:
+    if tier_text:
         lines.append(f"Chiết khấu {pct:g}% (áp dụng cho đơn {tier_text})")
     else:
         lines.append("Số lượng này chưa đạt bậc chiết khấu nào")
@@ -291,11 +291,13 @@ _MULTI_CUT_RE = re.compile(
 )
 
 # Also catch "xem/show ... bien the" listing turns without a count word.
+# Diacritic-insensitive: live queries often arrive without accents
+# ("phien ban", "bien the", "dong may").
 _SCOPE_COUNT_RE = re.compile(
-    r"(có\s+bao\s*nhiêu|bao\s*nhiêu|có\s+mấy|\bmấy\b|kể\s+|liệt\s*kê)"
-    r".*(phiên\s*bản|biến\s*thể|dòng(\s*máy)?|mẫu|màu|loại)"
-    r"|(phiên\s*bản|biến\s*thể).*(nào|bao\s*nhiêu|mấy\b)"
-    r"|(xem|hiển\s*thị|hien\s*thi|show).*(biến\s*thể|bien\s*the|phiên\s*bản|phien\s*ban)",
+    r"(có\s+bao\s*nhiêu|co\s+bao\s*nhieu|bao\s*nhiêu|bao\s*nhieu|có\s+mấy|co\s+may|\bmấy\b|\bmay\b|kể\s+|ke\s+|liệt\s*kê|liet\s*ke)"
+    r".*(phiên\s*bản|phien\s*ban|biến\s*thể|bien\s*the|dòng(\s*máy)?|dong(\s*may)?|mẫu|mau|màu|mau|loại|loai|\bbản\b|\bban\b)"
+    r"|(phiên\s*bản|phien\s*ban|biến\s*thể|bien\s*the|\bbản\b|\bban\b).*(nào|nao|bao\s*nhiêu|bao\s*nhieu|mấy\b|may\b)"
+    r"|(xem|hiển\s*thị|hien\s*thi|show).*(biến\s*thể|bien\s*the|phiên\s*bản|phien\s*ban|\bbản\b|\bban\b)",
     re.IGNORECASE,
 )
 
@@ -753,17 +755,35 @@ async def _brand_scope_facts(*, brand: str, line: str | None = None) -> str | No
         q: dict = {"brand": {"$regex": f"^{esc_brand}$", "$options": "i"}}
         if sid:
             q["current_session_id"] = sid
+        # Phone scope only; same-brand accessories must never leak in.
+        # Products store category_id as a string ObjectId.
+        _phone_cats: list = []
+        try:
+            from services.context_assembly.deterministic import (
+                _resolve_category_values as _scope_cat_values,
+            )
+            _phone_cats = await _scope_cat_values("phone") or []
+        except Exception:
+            _phone_cats = []
+        if _phone_cats:
+            q["category_id"] = {"$in": [str(_c) for _c in _phone_cats]}
         if line:
             line_pat = re.escape(line)
             line_pat = line_pat.replace(r"\ ", r"\s+")
-            q["$and"] = [
+            _line_and: list[dict] = [
                 {"brand": {"$regex": f"^{esc_brand}$", "$options": "i"}},
                 {"$or": [
                     {"name": {"$regex": line_pat, "$options": "i"}},
                     {"model_family": {"$regex": line_pat, "$options": "i"}},
                 ]},
             ]
+            if _phone_cats:
+                _line_and.append(
+                    {"category_id": {"$in": [str(_c) for _c in _phone_cats]}}
+                )
+            q["$and"] = _line_and
             q.pop("brand", None)
+            q.pop("category_id", None)
         families: dict[str, list[str]] = {}
         variant_total = 0
         async for p in db["products"].find(q).sort("name", 1):
@@ -777,7 +797,7 @@ async def _brand_scope_facts(*, brand: str, line: str | None = None) -> str | No
         if not families:
             return None
         model_total = sum(len(v) for v in families.values())
-        listed = sorted({n for names in families.values() for n in names})[:10]
+        listed = sorted({n for names in families.values() for n in names})
         more = f" và {model_total - len(listed)} mẫu khác" if model_total > len(listed) else ""
         scope_label = f"dòng {line}" if line else f"Hãng {brand}"
         return (
@@ -849,9 +869,16 @@ async def _synthesize_bulk_quote(
         _tone_instruction(tone),
         _QUOTE_RULES,
     ])
+    _bq_raw = str(getattr(payload, 'query', '') or '').strip()
+    _bq_bare = bool(__import__('re').fullmatch(
+        r"\s*\d{1,4}\s*(chiec|cai|bo|may|sp)?\s*[.?]*\s*",
+        _bq_raw, __import__('re').IGNORECASE))
+    _bq_q = _bq_raw if not _bq_bare else (
+        f"Khach chot mua {qty} chiec {variant_display_name(product, variant)} (ma {str(variant.get('variant_sku') or '')})."
+    )
     user_text = (
         f"{facts}\n\n[NGUỒN ĐÃ DÙNG]\n{sources or '- (không có)'}\n\n"
-        f"=== CÂU HỎI ===\n{payload.query.strip()}"
+        f"=== CÂU HỎI ===\n{_bq_q}"
     )
     logger.info(
         "[assistant] bulk quote -> LLM synthesis qty=%s sku=%s tone=%s",
@@ -2437,6 +2464,49 @@ async def _run_ask_pipeline(
         or getattr(payload, "option_id", None)
         or getattr(payload, "clarification_id", None)
     )
+    _new_brand_l = str(_topic_resolution.brand or "").strip().lower()
+    if _new_brand_l and not _has_pick_ids and (
+        _pending_is_product
+        or getattr(state, "pending_clarification", None)
+        or getattr(state, "candidate_variants", None)
+        or getattr(state, "active_product_id", None)
+    ):
+        _ctx_names: list[str] = []
+        try:
+            for _pc in list(getattr(state, "candidate_variants", None) or []):
+                if isinstance(_pc, dict):
+                    _nm = str(_pc.get("product_name") or "").lower()
+                    if _nm:
+                        _ctx_names.append(_nm)
+        except Exception:
+            pass
+        for _sn in (
+            str(getattr(state, "active_product_name", None) or ""),
+            str(getattr(state, "active_brand", None) or ""),
+        ):
+            if _sn.strip():
+                _ctx_names.append(_sn.lower())
+        if _ctx_names and not any(
+            _new_brand_l in str(_n or "").lower() for _n in _ctx_names
+        ):
+            state.pending_clarification = None
+            state.pending_clarification_id = None
+            state.pending_reason = None
+            state.candidate_variants = []
+            state.last_listed_products = []
+            state.confirmed_storage = None
+            state.confirmed_color = None
+            state.confirmed_variant_sku = None
+            state.active_product_id = None
+            state.active_product_name = None
+            state.active_brand = None
+            state.active_model_family = None
+            try:
+                from services.conversation_state import upsert_state
+                await upsert_state(state)
+            except Exception:
+                pass
+            _pending_is_product = False
     if (
         _topic_resolution.brand
         and _topic_resolution.product
@@ -2526,19 +2596,26 @@ async def _run_ask_pipeline(
         state=state, raw_query=payload.query,
     )
     effective_query = payload.query
-    if followup_resolution.get("qty_override"):
+    if followup_resolution.get("qty_override") is not None:
         try:
-            _qov = max(int(followup_resolution["qty_override"]), 1)
+            _qov = int(followup_resolution["qty_override"])
         except (TypeError, ValueError):
             _qov = 1
-        try:
-            payload.qty = _qov
-        except Exception:
-            pass
-        effective_query = f"{effective_query} {_qov} chiếc"
+        if _qov >= 1:
+            try:
+                payload.qty = _qov
+            except Exception:
+                pass
+            effective_query = f"{effective_query} {_qov} chiếc"
+        else:
+            effective_query = f"{effective_query} {int(_qov)} chiếc"
     if followup_resolution.get("resolved"):
         if followup_resolution.get("storage_override"):
             tok = followup_resolution["storage_override"]
+            if tok and tok.lower() not in effective_query.lower():
+                effective_query = f"{effective_query} {tok}"
+        if followup_resolution.get("color_override"):
+            tok = followup_resolution["color_override"]
             if tok and tok.lower() not in effective_query.lower():
                 effective_query = f"{effective_query} {tok}"
         active_name = (
@@ -2975,12 +3052,22 @@ async def _run_ask_pipeline(
     if _sel_status == "resolved" and (_sel_info or {}).get("variant") is not None:
         _res_var = dict((_sel_info or {}).get("variant") or {})
         _res_sku = str(_res_var.get("variant_sku") or "")
-        # A fully-specified bulk quote ("bao gia 3 chiec ... 256GB Den")
-        # already carries qty + variant; fall through to the quote path.
+        # A qty followup on the confirmed variant falls through to quote.
+        try:
+            _follow_q = (
+                int(followup_resolution.get("qty_override"))
+                if followup_resolution.get("qty_override") is not None
+                else None
+            )
+        except (TypeError, ValueError):
+            _follow_q = None
         if (
-            int(getattr(entities, "qty", 1) or 1) > 1
-            and _res_sku
+            _res_sku
             and _res_sku == str(getattr(state, "confirmed_variant_sku", None) or "")
+            and (
+                int(getattr(entities, "qty", 1) or 1) > 1
+                or _follow_q is not None
+            )
         ):
             _sel_status = "none"
             _sel_info = None
@@ -3119,8 +3206,13 @@ async def _run_ask_pipeline(
                     for v in _valid_vars
                 ]
                 _scope_variant_total = len(_valid_vars)
+                try:
+                    from services.product_display import base_product_name as _scope_base
+                    _scope_group = _scope_base(str(_m_doc.get("name") or "")) or str(_m_doc.get("name") or "")
+                except Exception:
+                    _scope_group = str(_m_doc.get("name") or "")
                 _scope_fact = (
-                    f"{_m_doc.get('name')} trong dữ liệu hiện tại có "
+                    f"{_scope_group} trong dữ liệu hiện tại có "
                     f"{len(_valid_vars)} biến thể"
                     + (f" thuộc {len(_m_stor)} mức dung lượng" if _m_stor else "")
                     + (f": {'; '.join(_m_rows)}" if _m_rows else "")
@@ -3280,6 +3372,35 @@ async def _run_ask_pipeline(
                 _ftext = _extract_f_block(build.C)
                 if _grounded_supplement:
                     _ftext = f"{_ftext}\n" + "\n".join(_grounded_supplement)
+                # Whitelist catalogue scope names so listing answers pass validation.
+                if _scope_done and not _asks_model_variants:
+                    try:
+                        from services.context_assembly.layout import SegmentMeta as _ScopeSeg
+                        _sup_names: list[str] = []
+                        for _ln in _grounded_supplement:
+                            _tail = str(_ln).split(":", 1)
+                            _tail_txt = _tail[1] if len(_tail) > 1 else str(_ln)
+                            for _nm in re.split(r"[;,]", _tail_txt):
+                                _nm = _nm.strip().rstrip(".")
+                                if _nm:
+                                    _sup_names.append(_nm)
+                        _seen_titles = {
+                            str(getattr(_s, "title", "") or "")
+                            for _s in (getattr(build, "segments", None) or [])
+                        }
+                        for _nm in _sup_names:
+                            if _nm and _nm not in _seen_titles:
+                                (build.segments or []).append(_ScopeSeg(
+                                    source_type="product",
+                                    source_id=f"scope:{_nm}",
+                                    version_no=None,
+                                    original_order_index=0,
+                                    token_count=0,
+                                    title=_nm,
+                                ))
+                                _seen_titles.add(_nm)
+                    except Exception:
+                        pass
                 _val = validate_answer(
                     answer=_llm.answer or "", build=build,
                     f_block_text=_ftext, citations=_cits,
@@ -3302,6 +3423,50 @@ async def _run_ask_pipeline(
                     yield {"type": "citations", "items": _cits}
                     yield {"type": "final", "response": _fb_scoped}
                     return
+                if _val.outcome == "FALLBACK" and _scope_done and _grounded_supplement:
+                    _scope_lines = [
+                        str(t).strip() for t in _grounded_supplement
+                        if t and str(t).strip()
+                    ]
+                    if _scope_lines:
+                        _fb_brand = await _short_answer(
+                            "\n".join(_scope_lines),
+                            outcome="FALLBACK",
+                            warnings=[*_val.warnings, "brand_scope_fallback_scoped"],
+                            kind="brand_scope",
+                        )
+                        yield {"type": "citations", "items": _cits}
+                        yield {"type": "final", "response": _fb_brand}
+                        return
+                # Brand listing must name the scoped models; a one-liner
+                # means the LLM ignored the facts, so answer the facts.
+                if _scope_done and not _asks_model_variants and _grounded_supplement:
+                    _scope_names: list[str] = []
+                    for _ln in _grounded_supplement:
+                        _parts = str(_ln).split(":", 1)
+                        _tail_txt = _parts[1] if len(_parts) > 1 else str(_ln)
+                        for _nm in re.split(r"[,;]", _tail_txt):
+                            _nm = _nm.strip().rstrip(".")
+                            if _nm:
+                                _scope_names.append(_nm)
+                    _ans_txt2 = str(_llm.answer or "")
+                    _mentions = (
+                        sum(1 for _nm in _scope_names if _nm and _nm in _ans_txt2)
+                        if _scope_names else 1
+                    )
+                    if len(_ans_txt2.strip()) < 150 or _mentions == 0:
+                        _fb_short = await _short_answer(
+                            "\n".join(
+                                str(t).strip() for t in _grounded_supplement
+                                if t and str(t).strip()
+                            ),
+                            outcome="FALLBACK",
+                            warnings=["brand_scope_answer_incomplete"],
+                            kind="brand_scope",
+                        )
+                        yield {"type": "citations", "items": _cits}
+                        yield {"type": "final", "response": _fb_short}
+                        return
                 _ok_resp = AssistantAskResponse(
                     answer=_val.corrected_answer or "",
                     citations=_cits,
@@ -3361,7 +3526,7 @@ async def _run_ask_pipeline(
             _fact_rows.append(
                 f"Dòng {_i}: {_disp} (mã {_sku}) × {_ln['qty']} chiếc; "
                 f"giá áp dụng {_vnd_text(_pr.list_price)}/chiếc; "
-                + (f"chiết khấu {_pr.discount_percent:g}% {_tier}; " if float(_pr.discount_percent or 0) > 0 and _tier else "chưa đạt bậc chiết khấu nào; ")
+                + (f"chiết khấu {_pr.discount_percent:g}% {_tier}; " if _tier else "chưa đạt bậc chiết khấu nào; ")
                 + f"đơn giá sau giảm {_vnd_text(_pr.unit_price_after_discount)}/chiếc; "
                 f"thành tiền {_vnd_text(_pr.total_price)}; "
                 f"tồn {int(_v.get('stock_qty') or 0)} chiếc"
@@ -3658,9 +3823,9 @@ async def _run_ask_pipeline(
 
     _qty_now = int(getattr(entities, "qty", 1) or 0)
 
-    if _qty_now == 0:
+    if _qty_now < 1:
         resp = await _short_answer(
-            "Số lượng 0 chiếc chưa hợp lệ — đơn tối thiểu là 1 chiếc. "
+            "Số lượng chưa hợp lệ — đơn tối thiểu là 1 chiếc. "
             "Từ 10 chiếc trở lên có chiết khấu theo số lượng. "
             "Anh/chị cho em biết số lượng cần để em báo giá chi tiết nhé.",
             kind="qty_invalid",
@@ -4516,13 +4681,44 @@ async def _run_ask_pipeline(
         })
 
     intent_pricing = IntentKind.PRICING in entities.intents
-    # A bare quantity ("2 chiec") after variant selection is a bulk quote.
+    # A bare quantity after a unit-price answer stays on quote;
+    # pending=="qty" alone drops a bare "3" with a confirmed variant.
+    try:
+        _follow_qty = int(followup_resolution.get("qty_override") or 0)
+    except (TypeError, ValueError):
+        _follow_qty = 0
+    _no_new_scope = not (
+        getattr(resolution, "product", None)
+        or getattr(resolution, "is_listing", False)
+        or getattr(resolution, "is_brand_question", False)
+        or list(getattr(entities, "sku_mentions", None) or [])
+    )
     _qty_followup = (
         str(getattr(state, "pending_clarification", None) or "") == "qty"
-        and int(getattr(entities, "qty", 1) or 1) > 1
+        and int(getattr(entities, "qty", 1) or 0) >= 1
         and getattr(state, "active_product_id", None) is not None
+    ) or (
+        _follow_qty >= 1
+        and getattr(state, "active_product_id", None) is not None
+        and _no_new_scope
     )
     if _qty_followup and IntentKind.PRICING not in entities.intents:
+        entities.intents = [IntentKind.PRICING, *list(entities.intents)]
+        intent_pricing = True
+    # Explicit bulk purchase names product + qty but no price keyword
+    # ("mua 150 chiec ..."); route it to the quote path too.
+    try:
+        _buy_qty = int(getattr(entities, "qty", 1) or 1)
+    except (TypeError, ValueError):
+        _buy_qty = 1
+    if (
+        _buy_qty > 1
+        and IntentKind.PRICING not in entities.intents
+        and (
+            getattr(resolution, "product", None)
+            or list(getattr(entities, "product_keywords", None) or [])
+        )
+    ):
         entities.intents = [IntentKind.PRICING, *list(entities.intents)]
         intent_pricing = True
     in_pending_pricing_session = (
@@ -4605,21 +4801,40 @@ async def _run_ask_pipeline(
             }
 
     if primary_product is None and state.active_product_id is not None:
-        try:
-            prod_doc = await product_repo.get_by_id(state.active_product_id)
-        except Exception:
-            prod_doc = None
-        if prod_doc:
-            pid = str(prod_doc.get("_id") or "")
-            cs = prod_doc.get("current_session_id")
-            if cs is not None:
-                variants = prod_doc.get("variants") or []
-                primary_product = {
-                    "id": pid,
-                    "_id": pid,
-                    "name": prod_doc.get("name") or "",
-                    "variants": variants,
-                }
+        _new_scope = bool(
+            getattr(resolution, "product", None)
+            or getattr(resolution, "is_listing", False)
+            or getattr(resolution, "is_brand_question", False)
+            or getattr(entities, "sku_mentions", None)
+        )
+        _saved_name = str(getattr(state, "active_product_name", None) or "")
+        _new_text = str(getattr(resolution, "product", None) or "")
+        _scope_changed = bool(_new_scope) or (
+            bool(_new_text)
+            and bool(_saved_name)
+            and _is_topic_switch(
+                new_brand=getattr(resolution, "brand", None),
+                new_product=_new_text,
+                saved_brand=getattr(state, "active_brand", None),
+                saved_product=_saved_name,
+            )
+        )
+        if not _scope_changed:
+            try:
+                prod_doc = await product_repo.get_by_id(state.active_product_id)
+            except Exception:
+                prod_doc = None
+            if prod_doc:
+                pid = str(prod_doc.get("_id") or "")
+                cs = prod_doc.get("current_session_id")
+                if cs is not None:
+                    variants = prod_doc.get("variants") or []
+                    primary_product = {
+                        "id": pid,
+                        "_id": pid,
+                        "name": prod_doc.get("name") or "",
+                        "variants": variants,
+                    }
 
     variant_resolution = resolve_variant(
         product=primary_product,
@@ -4664,11 +4879,23 @@ async def _run_ask_pipeline(
                 product_repo, str(resolution.product or ""), limit=20,
             )
             _sid = await _current_docx_session_id()
+            try:
+                from services.context_assembly.deterministic import (
+                    _resolve_category_values as _line_cat_values,
+                )
+                _line_phone = await _line_cat_values("phone") or []
+            except Exception:
+                _line_phone = []
+            _line_phone_set = {_c for _c in (str(_c) for _c in _line_phone)}
             for _hit in list(getattr(_sres, "items", None) or []):
                 _d = getattr(_hit, "doc", None)
                 if not (isinstance(_d, dict) and _d.get("name")):
                     continue
-                if _sid and _d.get("current_session_id") not in (None, _sid):
+                if _sid and _d.get("current_session_id") != _sid:
+                    continue
+                # Phone lines only; accessories mentioning the line
+                # (Dan cuong luc / Op lung iPhone 18) stay out.
+                if _line_phone_set and str(_d.get("category_id") or "") not in _line_phone_set:
                     continue
                 _line_docs.append(_d)
         except Exception:
@@ -5163,21 +5390,133 @@ async def _run_ask_pipeline(
         cs_id = str(cs.get("_id")) if cs else None
         target = resolution.product
         prod = None
+        _line_hits: list[dict] = []
+        try:
+            from services.product_display import base_product_name as _scope_base
+            _tbase = _scope_base(target)
+        except Exception:
+            _tbase = target
         async for p in db["products"].find(
-            {"name": {"$regex": f"^{re.escape(target)}$", "$options": "i"},
+            {"name": {"$regex": re.escape(target), "$options": "i"},
              "current_session_id": cs_id} if cs_id else
-            {"name": {"$regex": f"^{re.escape(target)}$", "$options": "i"}}
-        ).limit(1):
-            prod = p
-            break
-        if prod is None:
-            async for p in db["products"].find(
-                {"name": {"$regex": re.escape(target), "$options": "i"},
-                 "current_session_id": cs_id} if cs_id else
-                {"name": {"$regex": re.escape(target), "$options": "i"}}
-            ).limit(1):
-                prod = p
+            {"name": {"$regex": re.escape(target), "$options": "i"}}
+        ):
+            if not isinstance(p, dict) or not p.get("name"):
+                continue
+            # Phone line only: accessories mentioning the line
+            # (Dan cuong luc / Op lung iPhone 18) must never enter
+            # the ambiguity candidates.
+            try:
+                from services.context_assembly.deterministic import (
+                    _resolve_category_values as _amb_cat_values,
+                )
+                _amb_phone = await _amb_cat_values("phone") or []
+            except Exception:
+                _amb_phone = []
+            if _amb_phone:
+                _amb_cat = str(p.get("category_id") or "")
+                if _amb_cat not in [str(_c) for _c in _amb_phone]:
+                    continue
+            _line_hits.append(p)
+            if len(_line_hits) > 6:
                 break
+        if len(_line_hits) >= 2:
+            _amb_ids: set[str] = set()
+            _amb_names: list[str] = []
+            _amb_by_base: dict[str, dict] = {}
+            for _h in _line_hits:
+                _hn = str(_h.get("name") or "")
+                try:
+                    _hb = _scope_base(_hn)
+                except Exception:
+                    _hb = _hn
+                if _hb not in _amb_names:
+                    _amb_names.append(_hb)
+                try:
+                    _hb_key = str(_hb or "").strip().lower()
+                except Exception:
+                    _hb_key = ""
+                if _hb_key and _hb_key not in _amb_by_base:
+                    _amb_by_base[_hb_key] = _h
+                _amb_ids.add(str(_h.get("_id") or ""))
+            try:
+                _tbase_n = str(_tbase or "").strip().lower()
+            except Exception:
+                _tbase_n = ""
+            _exact_hit = _amb_by_base.get(_tbase_n) if _tbase_n else None
+            if _exact_hit is not None:
+                prod = _exact_hit
+            elif len(_amb_names) >= 2 or len(_amb_ids) >= 2:
+                _amb_id = uuid.uuid4().hex
+                _amb_cands: list[dict] = []
+                _amb_listed: list[dict] = []
+                for _h in _line_hits[:6]:
+                    _hpid = str(_h.get("_id") or _h.get("id") or "")
+                    _hprices = [
+                        float(_v.get("price") or 0)
+                        for _v in (_h.get("variants") or [])
+                        if isinstance(_v, dict)
+                        and isinstance(_v.get("price"), (int, float))
+                        and float(_v.get("price") or 0) > 0
+                    ]
+                    _amb_cands.append({
+                        "option_id": _hpid,
+                        "product_id": _hpid,
+                        "product_name": str(_h.get("name") or ""),
+                        "variant_sku": "",
+                        "storage": "",
+                        "color": "",
+                        "price": int(min(_hprices)) if _hprices else None,
+                        "stock_qty": None,
+                    })
+                    _amb_listed.append({"id": _hpid, "name": str(_h.get("name") or "")})
+                _amb_resp2 = await _short_answer(
+                    "Em để các dòng máy đúng nguồn bên dưới, "
+                    "anh/chị chọn một giúp em nhé.",
+                    outcome="NEEDS_CLARIFICATION",
+                    warnings=["product_line_clarification_needed"],
+                    needs_clar={
+                        "field": "product",
+                        "reason": (
+                            f"Tìm thấy {len(_amb_names)} dòng máy khớp "
+                            f"“{target}”: {', '.join(_amb_names[:6])}"
+                            + ("…" if len(_amb_names) > 6 else "")
+                            + ". Anh/chị chọn đúng dòng giúp em nhé."
+                        ),
+                        "clarification_id": _amb_id,
+                        "candidates": _amb_cands,
+                    },
+                    kind="product_selection",
+                )
+                try:
+                    await update_state_from_turn(
+                        state=state, raw_query=payload.query,
+                        active_product=None,
+                        confirmed_storage=None,
+                        confirmed_color=None,
+                        pending_clarification="product",
+                        pending_clarification_id=_amb_id,
+                        pending_reason=(
+                            f"Tìm thấy {len(_amb_names)} dòng máy khớp “{target}”."
+                        ),
+                        last_turn_kind="product_selection",
+                        snapshot_version=int(build.snapshot_version or 0),
+                        last_listed_products=_amb_listed,
+                    )
+                    state.active_product_id = None
+                    state.active_product_name = None
+                    state.active_brand = None
+                    state.active_model_family = None
+                    state.confirmed_variant_sku = None
+                    state.candidate_variants = list(_amb_cands)
+                    from services.conversation_state import upsert_state as _upsert_amb
+                    await _upsert_amb(state)
+                except Exception:
+                    pass
+                yield {"type": "citations", "items": []}
+                yield {"type": "final", "response": _amb_resp2}
+                return
+        prod = _line_hits[0] if _line_hits else None
         if prod is not None:
             pid = str(prod.get("_id") or "")
             intent_stock = IntentKind.STOCK in entities.intents
@@ -5296,8 +5635,10 @@ async def _run_ask_pipeline(
     )
     # Dot-2 branch split: A emits verified units early, B gates all
     # deltas until the full validator passes. No silent overwrite.
+    # Multi-qty quotes always gate: numbers must validate before display.
     _needs_full_validation = (
         intent_pricing or in_pending_pricing_session
+        or int(getattr(entities, "qty", 1) or 1) > 1
         or IntentKind.POLICY in entities.intents
         or IntentKind.WARRANTY in entities.intents
         or IntentKind.STOCK in entities.intents
@@ -5607,8 +5948,18 @@ async def _run_ask_pipeline(
         yield {"type": "final", "response": ok_resp}
         return
 
+    _scoped_fallback_lines = [
+        t.strip() for t in (_grounded_supplement or [])
+        if t and str(t).strip()
+    ]
+    _fallback_answer = _RULE_ENGINE_FALLBACK_BODY
+    if _scoped_fallback_lines:
+        _fallback_answer = (
+            f"{_RULE_ENGINE_FALLBACK_BODY}\n"
+            + "\n".join(_scoped_fallback_lines)
+        )
     fallback_resp = AssistantAskResponse(
-        answer=_RULE_ENGINE_FALLBACK_BODY,
+        answer=_fallback_answer,
         citations=citations,
         context_build_id=str(build.id or "unknown"),
         outcome="FALLBACK",

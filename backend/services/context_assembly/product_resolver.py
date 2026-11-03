@@ -227,7 +227,11 @@ def resolve_query(query: str) -> Resolution:
     res = Resolution(original_query=q)
     if not q:
         return res
-    norm = _strip_diacritics(strip_dropped_topics(q).lower())
+    _src = strip_dropped_topics(q).lower()
+    _src = re.sub(r"\biphonne\b", "iphone", _src)
+    _src = re.sub(r"\biphome\b", "iphone", _src)
+    _src = re.sub(r"\biphon\b(?![a-z])", "iphone", _src)
+    norm = _strip_diacritics(_src)
 
     bm = _BRAND_RE.search(norm)
     if bm:

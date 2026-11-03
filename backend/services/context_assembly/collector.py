@@ -314,18 +314,8 @@ def _resolve_variant_sku(
     if len(candidates) == 1:
         sku = candidates[0].get("variant_sku")
         return str(sku) if sku else None
-
-    prices: List[float] = []
-    for v in candidates:
-        try:
-            p = float(v.get("price"))
-            if p > 0:
-                prices.append(p)
-        except (TypeError, ValueError):
-            continue
-    if len(prices) >= 1 and all(abs(p - prices[0]) < 1e-6 for p in prices):
-        sku = candidates[0].get("variant_sku")
-        return str(sku) if sku else None
+    # Multiple candidates with different prices stay unresolved;
+    # the caller must ask for color instead of taking candidates[0].
     return None
 
 def _strip_diacritics(s: str) -> str:

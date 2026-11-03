@@ -38,17 +38,11 @@ class ValidationOutcome:
     warnings: list[str] = field(default_factory=list)
 
 
-DIACRITICS_MAP = {
-    "ạ": "a", "ấ": "a", "ầ": "a", "ậ": "a", "ẹ": "e", "ế": "e",
-    "ề": "e", "ọ": "o", "ố": "o", "ộ": "o", "ợ": "o", "ụ": "u",
-    "ứ": "u", "ừ": "u", "Đ": "d", "đ": "d",
-}
-
 def _strip_diacritics(s: str) -> str:
-    out = []
-    for ch in s:
-        out.append(DIACRITICS_MAP.get(ch, ch))
-    return "".join(out)
+    import unicodedata
+    nfkd = unicodedata.normalize("NFKD", s or "")
+    out = "".join(ch for ch in nfkd if not unicodedata.combining(ch))
+    return out.replace("Đ", "D").replace("đ", "d")
 
 _FINANCE_KEYWORDS_RAW = [
     "giá niêm yết", "giá bán", "giá sau", "giá gốc",
@@ -98,6 +92,26 @@ _INTERNAL_LABEL_PATTERNS: tuple[str, ...] = (
     r"^\s*L[ờo]\s+i\s+nh[ắa]n\s+tr[ảa]\s+l[ờo]\s*i\s+kh[áa]ch\s+h[àa]ng\s*[:\-–]?\s*$\n?",
     r"^\s*(?:N[ộo]\s+d[ưu]ng\s+)?tr[ảa]\s+l[ờo]\s+i\s+(?:cho\s+)?kh[áa]ch\s+h[àa]ng\s*[:\-–]?\s*$\n?",
     r"^\s*Ch[àa]o\s+kh[áa]ch\s*[,!.]?\s*",
+    # Dots stand in for diacritics so the preamble is caught accented or not.
+    r"^\s*T.i hi.u r.ng b.n .ang y.u c.u[^.]*\.\s*",
+    r"^\s*T.i c. th. gi.p b.n tr. l.i[^.]*\.\s*",
+    r"^\s*T.i c. th. gi.p b.n vi.t[^\n]*\n?",
+    r"C.u h.i c.a kh.ch h.ng l.[^\n]*\n?",
+    r"^\s*T. c.u h.i c.a kh.ch h.ng[^\n]*\n?",
+    r"^\s*C.u tr. l.i c.a t.i[^\n]*\n?",
+    r"^\s*t.i s.[^\n]*\n?",
+    r"^\s*C.m .n b.n[^\n]*th.ng tin[^\n]*\n?",
+    r"^\s*C.u tr. l.i\s*:\s*",
+    r"^\s*L.u .?\s*:\s*T.i [^\n]*vi.t l.i[^\n]*\n?",
+    r"^\s*D.a tr.n th.ng tin[^.]*\.\s*",
+    r"^\s*Kh.ch h.ng h.i\s*:[^\n]*\n?",
+    r"\n\s*Tr. l.i n.y bao g.m\s*:[\s\S]*$",
+    r"^\s*Hy v.ng th.ng tin[^\n]*\n?",
+    r"^\s*D[ựu]a\s+tr[êe]n\s+d[ữư]\s+li[ệe]u[^.]*\.\s*",
+    r"^[^\n]*D.a\s+tr.n\s+d.\s+li.u[^\n]*cung\s+c.p[^\n]*\n?",
+    r"\n+\s*L[ưuz]u\s+[ýy]\s*:[^\n]*(?:C[ÂA]U\s+H[ỎO]I|S[ỰU]\s+KI[ỆE]N|[Dd].\s+li[ệe]u)[^\n]*",
+    r"^\s*D..i\s+",
+    r"^\s*D..i (cho|v.i)[^\n]*c.u h.i[^\n]*\n?",
 )
 
 
@@ -168,8 +182,9 @@ def _collect_structured_pricing(
       and ``discontinued`` is False. ``unit_price_after_discount``
       is also added when present so the validator can answer
       "30 sp: 818.727.000" against a 27.290.900 unit_after price.
-    * ``pct_list`` contains the ``discount_percent`` of every entry
-      where ``has_discount`` would be true (i.e. ``> 0``).
+    * ``pct_list`` contains the ``discount_percent`` of every entry,
+      including ``0.0`` for tiers without discount, so a stray "5%"
+      is corrected back to the canonical 0% instead of passing.
 
     The lists are de-duplicated to avoid the "closest match is the
     same number on three products" bias. Empty inputs return
@@ -218,11 +233,10 @@ def _collect_structured_pricing(
             dp = float(pr.get("discount_percent") or 0.0)
         except (TypeError, ValueError):
             dp = 0.0
-        if dp > 0:
-            key = round(dp, 6)
-            if key not in seen_p:
-                seen_p.add(key)
-                pct.append(key)
+        key = round(dp, 6)
+        if key not in seen_p:
+            seen_p.add(key)
+            pct.append(key)
     return vnd, pct
 
 def _split_financial_sentences(text: str) -> list[tuple[int, int, str]]:
@@ -274,6 +288,81 @@ def _closest_in_f(target: int, f_numbers: Sequence[int]) -> int | None:
         return None
     return min(f_numbers, key=lambda n: abs(n - target))
 
+def _collect_structured_roles(
+    pricing_results: Sequence[Any] | None,
+) -> tuple[list[int], list[int], list[float]]:
+    """Split canonical numbers by money role: unit vs total.
+
+    Keeps roles separate so a total is never "corrected" into a unit price.
+    """
+    unit: list[int] = []
+    total: list[int] = []
+    pct: list[float] = []
+    if not pricing_results:
+        return unit, total, pct
+    seen_u: set[int] = set()
+    seen_t: set[int] = set()
+    seen_p: set[float] = set()
+    for pr in pricing_results:
+        if not isinstance(pr, dict):
+            continue
+        if pr.get("data_error") or pr.get("discontinued"):
+            continue
+        for key, bucket, seen in (
+            ("list_price", unit, seen_u),
+            ("unit_price_after_discount", unit, seen_u),
+            ("total_price", total, seen_t),
+        ):
+            try:
+                raw = pr.get(key)
+                if raw is not None and float(raw) > 0:
+                    iv = int(round(float(raw)))
+                    if iv not in seen:
+                        seen.add(iv)
+                        bucket.append(iv)
+            except (TypeError, ValueError):
+                continue
+        try:
+            dp = float(pr.get("discount_percent") or 0.0)
+        except (TypeError, ValueError):
+            dp = 0.0
+        k = round(dp, 6)
+        if k not in seen_p:
+            seen_p.add(k)
+            pct.append(k)
+    return unit, total, pct
+
+
+_TOTAL_CTX_KEYS = ("thanh tien", "tong ", "tong:", "tong", "cong tong", "thanh toan")
+_UNIT_CTX_KEYS = (
+    "don gia", "gia niem yet", "gia ban", "gia khuyen mai",
+    "gia ap dung", "sau giam", "sau chiet khau", "moi chiec",
+    "tren chiec", "tren may", "gia goc",
+)
+
+def _classify_money_role(sentence: str, m_start: int, m_end: int) -> str | None:
+    """Guess unit vs total from the text around a money mention."""
+    norm = _strip_diacritics((sentence or "").lower())
+    matched = norm[m_start:m_end]
+    after = norm[m_end:m_end + 12]
+    seg = norm[max(0, m_start - 8):m_end + 12]
+    if "/chiec" in seg or "/cai" in seg or "/may" in seg or "/sp" in seg:
+        return "unit"
+    if matched.rstrip().endswith("/") and after.lstrip()[:5] in (
+        "chiec", "cai", "may", "sp",
+    ):
+        return "unit"
+    window = norm[max(0, m_start - 48):m_start]
+    total_pos = max((window.rfind(k) for k in _TOTAL_CTX_KEYS), default=-1)
+    unit_pos = max((window.rfind(k) for k in _UNIT_CTX_KEYS), default=-1)
+    if total_pos >= 0 and unit_pos < 0:
+        return "total"
+    if unit_pos >= 0 and total_pos < 0:
+        return "unit"
+    if total_pos >= 0 and unit_pos >= 0:
+        return "total" if total_pos > unit_pos else "unit"
+    return None
+
 def _closest_pct_in_f(target: float, f_numbers: Sequence[float]) -> float:
     return min(f_numbers, key=lambda n: abs(n - target))
 
@@ -290,11 +379,13 @@ def _normalize_answer_numeric_consistency(
     if not answer:
         return answer, findings
     s_vnd, s_pct = _collect_structured_pricing(structured_pricing_results)
+    s_unit, s_total, s_pct_roles = _collect_structured_roles(structured_pricing_results)
     f_vnd, f_pct = _collect_f_numbers(f_block_text)
     f_vnd_used = bool(s_vnd)
     f_pct_used = bool(s_pct)
     f_vnd = s_vnd or f_vnd
-    f_pct = s_pct or f_pct
+    f_pct = (s_pct_roles or s_pct) or f_pct
+    roles_available = bool(s_unit or s_total)
     if not f_vnd and not f_pct:
         return answer, findings
 
@@ -308,16 +399,43 @@ def _normalize_answer_numeric_consistency(
             ans_n = _to_vnd_number(m.group(1))
             if ans_n is None:
                 continue
-            if f_vnd and any(_vnd_close(ans_n, fv) for fv in f_vnd):
+            role = _classify_money_role(s_text, m.start(), m.end()) if roles_available else None
+            if role == "unit":
+                candidates = list(s_unit)
+                field_name = "unit_price_vnd"
+            elif role == "total":
+                candidates = list(s_total)
+                field_name = "total_price_vnd"
+            else:
+                candidates = list(f_vnd)
+                field_name = "unit_price_vnd"
+            if candidates and any(_vnd_close(ans_n, fv) for fv in candidates):
                 continue
-            closest = _closest_in_f(ans_n, f_vnd)
+            if role in ("unit", "total") and not candidates:
+                edits.append((
+                    (s_start + m.start(), s_start + m.end()),
+                    s_text[m.start():m.end()],
+                    ValidationFinding(
+                        rule=RULE_NUMERIC_MISMATCH,
+                        field=field_name,
+                        original_value=s_text[m.start():m.end()].strip(),
+                        replaced_with=None,
+                        reason=(
+                            "Số tiền trong câu trả lời không khớp dữ liệu hệ thống "
+                            "cho vai trò này; cần FALLBACK"
+                        ),
+                        snippet=s_text,
+                    ),
+                ))
+                continue
+            closest = _closest_in_f(ans_n, candidates if role in ("unit", "total") else f_vnd)
             if closest is None:
                 edits.append((
                     (s_start + m.start(), s_start + m.end()),
                     s_text[m.start():m.end()],
                     ValidationFinding(
                         rule=RULE_NUMERIC_MISMATCH,
-                        field="unit_price_vnd",
+                        field=field_name,
                         original_value=s_text[m.start():m.end()].strip(),
                         replaced_with=None,
                         reason=(
@@ -329,12 +447,12 @@ def _normalize_answer_numeric_consistency(
                     ),
                 ))
                 continue
-            replacement = _format_vnd(closest)
+            replacement = _format_vnd(closest) + "đ"
             abs_start = s_start + m.start()
             abs_end = s_start + m.end()
                                                                     
             tail = s_text[m.end():]
-            unit_match = re.match(r"\s*([^\d]*)", tail)
+            unit_match = re.match(r"\s*([^\d\s.,;:!?]*)", tail)
             unit = unit_match.group(1) if unit_match else ""
                                                                     
             if replacement.endswith("đ") and unit.startswith("đ"):
@@ -350,7 +468,7 @@ def _normalize_answer_numeric_consistency(
                 repl_full,
                 ValidationFinding(
                     rule=RULE_NUMERIC_MISMATCH,
-                    field="unit_price_vnd",
+                    field=field_name,
                     original_value=s_text[m.start():m.end() + len(unit)].strip(),
                     replaced_with=repl_full,
                     reason=(
@@ -444,8 +562,18 @@ def _detect_hallucinated_products(
 
                                   
     product_phrases = _extract_product_phrases(answer)
+    known_skus = set()
+    try:
+        for seg in getattr(build, "segments", None) or []:
+            sku = seg.get("variant_sku") if isinstance(seg, dict) else getattr(seg, "variant_sku", None)
+            if sku:
+                known_skus.add(str(sku).strip().upper())
+    except Exception:
+        pass
     flagged: list[ValidationFinding] = []
     for phrase in product_phrases:
+        if str(phrase or "").strip().upper() in known_skus:
+            continue
         phrase_norm = _strip_diacritics(_normalize_ws(phrase).lower())
         if not phrase_norm:
             continue
@@ -1804,8 +1932,9 @@ def _scrub_derived_durations(text: str) -> tuple[str, list[str]]:
 
 def _strip_diacritics(s: str) -> str:
     import unicodedata
-    nfkd = unicodedata.normalize("NFKD", s)
-    return "".join(ch for ch in nfkd if not unicodedata.combining(ch))
+    nfkd = unicodedata.normalize("NFKD", s or "")
+    out = "".join(ch for ch in nfkd if not unicodedata.combining(ch))
+    return out.replace("Đ", "D").replace("đ", "d")
 
 
 _SENTINEL_NORM = _strip_diacritics(_SENTINEL)

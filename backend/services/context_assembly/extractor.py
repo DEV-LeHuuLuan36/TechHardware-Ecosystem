@@ -142,16 +142,24 @@ def _strip_diacritics_local(s: str) -> str:
 
 
 _QTY_PATTERNS = [
-    re.compile(r"(\d{1,5})\s*(chiếc|bộ|cái|sp|sản\s*phẩm|máy|đôi)\b", re.IGNORECASE),
+    re.compile(r"(\d{1,5})\s*(chi[eêế]c|b[oôộ]|c[aáa]i|sp|s[aả]n\s*ph[aâẩ]m|m[aáa]y|[đd]ooi|[đd]ôi)\b", re.IGNORECASE),
     re.compile(r"\bs[ốo]?\s*l[ưu][ợo]ng\s*[:=]?\s*(\d{1,5})\b", re.IGNORECASE),
-    re.compile(r"\b(lấy|lấy\s*luôn|lay|mua|đặt|dat|chốt|chot)\s*(\d{1,5})\s*(chiếc|bộ|cái|sp|sản\s*phẩm|máy|đôi)?\b", re.IGNORECASE),
-    re.compile(r"\b(\d{1,5})\s*(đơn|đơn\s*vị)\b", re.IGNORECASE),
+    re.compile(r"\b(lấy|lấy\s*luôn|lay|mua|đặt|dat|chốt|chot)\s*(\d{1,5})\s*(chi[eêế]c|b[oôộ]|c[aáa]i|sp|s[aả]n\s*ph[aâẩ]m|m[aáa]y|[đd]ooi|[đd]ôi)?\b", re.IGNORECASE),
+    re.compile(r"\b(\d{1,5})\s*([đd]o[nơ]n|[đd]o[nơ]n\s*v[ịi])\b", re.IGNORECASE),
 ]
 
 _ZERO_QTY_RE = re.compile(
-    r"\b(số\s*lượng\s*0|0\s*(chiếc|bộ|cái|sp|sản\s*phẩm|máy|đôi|đơn))\b",
+    r"\b(s[ốo]\s*l[ưu][ợo]ng\s*0|0\s*(chi[eêế]c|b[oôộ]|c[aáa]i|sp|s[aả]n\s*ph[aâẩ]m|m[aáa]y|[đd]ooi|[đd]ôi|[đd]o[nơ]n))\b",
     re.IGNORECASE,
 )
+_NEG_QTY_RE = re.compile(
+    r"-\s*(\d{1,5})\s*(chi[eêế]c|b[oôộ]|c[aáa]i|sp|s[aả]n\s*ph[aâẩ]m|m[aáa]y|[đd]ooi|[đd]ôi|[đd]o[nơ]n)\b"
+    r"|\b[aâ]m\s*(\d{1,5})\s*(chi[eêế]c|b[oôộ]|c[aáa]i|sp|s[aả]n\s*ph[aâẩ]m|m[aáa]y|[đd]ooi|[đd]ôi|[đd]o[nơ]n)?\b"
+    r"|\bs[ốo]?\s*l[ưu][ợo]ng\s*[:=]?\s*-\s*(\d{1,5})\b",
+    re.IGNORECASE,
+)
+_NEG_BARE_RE = re.compile(r"^\s*-\s*(\d{1,4})\s*[.?!]*\s*$")
+_ZERO_BARE_RE = re.compile(r"^\s*0+\s*[.?!]*\s*$")
 
 _INTENT_KEYWORDS: dict = {
     IntentKind.COMPATIBILITY: ["tương thích", "vừa", "hợp", "dùng được", "chạy được"],
@@ -417,15 +425,30 @@ def _detect_colors(text: str) -> List[str]:
 
 
 def _detect_qty(text: str) -> int:
-    """Return the first positive quantity in ``text``; 0 when invalid.
-
-    An explicit "0 chiếc" / "số lượng 0" returns 0 so the pipeline
-    can explain the rule instead of silently defaulting to 1.
-    """
-    if _ZERO_QTY_RE.search(text or ""):
+    """Return qty in ``text``; 0/negative stay invalid, default 1."""
+    if not text:
+        return 1
+    m_neg = _NEG_QTY_RE.search(text)
+    if m_neg:
+        for grp in m_neg.groups():
+            try:
+                n = int(grp)
+                return 0 if n == 0 else -abs(n)
+            except (TypeError, ValueError):
+                continue
+        return -1
+    m_bare_neg = _NEG_BARE_RE.match(text)
+    if m_bare_neg:
+        try:
+            return -abs(int(m_bare_neg.group(1)))
+        except (TypeError, ValueError):
+            return -1
+    if _ZERO_BARE_RE.match(text):
+        return 0
+    if _ZERO_QTY_RE.search(text):
         return 0
     for pat in _QTY_PATTERNS:
-        for m in pat.finditer(text or ""):
+        for m in pat.finditer(text):
             for grp in m.groups():
                 try:
                     n = int(grp)
@@ -748,6 +771,11 @@ def extract(query: str) -> Entities:
     from services.context_assembly.product_resolver import strip_dropped_topics
 
     raw = strip_dropped_topics(query.strip())
+    # Typo normalization before any entity detection so a misspelling
+    # never becomes a product keyword or a missed brand signal.
+    raw = re.sub(r"\biphonne\b", "iphone", raw, flags=re.IGNORECASE)
+    raw = re.sub(r"\biphome\b", "iphone", raw, flags=re.IGNORECASE)
+    raw = re.sub(r"\biphon\b(?![a-zA-Z])", "iphone", raw)
     skus = _detect_skus(raw)
     keywords = _extract_product_keywords(raw, exclude=skus)
     intents = _detect_intents(raw)

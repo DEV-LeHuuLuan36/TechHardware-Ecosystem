@@ -332,8 +332,8 @@ async def list_models_of_brand(
         )
     if matches_in_range:
         names = [p.get("name") for p in matches_in_range if p.get("name")]
-        listed = ", ".join(names[:10])
-        more = f" và {len(names) - 10} mẫu khác" if len(names) > 10 else ""
+        listed = ", ".join(names)
+        more = ""
         if category_hint == "accessory":
             head = f"Phụ kiện {brand} hiện có:"
         elif category_hint == "phone":
@@ -680,22 +680,29 @@ async def variant_price(
     unit_after = getattr(priced, "unit_price_after_discount", None) if priced else None
     total = getattr(priced, "total_price", None) if priced else None
     base_label = "Giá khuyến mãi đang áp dụng" if src == "promo" else "Giá gốc"
-    if (
-        priced is not None
-        and qty > 1
-        and pct > 0
-        and unit_after
-        and total
-    ):
+    if priced is not None and qty > 1 and unit_after and total:
         tier_min = getattr(priced, "tier_min_qty", None)
         tier_max = getattr(priced, "tier_max_qty", None)
-        tier = f"{tier_min}–{tier_max}" if tier_max else f"từ {tier_min}"
+        if tier_min is None:
+            tier = ""
+        elif tier_max is None:
+            tier = f"từ {tier_min} chiếc trở lên"
+        else:
+            tier = f"từ {tier_min} đến {tier_max} chiếc"
         lines.append(f"{base_label}: {_vnd(eff)}/chiếc.")
-        lines.append(
-            f"Chiết khấu {pct:g}% (bậc {tier} chiếc): "
-            f"{_vnd(unit_after)}/chiếc."
-        )
-        lines.append(f"Tổng {qty} chiếc: {_vnd(total)}.")
+        if pct > 0:
+            lines.append(
+                f"Chiết khấu {pct:g}% (bậc {tier} chiếc): "
+                f"{_vnd(unit_after)}/chiếc."
+            )
+        elif tier:
+            lines.append(
+                f"Chiết khấu {pct:g}% (áp dụng cho đơn {tier})."
+            )
+            lines.append(f"Đơn giá sau chiết khấu: {_vnd(unit_after)}/chiếc.")
+        else:
+            lines.append(f"Đơn giá sau chiết khấu: {_vnd(unit_after)}/chiếc.")
+        lines.append(f"Thành tiền {qty} chiếc: {_vnd(total)}.")
     else:
         lines.append(f"Giá: {_vnd(eff)}/chiếc.")
     stock = variant.get("stock_qty")
