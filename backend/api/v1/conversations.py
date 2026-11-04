@@ -259,9 +259,12 @@ async def restore_conversation(
             active_product_name=state.active_product_name,
             confirmed_storage=state.confirmed_storage,
             confirmed_color=state.confirmed_color,
+            confirmed_variant_sku=getattr(state, "confirmed_variant_sku", None),
+            confirmed_qty=getattr(state, "confirmed_qty", None),
             pending_clarification=state.pending_clarification,
             pending_clarification_id=state.pending_clarification_id,
             pending_reason=getattr(state, "pending_reason", None),
+            pending_intent=getattr(state, "pending_intent", None),
             last_turn_kind=state.last_turn_kind,
             candidate_variants=_cands,
         )

@@ -82,6 +82,7 @@ class ConversationState:
         "last_turn_kind",
         "pending_qty",
         "confirmed_qty",
+        "pending_intent",
         "last_listed_products",
         "pending_accessory",
         "compare_pair",
@@ -114,6 +115,10 @@ class ConversationState:
         self.last_turn_kind: Optional[str] = None
         self.pending_qty: Optional[int] = None
         self.confirmed_qty: Optional[int] = None
+        # The business intent the user is still chasing ("pricing",
+        # "stock"). It survives a clarification turn so the pending
+        # question is answered instead of asked again.
+        self.pending_intent: Optional[str] = None
         self.last_listed_products: List[Dict[str, Any]] = []
         self.pending_accessory: Optional[bool] = None
         self.compare_pair: Optional[List[Dict[str, Any]]] = None
@@ -146,6 +151,7 @@ class ConversationState:
             "last_turn_kind": self.last_turn_kind,
             "pending_qty": self.pending_qty,
             "confirmed_qty": self.confirmed_qty,
+            "pending_intent": self.pending_intent,
             "last_listed_products": list(self.last_listed_products or []),
             "pending_accessory": self.pending_accessory,
             "compare_pair": list(self.compare_pair or []) if self.compare_pair else None,
@@ -180,6 +186,7 @@ class ConversationState:
         st.last_turn_kind = doc.get("last_turn_kind")
         st.pending_qty = doc.get("pending_qty")
         st.confirmed_qty = doc.get("confirmed_qty")
+        st.pending_intent = doc.get("pending_intent")
         st.last_listed_products = list(doc.get("last_listed_products") or [])
         st.pending_accessory = doc.get("pending_accessory")
         st.compare_pair = doc.get("compare_pair")
@@ -608,6 +615,7 @@ async def update_state_from_turn(
     compare_pair: Optional[List[Dict[str, Any]]] = None,
     pending_clarification_id: Optional[str] = None,
     pending_reason: Optional[str] = None,
+    pending_intent: Optional[str] = None,
 ) -> ConversationState:
     """Persist the per-turn state into the conversation row."""
     if active_product:
@@ -661,6 +669,13 @@ async def update_state_from_turn(
         state.pending_qty = pending_qty
     if confirmed_qty is not None:
         state.confirmed_qty = confirmed_qty
+    # The pending intent only lives while a question is outstanding: a
+    # finished turn clears it, so an answered price request never
+    # resurrects later.
+    if pending_intent is not None:
+        state.pending_intent = pending_intent
+    elif pending_clarification is None:
+        state.pending_intent = None
     if last_listed_products is not None:
         state.last_listed_products = list(last_listed_products)
     if pending_accessory is not None:

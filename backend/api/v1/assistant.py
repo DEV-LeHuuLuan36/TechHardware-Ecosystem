@@ -368,8 +368,15 @@ async def _match_pending_product_by_text(
     """Match a pending product clarification answered in plain text.
 
     The Sales Web client no longer sends ``option_id``, so the customer
-    types the product line ("iPhone 18 Pro 256GB"). The candidate rows
-    the assistant listed last turn are the only ones that may match.
+    types the product line ("iPhone 18 Pro, bản 256GB màu Xám"). The
+    candidate rows the assistant listed last turn are the only ones that
+    may match.
+
+    The catalogue name carries the storage of its representative variant
+    ("iPhone 18 Pro 256GB"), so the match is done on the base name
+    ("iPhone 18 Pro"). The base name must appear as a whole phrase in
+    the query, otherwise "iPhone 18 Pro" would also match the "iPhone 18
+    Pro Max" candidate.
     """
     listed = list(getattr(state, "last_listed_products", None) or [])
     if not listed or product_repo is None:
@@ -377,6 +384,11 @@ async def _match_pending_product_by_text(
     query = _norm_lower(raw_query or "")
     if not query:
         return None
+    try:
+        from services.product_display import base_product_name as _base_name
+    except Exception:
+        def _base_name(name: str) -> str:
+            return str(name or "")
     hits: list[tuple[int, Dict[str, Any]]] = []
     for row in listed:
         pid = str(row.get("id") or row.get("product_id") or "").strip()
@@ -390,9 +402,12 @@ async def _match_pending_product_by_text(
             continue
         name = str(doc.get("name") or "")
         name_key = _norm_lower(name)
-        if not name_key or name_key not in query:
+        base_key = _norm_lower(_base_name(name))
+        if not base_key:
+            base_key = name_key
+        if not base_key or base_key not in query:
             continue
-        hits.append((len(name_key), doc))
+        hits.append((len(base_key), doc))
     if not hits:
         return None
     # The most specific catalogue name wins.
@@ -2442,7 +2457,10 @@ async def _maybe_handle_smalltalk_or_overview(
                 snapshot_version=1,
             )
         except Exception:
-            pass
+            logger.exception(
+                "assistant.state_save_failed for conversation %s",
+                conversation_id,
+            )
 
         async def _gen_identity():
             yield {"type": "citations", "items": []}
@@ -2489,7 +2507,10 @@ async def _maybe_handle_smalltalk_or_overview(
                 snapshot_version=1,
             )
         except Exception:
-            pass
+            logger.exception(
+                "assistant.state_save_failed for conversation %s",
+                conversation_id,
+            )
 
         async def _gen():
             yield {"type": "citations", "items": []}
@@ -2536,7 +2557,10 @@ async def _maybe_handle_smalltalk_or_overview(
                 snapshot_version=1,
             )
         except Exception:
-            pass
+            logger.exception(
+                "assistant.state_save_failed for conversation %s",
+                conversation_id,
+            )
 
         async def _gen_capability():
             yield {"type": "citations", "items": []}
@@ -2586,7 +2610,10 @@ async def _maybe_handle_smalltalk_or_overview(
                 snapshot_version=1,
             )
         except Exception:
-            pass
+            logger.exception(
+                "assistant.state_save_failed for conversation %s",
+                conversation_id,
+            )
 
         async def _gen():
             yield {"type": "citations", "items": []}
@@ -2807,7 +2834,10 @@ async def _run_ask_pipeline(
                 from services.conversation_state import upsert_state
                 await upsert_state(state)
             except Exception:
-                pass
+                logger.exception(
+                    "assistant.stale_product_reset: state save failed "
+                    "for conversation %s", conversation_id,
+                )
 
     from services.context_assembly.product_resolver import resolve_query
     _topic_resolution = resolve_query(payload.query)
@@ -2839,8 +2869,40 @@ async def _run_ask_pipeline(
         ):
             if _sn.strip():
                 _ctx_names.append(_sn.lower())
+        # The product name rarely spells the brand out ("iPhone 18 Pro
+        # 256GB" is an Apple device), so the brand of the candidate
+        # products is read from the catalogue. Without it every
+        # clarification answer would look like a brand switch.
+        _ctx_brands: list[str] = []
+        _ctx_pids: list[str] = []
+        for _row in (
+            list(getattr(state, "last_listed_products", None) or [])
+            + list(getattr(state, "candidate_variants", None) or [])
+        ):
+            if not isinstance(_row, dict):
+                continue
+            _pid = str(
+                _row.get("product_id") or _row.get("id") or _row.get("option_id") or ""
+            ).strip()
+            if _pid and _pid not in _ctx_pids:
+                _ctx_pids.append(_pid)
+        for _pid in _ctx_pids[:20]:
+            try:
+                _pdoc = await product_repo.get_by_id(_pid)
+            except Exception:
+                _pdoc = None
+            if not isinstance(_pdoc, dict):
+                continue
+            _b = str(_pdoc.get("brand") or "").strip().lower()
+            if _b:
+                _ctx_brands.append(_b)
+            _nm = str(_pdoc.get("name") or "").strip().lower()
+            if _nm:
+                _ctx_names.append(_nm)
         if _ctx_names and not any(
             _new_brand_l in str(_n or "").lower() for _n in _ctx_names
+        ) and not any(
+            _new_brand_l == _b or _new_brand_l in _b for _b in _ctx_brands
         ):
             state.pending_clarification = None
             state.pending_clarification_id = None
@@ -2858,7 +2920,10 @@ async def _run_ask_pipeline(
                 from services.conversation_state import upsert_state
                 await upsert_state(state)
             except Exception:
-                pass
+                logger.exception(
+                    "assistant.brand_switch_guard: state reset failed "
+                    "for conversation %s", conversation_id,
+                )
             _pending_is_product = False
     if (
         _topic_resolution.brand
@@ -2889,6 +2954,31 @@ async def _run_ask_pipeline(
             and _pend_brands
             and not any(_new_brand in str(_n or "").lower() for _n in _pend_brands)
         )
+        # The candidate names do not spell the brand out, so the brand
+        # of the pending products is read from the catalogue before a
+        # switch is declared.
+        if _brand_switched:
+            _pend_brand_docs: list[str] = []
+            for _pc in list(getattr(state, "candidate_variants", None) or []):
+                if not isinstance(_pc, dict):
+                    continue
+                _pid = str(
+                    _pc.get("product_id") or _pc.get("id") or _pc.get("option_id") or ""
+                ).strip()
+                if not _pid:
+                    continue
+                try:
+                    _pdoc = await product_repo.get_by_id(_pid)
+                except Exception:
+                    _pdoc = None
+                if isinstance(_pdoc, dict):
+                    _b = str(_pdoc.get("brand") or "").strip().lower()
+                    if _b:
+                        _pend_brand_docs.append(_b)
+            if _pend_brand_docs and any(
+                _new_brand == _b or _new_brand in _b for _b in _pend_brand_docs
+            ):
+                _brand_switched = False
         if _brand_switched or (_pend_names and not any(
             _new_line and _new_line in str(_n or "").lower()
             or str(_n or "").lower() in _new_line
@@ -2910,7 +3000,10 @@ async def _run_ask_pipeline(
                 from services.conversation_state import upsert_state
                 await upsert_state(state)
             except Exception:
-                pass
+                logger.exception(
+                    "assistant.pending_product_switch_guard: state reset failed "
+                    "for conversation %s", conversation_id,
+                )
     if (
         _topic_resolution.brand
         and _topic_resolution.product
@@ -2942,7 +3035,10 @@ async def _run_ask_pipeline(
             from services.conversation_state import upsert_state
             await upsert_state(state)
         except Exception:
-            pass
+            logger.exception(
+                "assistant.topic_switch_reset: state save failed "
+                "for conversation %s", conversation_id,
+            )
     del _topic_resolution
 
     followup_resolution = await resolve_followup(
@@ -3082,6 +3178,33 @@ async def _run_ask_pipeline(
 
     entities = extract_entities(effective_query)
 
+    # A clarification turn ("Tôi muốn iPhone 18 Pro, bản 256GB màu Xám")
+    # carries no intent keyword of its own, so the question that
+    # triggered the clarification would be forgotten. The pending
+    # intent recorded on the state keeps it alive — unless this turn
+    # states a different intent explicitly (warranty / stock), which
+    # replaces the old one.
+    _pending_intent = str(getattr(state, "pending_intent", None) or "")
+    _explicit_intent = next(
+        (
+            i for i in (
+                IntentKind.WARRANTY,
+                IntentKind.STOCK,
+                IntentKind.COMPATIBILITY,
+                IntentKind.POLICY,
+                IntentKind.CAPACITY,
+                IntentKind.COLOR,
+            )
+            if i in entities.intents
+        ),
+        None,
+    )
+    if _pending_intent == "pricing" and _explicit_intent is None:
+        if IntentKind.PRICING not in entities.intents:
+            entities.intents = [IntentKind.PRICING, *list(entities.intents)]
+    elif _explicit_intent is not None:
+        state.pending_intent = None
+
     import unicodedata as _ud
     _cq = _norm_lower(payload.query)
     _cs = "".join(
@@ -3116,6 +3239,54 @@ async def _run_ask_pipeline(
 
     _grounded_supplement: list[str] = []
     _grounded_state_updates: list[dict[str, Any]] = []
+
+    # A question that points back to "the product that was just quoted"
+    # only has an answer when the conversation really holds that
+    # product. Without a reference the assistant asks which product is
+    # meant instead of picking an unrelated one from the catalogue.
+    _BACK_REF_RE = re.compile(
+        r"(vua\s+bao\s+gia|san\s*pham\s+vua|sp\s+vua|just\s+quoted|"
+        r"vua\s+hoi\s+gia|mau\s+vua\s+bao\s+gia)"
+    )
+    if (
+        _BACK_REF_RE.search(_cs)
+        and not resolution.product
+        and not list(getattr(entities, "product_keywords", None) or [])
+        and not getattr(state, "active_product_id", None)
+    ):
+        _br_resp = await _short_answer(
+            "Anh/chị muốn hỏi về sản phẩm nào ạ? "
+            "Em chưa có mã sản phẩm nào trong cuộc hội thoại này, "
+            "anh/chị nói tên hoặc dòng máy giúp em nhé.",
+            outcome="NEEDS_CLARIFICATION",
+            warnings=["referenced_product_missing"],
+            needs_clar={
+                "field": "product",
+                "reason": (
+                    "Câu hỏi tham chiếu tới sản phẩm vừa báo giá nhưng "
+                    "hội thoại chưa có sản phẩm nào được chốt."
+                ),
+            },
+            kind="referenced_product",
+        )
+        try:
+            await update_state_from_turn(
+                state=state, raw_query=payload.query,
+                active_product=None,
+                confirmed_storage=None,
+                confirmed_color=None,
+                pending_clarification="product",
+                last_turn_kind="reference_missing",
+                snapshot_version=int(build.snapshot_version or 0),
+            )
+        except Exception:
+            logger.exception(
+                "assistant.back_reference_guard: state save failed "
+                "for conversation %s", conversation_id,
+            )
+        yield {"type": "citations", "items": []}
+        yield {"type": "final", "response": _br_resp}
+        return
 
     _sel_status, _sel_info = await _resolve_pending_selection(
         state=state, entities=entities, raw_query=payload.query,
@@ -3180,7 +3351,10 @@ async def _run_ask_pipeline(
                 snapshot_version=int(build.snapshot_version or 0),
             )
         except Exception:
-            pass
+            logger.exception(
+                "assistant.state_save_failed for conversation %s",
+                conversation_id,
+            )
     if _sel_status == "product_resolved":
         _prod_doc = dict((_sel_info or {}).get("product") or {})
         _prod_id = str(
@@ -3214,7 +3388,10 @@ async def _run_ask_pipeline(
                 from services.conversation_state import upsert_state as _upsert_prod
                 await _upsert_prod(state)
             except Exception:
-                pass
+                logger.exception(
+                    "assistant.state_save_failed for conversation %s",
+                    conversation_id,
+                )
             if _rv.resolved and isinstance(_rv.variant, dict):
                 _rv_var = dict(_rv.variant)
                 _rv_sku = str(_rv_var.get("variant_sku") or "")
@@ -3271,7 +3448,10 @@ async def _run_ask_pipeline(
                         snapshot_version=int(build.snapshot_version or 0),
                     )
                 except Exception:
-                    pass
+                    logger.exception(
+                        "assistant.state_save_failed for conversation %s",
+                        conversation_id,
+                    )
                 yield {"type": "citations", "items": []}
                 yield {"type": "final", "response": resp}
                 return
@@ -3310,7 +3490,10 @@ async def _run_ask_pipeline(
                         snapshot_version=int(build.snapshot_version or 0),
                     )
                 except Exception:
-                    pass
+                    logger.exception(
+                        "assistant.state_save_failed for conversation %s",
+                        conversation_id,
+                    )
                 yield {"type": "citations", "items": []}
                 yield {"type": "final", "response": resp}
                 return
@@ -3343,7 +3526,10 @@ async def _run_ask_pipeline(
                     snapshot_version=int(build.snapshot_version or 0),
                 )
             except Exception:
-                pass
+                logger.exception(
+                    "assistant.state_save_failed for conversation %s",
+                    conversation_id,
+                )
             yield {"type": "citations", "items": []}
             yield {"type": "final", "response": resp}
             return
@@ -3403,9 +3589,15 @@ async def _run_ask_pipeline(
                 from services.conversation_state import upsert_state as _upsert_amb
                 await _upsert_amb(state)
             except Exception:
-                pass
+                logger.exception(
+                    "assistant.state_save_failed for conversation %s",
+                    conversation_id,
+                )
         except Exception:
-            pass
+            logger.exception(
+                "assistant.state_save_failed for conversation %s",
+                conversation_id,
+            )
         from services.assistant_turn.dialogue import (
             variant_question as _dlg_variant_question,
         )
@@ -3560,7 +3752,10 @@ async def _run_ask_pipeline(
                     snapshot_version=int(build.snapshot_version or 0),
                 )
             except Exception:
-                pass
+                logger.exception(
+                    "assistant.state_save_failed for conversation %s",
+                    conversation_id,
+                )
             yield {"type": "citations", "items": []}
             yield {"type": "final", "response": resp}
             return
@@ -3748,7 +3943,10 @@ async def _run_ask_pipeline(
                     active_brand=resolution.brand,
                 )
             except Exception:
-                pass
+                logger.exception(
+                    "assistant.state_save_failed for conversation %s",
+                    conversation_id,
+                )
             from services.context_assembly.layout import split_system_and_prompt
             _sys, _usr = split_system_and_prompt(build.C)
             if _grounded_supplement:
@@ -4142,7 +4340,10 @@ async def _run_ask_pipeline(
                         snapshot_version=int(build.snapshot_version or 0),
                     )
                 except Exception:
-                    pass
+                    logger.exception(
+                        "assistant.state_save_failed for conversation %s",
+                        conversation_id,
+                    )
                 yield {"type": "citations", "items": _b_cits}
                 yield {"type": "final", "response": _b_resp}
                 return
@@ -4304,7 +4505,10 @@ async def _run_ask_pipeline(
                         snapshot_version=int(build.snapshot_version or 0),
                     )
                 except Exception:
-                    pass
+                    logger.exception(
+                        "assistant.state_save_failed for conversation %s",
+                        conversation_id,
+                    )
                 yield {"type": "citations", "items": _d_cit}
                 yield {"type": "final", "response": _d_resp}
                 return
@@ -4420,7 +4624,10 @@ async def _run_ask_pipeline(
                 snapshot_version=int(build.snapshot_version or 0),
             )
         except Exception:
-            pass
+            logger.exception(
+                "assistant.state_save_failed for conversation %s",
+                conversation_id,
+            )
         yield {"type": "citations", "items": []}
         yield {"type": "final", "response": resp}
         return
@@ -4470,7 +4677,10 @@ async def _run_ask_pipeline(
                 snapshot_version=int(build.snapshot_version or 0),
             )
         except Exception:
-            pass
+            logger.exception(
+                "assistant.state_save_failed for conversation %s",
+                conversation_id,
+            )
         yield {"type": "citations", "items": []}
         yield {"type": "final", "response": resp}
         return
@@ -4533,7 +4743,10 @@ async def _run_ask_pipeline(
                         snapshot_version=int(build.snapshot_version or 0),
                     )
                 except Exception:
-                    pass
+                    logger.exception(
+                        "assistant.state_save_failed for conversation %s",
+                        conversation_id,
+                    )
                 yield {"type": "citations", "items": []}
                 yield {"type": "final", "response": resp}
                 return
@@ -4580,7 +4793,10 @@ async def _run_ask_pipeline(
                 snapshot_version=int(build.snapshot_version or 0),
             )
         except Exception:
-            pass
+            logger.exception(
+                "assistant.state_save_failed for conversation %s",
+                conversation_id,
+            )
         yield {"type": "citations", "items": []}
         yield {"type": "final", "response": resp}
         return
@@ -4649,7 +4865,10 @@ async def _run_ask_pipeline(
                 snapshot_version=int(build.snapshot_version or 0),
             )
         except Exception:
-            pass
+            logger.exception(
+                "assistant.state_save_failed for conversation %s",
+                conversation_id,
+            )
         yield {"type": "citations", "items": []}
         yield {"type": "final", "response": resp}
         return
@@ -4681,7 +4900,10 @@ async def _run_ask_pipeline(
                 pending_qty=int(_qty_now),
             )
         except Exception:
-            pass
+            logger.exception(
+                "assistant.state_save_failed for conversation %s",
+                conversation_id,
+            )
         yield {"type": "citations", "items": []}
         yield {"type": "final", "response": resp}
         return
@@ -4700,7 +4922,10 @@ async def _run_ask_pipeline(
             state.pending_qty = None
             await _upsert(state)
         except Exception:
-            pass
+            logger.exception(
+                "assistant.state_save_failed for conversation %s",
+                conversation_id,
+            )
 
     if (IntentKind.STOCK in entities.intents and resolution.product
             and resolution.brand
@@ -5066,7 +5291,10 @@ async def _run_ask_pipeline(
                 budget_max=entities.budget_max,
             )
         except Exception:
-            pass
+            logger.exception(
+                "assistant.state_save_failed for conversation %s",
+                conversation_id,
+            )
         message_id = await _persist_message(
             user=user, payload=payload, response=no_data_resp,
             conversation_id=conversation_id,
@@ -5165,7 +5393,10 @@ async def _run_ask_pipeline(
                     budget_max=entities.budget_max,
                 )
             except Exception:
-                pass
+                logger.exception(
+                    "assistant.state_save_failed for conversation %s",
+                    conversation_id,
+                )
             message_id = await _persist_message(
                 user=user, payload=payload, response=budget_resp,
                 conversation_id=conversation_id,
@@ -5551,6 +5782,7 @@ async def _run_ask_pipeline(
                     last_turn_kind="product_selection",
                     snapshot_version=int(build.snapshot_version or 0),
                     last_listed_products=_pline_listed,
+                    pending_intent="pricing",
                 )
                 state.active_product_id = None
                 state.active_product_name = None
@@ -5561,7 +5793,10 @@ async def _run_ask_pipeline(
                 from services.conversation_state import upsert_state as _upsert_line
                 await _upsert_line(state)
             except Exception:
-                pass
+                logger.exception(
+                    "assistant.product_line_clarification: state save failed "
+                    "for conversation %s", conversation_id,
+                )
             yield {"type": "citations", "items": []}
             yield {"type": "final", "response": resp}
             return
@@ -5778,6 +6013,7 @@ async def _run_ask_pipeline(
             pending_reason=variant_resolution.reason,
             last_turn_kind="pricing",
             snapshot_version=int(build.snapshot_version or 0),
+            pending_intent="pricing",
         )
         message_id = await _persist_message(
             user=user, payload=payload, response=clr_resp,
@@ -6185,6 +6421,7 @@ async def _run_ask_pipeline(
                         last_turn_kind="product_selection",
                         snapshot_version=int(build.snapshot_version or 0),
                         last_listed_products=_amb_listed,
+                        pending_intent="pricing",
                     )
                     state.active_product_id = None
                     state.active_product_name = None
@@ -6195,7 +6432,10 @@ async def _run_ask_pipeline(
                     from services.conversation_state import upsert_state as _upsert_amb
                     await _upsert_amb(state)
                 except Exception:
-                    pass
+                    logger.exception(
+                        "assistant.product_line_ambiguity: state save failed "
+                        "for conversation %s", conversation_id,
+                    )
                 yield {"type": "citations", "items": []}
                 yield {"type": "final", "response": _amb_resp2}
                 return
@@ -6273,17 +6513,50 @@ async def _run_ask_pipeline(
             kind="bare_product",
         )
         try:
+            # The turn may still have named attributes ("bản 256GB màu
+            # Xám"). They are kept only when the product really has
+            # them, so the next turn does not have to repeat them.
+            from services.assistant_turn.variant_resolution import (
+                resolve_turn_attributes as _resolve_attrs,
+            )
+            _attrs = _resolve_attrs(
+                product=primary_product,
+                storage_tokens=list(getattr(entities, "storage", None) or []),
+                color_tokens=list(getattr(entities, "colors", None) or []),
+                confirmed_storage=state.confirmed_storage,
+                confirmed_color=state.confirmed_color,
+            )
+        except Exception:
+            logger.exception(
+                "assistant.bare_product_turn: attribute validation failed "
+                "for conversation %s", conversation_id,
+            )
+            _attrs = None
+        try:
             await update_state_from_turn(
                 state=state, raw_query=payload.query,
                 active_product=primary_product,
-                confirmed_storage=state.confirmed_storage,
-                confirmed_color=state.confirmed_color,
+                confirmed_storage=(
+                    _attrs.storage if _attrs and _attrs.storage
+                    else state.confirmed_storage
+                ),
+                confirmed_color=(
+                    _attrs.color if _attrs and _attrs.color
+                    else state.confirmed_color
+                ),
+                confirmed_variant_sku=(
+                    _attrs.variant_sku if _attrs and _attrs.variant_sku
+                    else state.confirmed_variant_sku
+                ),
                 pending_clarification=None,
                 last_turn_kind="product_intent",
                 snapshot_version=int(build.snapshot_version or 0),
             )
         except Exception:
-            pass
+            logger.exception(
+                "assistant.bare_product_turn: state save failed "
+                "for conversation %s", conversation_id,
+            )
         yield {"type": "citations", "items": []}
         yield {"type": "final", "response": _bare_resp}
         return
@@ -6360,7 +6633,10 @@ async def _run_ask_pipeline(
                         snapshot_version=int(build.snapshot_version or 0),
                     )
                 except Exception:
-                    pass
+                    logger.exception(
+                        "assistant.state_save_failed for conversation %s",
+                        conversation_id,
+                    )
                 resp = await _short_answer(
                     _warranty_answer,
                     warnings=["deterministic_warranty"],
@@ -6405,7 +6681,10 @@ async def _run_ask_pipeline(
                     compare_pair=_merged.get("compare_pair"),
                 )
         except Exception:
-            pass
+            logger.exception(
+                "assistant.state_save_failed for conversation %s",
+                conversation_id,
+            )
     if _grounded_supplement:
         _supplement_text = "\n".join(
             f"[SỰ KIỆN BỔ SUNG — nguồn: session catalogue]\n{t.strip()}"

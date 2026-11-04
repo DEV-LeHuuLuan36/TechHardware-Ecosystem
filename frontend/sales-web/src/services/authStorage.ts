@@ -18,6 +18,9 @@
  */
 import { TOKEN_KEY, USER_KEY, REMEMBER_FLAG_KEY, REMEMBER_USERNAME_KEY } from './api';
 
+/** sessionStorage key holding the conversation this tab is in. */
+export const CONVERSATION_POINTER_KEY = 'th_active_conversation';
+
 function pickStore(remember: boolean): Storage {
   return remember ? window.localStorage : window.sessionStorage;
 }
@@ -64,6 +67,11 @@ export const authStorage = {
     window.sessionStorage.removeItem(USER_KEY);
   },
 
+  /** Drop the pointer to the active conversation (logout / account switch). */
+  clearConversationPointer(): void {
+    window.sessionStorage.removeItem(CONVERSATION_POINTER_KEY);
+  },
+
   readRememberedUsername(): string | null {
     return window.localStorage.getItem(REMEMBER_USERNAME_KEY);
   },
@@ -87,4 +95,5 @@ export const AUTH_STORAGE_KEYS = {
   USER_KEY,
   REMEMBER_FLAG_KEY,
   REMEMBER_USERNAME_KEY,
+  CONVERSATION_POINTER_KEY,
 };

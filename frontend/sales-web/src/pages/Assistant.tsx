@@ -37,6 +37,7 @@ const CopyIcon = ClipboardCopyNode;
 const CopiedIcon = CheckIconNode;
 import { useLocation, useNavigate } from 'react-router-dom';
 import { assistantAPI, contentAPI, getErrorMessage, getRetryAfterSeconds, historyAPI, marketingAPI } from '../services/api';
+import { CONVERSATION_POINTER_KEY } from '../services/authStorage';
 import { useAuth } from '../context/AuthContext';
 import { useTranslation } from '../context/I18nContext';
 import type {
@@ -127,7 +128,7 @@ const CUSTOMER_REPLY_TYPE = 'customer_reply' as const;
 /** Session-scoped pointer to the conversation this tab is in, so a
  *  reload or a revisit reopens the same thread. "New conversation"
  *  clears it. */
-const ACTIVE_CONVERSATION_KEY = 'th_active_conversation';
+const ACTIVE_CONVERSATION_KEY = CONVERSATION_POINTER_KEY;
 
 /** The three voices both drafting functions share. */
 const TONE_OPTIONS: Array<{ value: ContentTone; labelKey: string }> = [
@@ -648,6 +649,10 @@ export const Assistant: React.FC = () => {
   // clarification) both come from the server, so a reload or a revisit
   // continues the same thread instead of starting a blank one.
   const [restoreFailed, setRestoreFailed] = useState(false);
+  // While the history is being fetched the conversation id is still
+  // unknown, so a send would start a second, empty conversation. The
+  // composer stays locked until the restore has settled.
+  const [restoring, setRestoring] = useState(false);
   // One restore attempt per mount. The token guards against a late
   // response from an older attempt overwriting a newer one.
   const restoreRunRef = useRef<string | null>(null);
@@ -661,6 +666,7 @@ export const Assistant: React.FC = () => {
     }
     if (!saved) return;
     restoreRunRef.current = saved;
+    setRestoring(true);
     historyAPI
       .restore(saved)
       .then((res) => {
@@ -773,12 +779,14 @@ export const Assistant: React.FC = () => {
           setClarificationData(null);
         }
         setRestoreFailed(false);
+        setRestoring(false);
       })
       .catch(() => {
         if (restoreRunRef.current !== saved) return;
         // The conversation is gone or not ours: start clean rather than
         // leaving a dangling id that every next turn would carry.
         setRestoreFailed(true);
+        setRestoring(false);
         try {
           sessionStorage.removeItem(ACTIVE_CONVERSATION_KEY);
         } catch {
@@ -2012,6 +2020,14 @@ onClick={() => setTurns((prev) => {
           {error}
         </div>
       )}
+      {restoring && (
+        <div className="shrink-0 mb-2 rounded-xl border border-th-border-strong bg-th-surface-2 px-4 py-2.5 text-xs text-th-text-muted">
+          {t(
+            'assistant.restoring',
+            'Đang tải lại cuộc trò chuyện…',
+          )}
+        </div>
+      )}
       {restoreFailed && (
         <div className="shrink-0 mb-2 rounded-xl border border-th-warning/30 bg-th-warning/10 px-4 py-2.5 text-xs text-amber-200">
           {t(
@@ -2098,6 +2114,7 @@ onClick={() => setTurns((prev) => {
             data-testid="composer-input"
             rows={1}
             value={input}
+            disabled={restoring}
             onChange={(e) => setInput(e.target.value)}
             onCompositionStart={() => {
               composingRef.current = true;
@@ -2114,11 +2131,11 @@ onClick={() => setTurns((prev) => {
                 !e.nativeEvent.isComposing
               ) {
                 e.preventDefault();
-                if (input.trim()) send(input);
+                if (input.trim() && !restoring) send(input);
               }
             }}
             placeholder={inputPlaceholder}
-            className="flex-1 min-w-0 bg-transparent border-none outline-none resize-none text-[15px] leading-relaxed text-th-text placeholder-th-text-faint py-2.5 max-h-[160px]"
+            className="flex-1 min-w-0 bg-transparent border-none outline-none resize-none text-[15px] leading-relaxed text-th-text placeholder-th-text-faint py-2.5 max-h-[160px] disabled:opacity-60"
             style={{ scrollbarWidth: 'thin' }}
           />
 
@@ -2127,7 +2144,7 @@ onClick={() => setTurns((prev) => {
           <button
             type={isRunning ? 'button' : 'submit'}
             data-testid={isRunning ? 'stop-btn' : 'send-btn'}
-            disabled={!isRunning && !input.trim()}
+            disabled={restoring || (!isRunning && !input.trim())}
             title={isRunning ? t('assistant.stopTitle', 'Dừng') : t('assistant.sendTitle')}
             aria-label={isRunning ? t('assistant.stopTitle', 'Dừng') : t('assistant.sendTitle')}
             onClick={(e) => {
@@ -2136,7 +2153,7 @@ onClick={() => setTurns((prev) => {
                 stopRunning();
                 return;
               }
-              if (input.trim()) send(input);
+              if (input.trim() && !restoring) send(input);
             }}
             className="w-10 h-10 shrink-0 rounded-full bg-th-primary text-white hover:bg-th-primary-hover disabled:bg-th-surface-2 disabled:text-th-text-faint transition-colors flex items-center justify-center cursor-pointer disabled:cursor-not-allowed"
           >

@@ -324,6 +324,91 @@ def resolve_variant(
     )
 
 
+@dataclass
+class TurnAttributes:
+    """The attributes of a turn that were validated against the catalogue.
+
+    ``storage``/``color`` are only set when the product actually has a
+    matching variant; an attribute the catalogue does not know is
+    reported in ``rejected`` so the caller can ask about it instead of
+    storing a value that can never be quoted.
+    """
+
+    storage: Optional[str] = None
+    color: Optional[str] = None
+    variant_sku: Optional[str] = None
+    variant: Optional[Dict[str, Any]] = None
+    rejected: List[str] = field(default_factory=list)
+
+    @property
+    def has_values(self) -> bool:
+        return bool(self.storage or self.color or self.variant_sku)
+
+
+def resolve_turn_attributes(
+    *,
+    product: Optional[Dict[str, Any]],
+    storage_tokens: Optional[List[str]] = None,
+    color_tokens: Optional[List[str]] = None,
+    confirmed_storage: Optional[str] = None,
+    confirmed_color: Optional[str] = None,
+) -> TurnAttributes:
+    """Validate the attributes of a turn against the product variants.
+
+    A turn may only carry forward a storage, a colour or a variant SKU
+    that exists for the product. An unknown value is dropped and listed
+    in ``rejected`` rather than written to the conversation state.
+    """
+    attrs = TurnAttributes()
+    if not product:
+        return attrs
+    variants = variants_of(product)
+    if not variants:
+        return attrs
+
+    storage = next((s for s in (storage_tokens or []) if s), None)
+    if storage is None and confirmed_storage:
+        storage = confirmed_storage
+    color = next((c for c in (color_tokens or []) if c), None)
+    if color is None and confirmed_color:
+        color = confirmed_color
+
+    pool = list(variants)
+    storage_rejected = False
+    color_rejected = False
+    if storage:
+        wanted = _norm_storage(storage)
+        matched = [v for v in pool if storage_matches(v.get("storage"), wanted)]
+        if not matched:
+            attrs.rejected.append(storage)
+            storage = None
+            storage_rejected = True
+        else:
+            pool = matched
+            attrs.storage = wanted
+
+    if color:
+        narrowed = [v for v in pool if color_matches(v.get("color"), color)]
+        if not narrowed:
+            attrs.rejected.append(color)
+            color_rejected = True
+        else:
+            pool = narrowed
+            attrs.color = color
+
+    if len(pool) == 1 and not (storage_rejected or color_rejected):
+        variant = pool[0]
+        attrs.variant = variant
+        attrs.variant_sku = str(variant.get("variant_sku") or "") or None
+        # A rejected dimension is never quietly replaced by another
+        # value: the caller must ask the customer again.
+        if attrs.storage is None and variant.get("storage"):
+            attrs.storage = _norm_storage(variant.get("storage"))
+        if attrs.color is None and variant.get("color"):
+            attrs.color = str(variant.get("color"))
+    return attrs
+
+
 def price_needs_confirmation(answer: str, resolution: VariantResolution) -> bool:
     """True when the answer quotes money but the variant is still open.
 

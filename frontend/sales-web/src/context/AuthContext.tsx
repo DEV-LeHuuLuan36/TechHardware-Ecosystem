@@ -82,6 +82,8 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       try {
         const res = await authAPI.login({ username, password, remember });
         const { access_token, user: u } = res.data;
+        // A new account must not inherit the previous one's chat.
+        authStorage.clearConversationPointer();
         persist(remember, u as SalesUser, access_token);
         authStorage.writeRememberFlag(remember);
         authStorage.writeRememberedUsername(username);
@@ -96,6 +98,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   const logout = useCallback(() => {
     salesRunStore.reset();
     authStorage.clearAll();
+    authStorage.clearConversationPointer();
     setUser(null);
     setToken(null);
     if (typeof window !== 'undefined' && window.location.pathname !== '/login') {
@@ -134,6 +137,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     const handler = () => {
       salesRunStore.reset();
       authStorage.clearAll();
+      authStorage.clearConversationPointer();
       setUser(null);
       setToken(null);
       setLoading(false);
