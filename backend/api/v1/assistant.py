@@ -155,7 +155,7 @@ def _build_quote_facts(
 ) -> str:
     """Render the Rule Engine quote as the verified-facts block for the LLM."""
     pct = float(priced.discount_percent or 0.0)
-    label = "Giá khuyến mãi đang áp dụng" if priced.price_list_promo else "Giá niêm yết"
+    label = _dual_base_price_label(priced)
     lines = [
         "[SỰ KIỆN ĐÃ XÁC MINH – nguồn: Rule Engine]",
         f"Sản phẩm: {display} (mã {sku})",
@@ -199,7 +199,9 @@ def _build_quote_facts(
 
 def _dual_base_price_label(priced: Any) -> str:
     """Name the base price from its source metadata, never by amount."""
-    return "Giá khuyến mãi đang áp dụng" if getattr(priced, "price_list_promo", False) else "Giá niêm yết"
+    from services.rule_engine.effective_price import price_source_label
+
+    return price_source_label("promo" if getattr(priced, "price_list_promo", False) else "list")
 
 
 def _dual_stock_note(stock: Any, qty: int) -> str:

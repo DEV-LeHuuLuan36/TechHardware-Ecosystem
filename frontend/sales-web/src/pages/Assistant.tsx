@@ -1071,6 +1071,35 @@ export const Assistant: React.FC = () => {
         setTurns((prev) => prev.slice(0, -1));
         return;
       }
+      if (e?.code === 'ERR_STREAM_STALLED') {
+        // The connection died mid-answer: settle the bubble so the
+        // composer is usable again instead of staying on "Dừng".
+        const msg = t(
+          'assistant.streamStalled',
+          'Kết nối bị gián đoạn, câu trả lời chưa hoàn tất. Anh/chị gửi lại giúp em nhé.',
+        );
+        setError(msg);
+        const stalledIdx = assistantIdxRef.idx;
+        if (stalledIdx != null) {
+          const stalledKey = liveKeyFor(stalledIdx);
+          if (stalledKey != null) twRef.current.stop(stalledKey);
+          setTurns((prev) => {
+            const next = [...prev];
+            const cur = next[stalledIdx];
+            if (!cur || cur.kind !== 'qa' || cur.role !== 'assistant') return prev;
+            next[stalledIdx] = {
+              ...cur,
+              progressiveDone: true,
+              typewriterActive: false,
+              typewriterStopped: true,
+              markdownReady: false,
+            };
+            return next;
+          });
+        }
+        finishSlot(() => actions.fail(RUN_SLOT_KEYS.assistant, msg));
+        return;
+      }
       const retryAfter = getRetryAfterSeconds(e);
       if (retryAfter !== null) {
         const msg = t(

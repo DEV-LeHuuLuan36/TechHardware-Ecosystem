@@ -57,7 +57,12 @@ from core.database import get_database
 from services.assistant_turn.variant_resolution import split_storage_label
 from services.context_assembly.product_resolver import Resolution
 from services.product_display import base_product_name, variant_display_name
-from services.rule_engine.effective_price import effective_price_for_variant
+from services.rule_engine.effective_price import (
+    LIST_PRICE_LABEL,
+    PROMO_PRICE_LABEL,
+    effective_price_for_variant,
+    price_source_label,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -202,7 +207,11 @@ def _variant_display_for_row(row: Any) -> str:
     ) or row.product_name
 
 
-def _variant_price_label(v: Dict[str, Any], price: Optional[float]) -> str:
+def _variant_price_label(
+    v: Dict[str, Any],
+    price: Optional[float],
+    source: str | None = None,
+) -> str:
     stock = v.get("stock_qty")
     storage = (v.get("storage") or "").strip() or None
     color = (v.get("color") or "").strip() or None
@@ -213,9 +222,12 @@ def _variant_price_label(v: Dict[str, Any], price: Optional[float]) -> str:
         bits.append(color)
     head = " · ".join(bits) if bits else "phiên bản tiêu chuẩn"
     priced = _vnd(price)
+    # The role comes from the price source, so a promo amount is never
+    # announced as the list price.
+    role = price_source_label(source) if source else "giá"
     if stock is not None and stock > 0:
-        return f"{head} giá {priced}/chiếc (còn {stock} chiếc)"
-    return f"{head} giá {priced}/chiếc"
+        return f"{head} {role.lower()} {priced}/chiếc (còn {stock} chiếc)"
+    return f"{head} {role.lower()} {priced}/chiếc"
 
 
 
@@ -624,7 +636,7 @@ async def product_price(product: Dict[str, Any]) -> DeterministicAnswer:
             product_name=name,
         )
     pick_v, pick_price, pick_src = min(priced, key=lambda t: t[1])
-    line = _variant_price_label(pick_v, pick_price)
+    line = _variant_price_label(pick_v, pick_price, pick_src)
     base = base_product_name(name) or name
     return DeterministicAnswer(
         answer=f"{base}: {line}.",
@@ -672,7 +684,7 @@ async def variant_price(
     pct = float(getattr(priced, "discount_percent", 0.0) or 0.0) if priced else 0.0
     unit_after = getattr(priced, "unit_price_after_discount", None) if priced else None
     total = getattr(priced, "total_price", None) if priced else None
-    base_label = "Giá khuyến mãi đang áp dụng" if src == "promo" else "Giá gốc"
+    base_label = price_source_label(src)
     if priced is not None and qty > 1 and unit_after and total:
         tier_min = getattr(priced, "tier_min_qty", None)
         tier_max = getattr(priced, "tier_max_qty", None)
@@ -697,7 +709,9 @@ async def variant_price(
             lines.append(f"Đơn giá sau chiết khấu: {_vnd(unit_after)}/chiếc.")
         lines.append(f"Thành tiền {qty} chiếc: {_vnd(total)}.")
     else:
-        lines.append(f"Giá: {_vnd(eff)}/chiếc.")
+        # Name the price role even for a single unit, so the customer is
+        # never told a promo amount is the list price (or the reverse).
+        lines.append(f"{base_label}: {_vnd(eff)}/chiếc.")
     stock = variant.get("stock_qty")
     try:
         stock_n = int(stock) if stock is not None else None
@@ -988,7 +1002,7 @@ async def variant_capacity_and_price(
         return cap
     price_lines = [
         line for line in price.answer.split("\n")
-        if line.startswith(("Giá:", "Tồn kho:"))
+        if line.startswith((PROMO_PRICE_LABEL, LIST_PRICE_LABEL, "Tồn kho:"))
     ]
     answer = "\n".join([cap.answer] + price_lines)
     return DeterministicAnswer(
@@ -1210,9 +1224,9 @@ async def specific_accessory_for_model(
     lines: List[str] = []
     for p in matches[:5]:
         v = (p.get("variants") or [{}])[0]
-        eff, _src = _effective_price_for_variant(v, price_idx)
+        eff, src = _effective_price_for_variant(v, price_idx)
         head = base_product_name(p.get("name")) or (p.get("name") or "")
-        lines.append(f"- {head}: {_variant_price_label(v, eff)}")
+        lines.append(f"- {head}: {_variant_price_label(v, eff, src)}")
     return DeterministicAnswer(
         answer=("Dưới đây là kết quả phù hợp:\n" + "\n".join(lines)),
         brand=brand,

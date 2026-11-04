@@ -162,6 +162,17 @@ export const aiAPI = {
 };
 
                                                         
+/**
+ * Milliseconds without a single byte before the assistant stream is
+ * treated as dead.
+ *
+ * The server sends a heartbeat every 15s while Ollama is generating, so a
+ * 60s silence means the connection is broken — not merely slow. Without
+ * this watchdog the fetch promise never settles and the composer stays
+ * locked on "Dừng" forever.
+ */
+export const ASSISTANT_STREAM_STALL_MS = 60_000;
+
 export const assistantAPI = {
   ask: (data: {
     query: string;
@@ -202,16 +213,40 @@ export const assistantAPI = {
       localStorage.getItem(TOKEN_KEY) || sessionStorage.getItem(TOKEN_KEY);
     const request_id =
       data.request_id || Math.random().toString(16).slice(2) + Date.now().toString(16);
-    const res = await fetch(`${API_BASE_URL}/api/v1/assistant/ask/stream`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        Accept: 'text/event-stream',
-      },
-      body: JSON.stringify({ ...data, request_id }),
-      signal: options?.signal,
-    });
+    const controller = new AbortController();
+    if (options?.signal) {
+      if (options.signal.aborted) controller.abort();
+      else options.signal.addEventListener('abort', () => controller.abort());
+    }
+    // The request can hang before any header arrives (the backend holds the
+    // call behind the global Ollama lock). Bound that wait too, otherwise
+    // the fetch promise never settles and the slot stays locked.
+    const openTimer = setTimeout(() => {
+      controller.abort();
+    }, ASSISTANT_STREAM_STALL_MS);
+    let res: Response;
+    try {
+      res = await fetch(`${API_BASE_URL}/api/v1/assistant/ask/stream`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          Accept: 'text/event-stream',
+        },
+        body: JSON.stringify({ ...data, request_id }),
+        signal: controller.signal,
+      });
+    } catch (e: any) {
+      clearTimeout(openTimer);
+      if (e?.name === 'AbortError' && !options?.signal?.aborted) {
+        const err: any = new Error('Assistant stream stalled.');
+        err.code = 'ERR_STREAM_STALLED';
+        err.retryable = true;
+        throw err;
+      }
+      throw e;
+    }
+    clearTimeout(openTimer);
     if (!res.ok || !res.body) {
       let detail: unknown = null;
       try {
@@ -234,6 +269,28 @@ export const assistantAPI = {
     const decoder = new TextDecoder();
     let buf = '';
     let finalResponse: any = null;
+    // Watchdog: the server heartbeats every 15s, so a longer silence means
+    // the connection is dead. The timer is re-armed on every byte so a slow
+    // but healthy stream never trips it.
+    let stalled = false;
+    let stallTimer: ReturnType<typeof setTimeout> | null = null;
+    const clearStall = () => {
+      if (stallTimer != null) {
+        clearTimeout(stallTimer);
+        stallTimer = null;
+      }
+    };
+    const armStall = () => {
+      clearStall();
+      stallTimer = setTimeout(() => {
+        stalled = true;
+        try {
+          reader.cancel();
+        } catch {
+          // The reader may already be closed — the rejection below still fires.
+        }
+      }, ASSISTANT_STREAM_STALL_MS);
+    };
     const handleBlock = (block: string) => {
       if (!block.trim() || block.startsWith(':')) return;
       let event = '';
@@ -278,9 +335,13 @@ export const assistantAPI = {
       }
     };
     const pump = async (): Promise<any> => {
+      armStall();
       for (;;) {
         const { done, value } = await reader.read();
-        if (value) buf += decoder.decode(value, { stream: !done });
+        if (value) {
+          armStall();
+          buf += decoder.decode(value, { stream: !done });
+        }
         let idx: number;
         while ((idx = buf.indexOf('\n\n')) >= 0) {
           const block = buf.slice(0, idx);
@@ -296,10 +357,24 @@ export const assistantAPI = {
       return finalResponse;
     };
     try {
-      const out = await pump();
+      let out: any = null;
+      try {
+        out = await pump();
+      } catch (err: any) {
+        // Cancelling the reader may surface as a rejection instead of a
+        // clean end-of-stream; report it as a stall either way.
+        if (!stalled) throw err;
+      }
+      if (stalled) {
+        const err: any = new Error('Assistant stream stalled.');
+        err.code = 'ERR_STREAM_STALLED';
+        err.retryable = true;
+        throw err;
+      }
       if (!out) throw new Error('Assistant stream closed without a final response.');
       return out;
     } finally {
+      clearStall();
       try {
         reader.cancel();
       } catch {

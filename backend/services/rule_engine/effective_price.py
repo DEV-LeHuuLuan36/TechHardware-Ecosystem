@@ -56,6 +56,20 @@ class EffectivePrice:
     price_list_id: Optional[str] = None
 
 
+#: The two price roles the customer-facing copy distinguishes.
+PROMO_PRICE_LABEL = "Giá khuyến mãi đang áp dụng"
+LIST_PRICE_LABEL = "Giá niêm yết"
+
+
+def price_source_label(source: str | None) -> str:
+    """Name a price by where it came from, never by its amount.
+
+    ``promo`` means the in-window approved row carries a promo price;
+    every other source (``list``, ``fallback``) is the list price.
+    """
+    return PROMO_PRICE_LABEL if source == "promo" else LIST_PRICE_LABEL
+
+
 def _to_float(value: Any) -> Optional[float]:
     if value is None:
         return None
