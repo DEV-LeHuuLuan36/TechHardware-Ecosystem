@@ -1,0 +1,368 @@
+"""Offline dialogue tests over the 100-SKU TechStore catalogue.
+
+The suite never calls the LLM and never touches MongoDB: the catalogue
+rows are loaded once from the DOCX via the reader, so the assertions run
+against exactly the data the session imported.
+
+Coverage:
+
+* every one of the 100 SKUs resolves to its own variant;
+* the six multi-variant groups ask for the dimension that actually
+  separates their rows (storage, RAM or colour);
+* a follow-up on a confirmed SKU keeps that SKU;
+* an empty stock cell stays unknown instead of becoming zero.
+"""
+from __future__ import annotations
+
+import asyncio
+import sys
+from pathlib import Path
+from typing import Any, Dict, List
+
+import pytest
+
+_BACKEND = Path(__file__).resolve().parents[1]
+if str(_BACKEND) not in sys.path:
+    sys.path.insert(0, str(_BACKEND))
+
+from services.assistant_turn.variant_resolution import (  # noqa: E402
+    STATUS_NEEDS_COLOR,
+    STATUS_NEEDS_RAM,
+    STATUS_NEEDS_STORAGE,
+    STATUS_RESOLVED,
+    resolve_variant,
+    resolve_turn_attributes,
+    variants_of,
+)
+from services.answer_validator import _scrub_internal_labels  # noqa: E402
+from services.content_consult import _unwrap_quoted_script  # noqa: E402
+from services.context_assembly.deterministic import variant_stock  # noqa: E402
+from services.context_assembly.extractor import (  # noqa: E402
+    IntentKind,
+    extract,
+)
+from services.variant_attributes import (  # noqa: E402
+    normalize_attributes,
+    split_compound_storage,
+)
+
+DOCX_PATH = Path(
+    r"D:\DoAn\test_data\TechStore_100_SKU_noi_dung_doan_van.docx"
+)
+
+
+# --- catalogue fixture ------------------------------------------------------
+
+def _load_products() -> List[Dict[str, Any]]:
+    from services.docx_versions.reader import ReaderDocCatalogue
+
+    result = ReaderDocCatalogue().read(str(DOCX_PATH))
+    assert not result.errors, [e.to_dict() for e in result.errors]
+    out: List[Dict[str, Any]] = []
+    for product in result.data.products:
+        first = product.variants[0] if product.variants else None
+        out.append({
+            "sku": product.product_code,
+            "name": (first.product_name if first else "") or product.product_code,
+            "brand": product.brand,
+            "category": product.category,
+            "variants": [
+                {
+                    "variant_sku": v.sku,
+                    "storage": v.storage,
+                    "color": v.color,
+                    "price": float(v.list_price or 0.0),
+                    "stock": v.stock,
+                    "specs": {"ram": v.ram} if v.ram else {},
+                }
+                for v in product.variants
+            ],
+        })
+    return out
+
+
+PRODUCTS = _load_products()
+ALL_VARIANTS: List[Dict[str, Any]] = [
+    {"product": p, **v} for p in PRODUCTS for v in p["variants"]
+]
+PRODUCT_BY_SKU = {p["sku"]: p for p in PRODUCTS}
+MULTI_GROUPS = [p for p in PRODUCTS if len(p["variants"]) > 1]
+
+
+def _variant_ids(product: Dict[str, Any]) -> List[str]:
+    return [v["variant_sku"] for v in product["variants"]]
+
+
+# --- A: every SKU resolves on its own ---------------------------------------
+
+@pytest.mark.parametrize("row", ALL_VARIANTS, ids=lambda r: r["variant_sku"])
+def test_every_sku_resolves_to_its_own_row(row):
+    """One SKU carries its own storage and colour, so it is unique."""
+    product = row["product"]
+    res = resolve_variant(
+        product=product,
+        storage_tokens=[row["storage"]] if row["storage"] else [],
+        color_tokens=[row["color"]] if row["color"] else [],
+        ram_tokens=[],
+        needs_variant_facts=True,
+    )
+    assert res.status == STATUS_RESOLVED, (row["variant_sku"], res.reason)
+    assert res.variant["variant_sku"] == row["variant_sku"]
+
+
+@pytest.mark.parametrize("row", ALL_VARIANTS, ids=lambda r: r["variant_sku"])
+def test_every_sku_is_reachable_by_its_own_attributes(row):
+    """The stored attributes validate against the catalogue."""
+    attrs = resolve_turn_attributes(
+        product=row["product"],
+        storage_tokens=[row["storage"]] if row["storage"] else [],
+        color_tokens=[row["color"]] if row["color"] else [],
+    )
+    assert attrs.rejected == []
+    assert attrs.variant_sku == row["variant_sku"]
+
+
+# --- B: the six multi-variant groups ---------------------------------------
+
+def _group(sku: str) -> Dict[str, Any]:
+    return PRODUCT_BY_SKU[sku]
+
+
+@pytest.mark.parametrize("group_sku", ["M001", "M002", "M003"])
+def test_storage_only_group_asks_for_storage(group_sku):
+    """iPhone 18 Pro / 18 Pro Max / 17 Pro differ only in storage."""
+    product = _group(group_sku)
+    res = resolve_variant(
+        product=product, storage_tokens=[], color_tokens=[], ram_tokens=[],
+        needs_variant_facts=True,
+    )
+    assert res.status == STATUS_NEEDS_STORAGE
+    assert res.field_name == "storage"
+    assert len(res.candidates) == len(product["variants"])
+
+
+def test_honor_x9d_asks_for_ram_when_storage_is_shared():
+    """M058 shares 256GB across two rows that differ in RAM and colour."""
+    product = _group("M058")
+    res = resolve_variant(
+        product=product, storage_tokens=["256GB"], color_tokens=[],
+        ram_tokens=[], needs_variant_facts=True,
+    )
+    # Both 256GB rows stay in the pool, so the question must name a
+    # dimension that really separates them.
+    assert res.status in (STATUS_NEEDS_RAM, STATUS_NEEDS_COLOR)
+    assert len(res.candidates) == 2
+
+
+def test_honor_x9d_ram_narrows_to_one_row():
+    product = _group("M058")
+    res = resolve_variant(
+        product=product, storage_tokens=["256GB"], color_tokens=[],
+        ram_tokens=["12GB"], needs_variant_facts=True,
+    )
+    assert res.status == STATUS_RESOLVED
+    assert res.variant["variant_sku"] == "TS-070"
+
+
+def test_honor_x9d_ram_and_colour_pick_the_8gb_row():
+    product = _group("M058")
+    res = resolve_variant(
+        product=product, storage_tokens=["256GB"], color_tokens=["Vàng"],
+        ram_tokens=["8GB"], needs_variant_facts=True,
+    )
+    assert res.status == STATUS_RESOLVED
+    assert res.variant["variant_sku"] == "TS-061"
+
+
+def test_honor_x9d_512gb_row_is_reachable():
+    product = _group("M058")
+    res = resolve_variant(
+        product=product, storage_tokens=["512GB"], color_tokens=[],
+        ram_tokens=[], needs_variant_facts=True,
+    )
+    assert res.status == STATUS_RESOLVED
+    assert res.variant["variant_sku"] == "TS-071"
+
+
+@pytest.mark.parametrize("group_sku,expected", [("M067", "TS-077"), ("M070", "TS-078")])
+def test_tecn_o_group_resolves_on_storage(group_sku, expected):
+    """M067 / M070 differ only in storage, so the storage picks the row."""
+    product = _group(group_sku)
+    res = resolve_variant(
+        product=product, storage_tokens=["256GB"], color_tokens=[],
+        ram_tokens=[], needs_variant_facts=True,
+    )
+    assert res.status == STATUS_RESOLVED
+    assert res.variant["variant_sku"] == expected
+
+
+def test_multi_groups_are_exactly_the_six_expected():
+    assert sorted(p["sku"] for p in MULTI_GROUPS) == [
+        "M001", "M002", "M003", "M058", "M067", "M070",
+    ]
+
+
+# --- C: attribute normalisation ---------------------------------------------
+
+@pytest.mark.parametrize("label,expected_ram,expected_storage", [
+    ("256GB", None, "256GB"),
+    ("12GB/256GB", "12GB", "256GB"),
+    ("256GB/12GB", "12GB", "256GB"),
+    ("8GB/128GB", "8GB", "128GB"),
+    ("1TB", None, "1TB"),
+])
+def test_compound_storage_splits_into_ram_and_storage(
+    label, expected_ram, expected_storage,
+):
+    ram, storage = split_compound_storage(label)
+    assert ram == expected_ram
+    assert storage == expected_storage
+
+
+def test_specs_ram_wins_over_the_compound_label():
+    attrs = normalize_attributes(
+        storage="256GB", color="Đen", specs={"ram": "12 GB"},
+    )
+    assert attrs.ram == "12GB"
+    assert attrs.storage == "256GB"
+    assert attrs.color == "Đen"
+
+
+def test_ram_token_is_not_a_storage_token():
+    """'RAM 12GB' names the memory, so it must not filter on storage."""
+    entities = extract("iPhone 18 Pro RAM 12GB")
+    assert entities.ram == ["12GB"]
+    assert entities.storage == []
+
+
+def test_bare_capacity_is_a_storage_token():
+    entities = extract("iPhone 18 Pro 256GB")
+    assert entities.storage == ["256GB"]
+    assert entities.ram == []
+
+
+# --- D: follow-up keeps the confirmed SKU ----------------------------------
+
+@pytest.mark.parametrize("row", ALL_VARIANTS, ids=lambda r: r["variant_sku"])
+def test_a_follow_up_without_attributes_keeps_the_sku(row):
+    """The attributes of the confirmed SKU still resolve the product."""
+    attrs = resolve_turn_attributes(
+        product=row["product"],
+        storage_tokens=[],
+        color_tokens=[],
+        confirmed_storage=row["storage"],
+        confirmed_color=row["color"],
+    )
+    assert attrs.variant_sku == row["variant_sku"]
+    assert attrs.rejected == []
+
+
+def test_an_unknown_storage_is_reported_not_stored():
+    attrs = resolve_turn_attributes(
+        product=_group("M001"),
+        storage_tokens=["1TB"],
+        color_tokens=["Đen"],
+    )
+    assert attrs.storage is None
+    assert "1TB" in attrs.rejected
+
+
+# --- E: cross-category switches --------------------------------------------
+
+def test_a_phone_and_an_accessory_do_not_share_variants():
+    phone = next(p for p in PRODUCTS if p["sku"] == "M012")
+    case = next(p for p in PRODUCTS if p["sku"] == "M091")
+    assert phone["variants"] != case["variants"]
+    res = resolve_variant(
+        product=case, storage_tokens=[], color_tokens=[], ram_tokens=[],
+        needs_variant_facts=True,
+    )
+    assert res.status == STATUS_RESOLVED
+    assert res.variant["variant_sku"] == case["variants"][0]["variant_sku"]
+
+
+def test_an_accessory_has_no_storage_dimension():
+    case = next(p for p in PRODUCTS if p["sku"] == "M091")
+    assert all(not v["storage"] for v in case["variants"])
+
+
+# --- F: an empty stock cell stays unknown ----------------------------------
+
+@pytest.mark.parametrize("row", ALL_VARIANTS, ids=lambda r: r["variant_sku"])
+def test_an_empty_stock_cell_is_not_zero(row):
+    """The DOCX leaves the stock column blank; that is unknown, not zero."""
+    if row["stock"] is not None:
+        pytest.skip("this SKU carries a confirmed stock number")
+    variant = row["product"]["variants"][0]
+    assert variant["stock"] is None
+
+
+def test_the_whole_catalogue_has_no_confirmed_stock():
+    confirmed = [r for r in ALL_VARIANTS if r["stock"] is not None]
+    assert confirmed == []
+
+
+# --- G: the variant list keeps the RAM for every row -----------------------
+
+def test_every_variant_row_carries_a_normalised_ram():
+    for product in PRODUCTS:
+        for variant in variants_of(product):
+            if variant["ram"]:
+                assert variant["ram"].endswith("GB")
+
+
+# --- H: a count question is not a price question ---------------------------
+
+def test_a_unit_count_question_is_a_stock_question():
+    """"còn bao nhiêu chiếc" asks for a COUNT, not for money."""
+    entities = extract("còn bao nhiêu chiếc trong kho?")
+    assert IntentKind.STOCK in entities.intents
+    assert IntentKind.PRICING not in entities.intents
+
+
+def test_a_price_question_stays_a_price_question():
+    entities = extract("Samsung Galaxy S26 Ultra 256GB giá bao nhiêu?")
+    assert IntentKind.PRICING in entities.intents
+
+
+def test_a_money_count_question_is_still_a_price_question():
+    entities = extract("còn bao nhiêu tiền nữa?")
+    assert IntentKind.PRICING in entities.intents
+
+
+# --- I: an empty stock cell is reported as unknown, not as zero ------------
+
+def test_variant_stock_reports_an_unconfirmed_stock():
+    product = _group("M012")
+    answer = asyncio.run(
+        variant_stock(product, variant=product["variants"][0])
+    )
+    assert "chưa được TechStore xác nhận" in answer.answer
+    assert "0 chiếc" not in answer.answer
+
+
+def test_variant_stock_lists_every_row_of_a_multi_variant_product():
+    product = _group("M001")
+    answer = asyncio.run(variant_stock(product))
+    for variant in product["variants"]:
+        assert variant["storage"] in answer.answer
+
+
+# --- J: the reply is not wrapped in quotation marks ------------------------
+
+def test_a_quoted_answer_loses_its_wrapping_quotes():
+    quoted = '"Samsung Galaxy S26 Ultra giá 40.990.000đ/chiếc."'
+    assert _scrub_internal_labels(quoted) == (
+        "Samsung Galaxy S26 Ultra giá 40.990.000đ/chiếc."
+    )
+
+
+def test_a_plain_answer_keeps_its_inner_quotes():
+    plain = 'Giá "niêm yết" là 40.990.000đ/chiếc.'
+    assert _scrub_internal_labels(plain) == plain
+
+
+def test_a_quoted_script_is_unwrapped_paragraph_by_paragraph():
+    assert _unwrap_quoted_script(['"Chào anh,', 'giá 40.990.000đ."']) == [
+        "Chào anh,", "giá 40.990.000đ.",
+    ]

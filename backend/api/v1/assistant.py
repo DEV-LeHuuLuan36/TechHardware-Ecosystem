@@ -205,11 +205,18 @@ def _dual_base_price_label(priced: Any) -> str:
 
 
 def _dual_stock_note(stock: Any, qty: int) -> str:
-    """State per-option fulfillment from ``stock >= qty``."""
+    """State per-option fulfillment from ``stock >= qty``.
+
+    ``stock`` is ``None`` when the catalogue carries no confirmed
+    inventory number, which is reported as "chưa xác nhận" rather than
+    as zero units in stock.
+    """
+    if stock is None:
+        return "tồn kho chưa xác nhận"
     try:
-        stock_n = int(stock or 0)
+        stock_n = int(stock)
     except (TypeError, ValueError):
-        stock_n = 0
+        return "tồn kho chưa xác nhận"
     if stock_n >= int(qty):
         return f"tồn {stock_n} chiếc (đủ giao {int(qty)} chiếc)"
     return f"tồn {stock_n} chiếc (chưa đủ giao {int(qty)} chiếc)"
@@ -678,17 +685,18 @@ async def _resolve_pending_selection(
         _want = str(selected_variant_sku).upper()
         if _want not in {str(s).upper() for s in skus}:
             skus = [str(selected_variant_sku), *skus]
+    rams = list(getattr(entities, "ram", None) or [])
     amounts = _parse_vnd_amounts(raw_query)
     pending = str(getattr(state, "pending_clarification", None) or "")
     has_select_signal = bool(
-        storages or colors or skus or pending
+        storages or colors or rams or skus or pending
         or selected_variant_sku or selected_storage
         or selected_color or selected_product_id
         or re.search(r"\bbản\b|\bban\b", raw_query or "", re.IGNORECASE)
     )
     if amounts and not has_select_signal:
         return "none", None
-    if not (storages or colors or skus or amounts
+    if not (storages or colors or rams or skus or amounts
             or selected_variant_sku or selected_storage
             or selected_color or selected_product_id):
         return "none", None
@@ -702,6 +710,9 @@ async def _resolve_pending_selection(
             v for v in pool
             if storage_matches(str(v.get("storage") or ""), storages[0])
         ]
+    if rams:
+        from services.assistant_turn.variant_resolution import ram_matches
+        pool = [v for v in pool if ram_matches(v, rams[0])]
     if colors:
         pool = [
             v for v in pool
@@ -742,6 +753,20 @@ async def _resolve_pending_selection(
         return "resolved", {"variant": pool[0], "pool": pool}
     if len(pool) > 1:
         return "ambiguous", {"pool": pool}
+    # The pool is empty: the turn named an attribute the confirmed
+    # variant does not have. Fall back to the confirmed SKU so a
+    # follow-up about stock / warranty / price is still answered on
+    # the product the customer already chose.
+    _confirmed_sku = str(
+        getattr(state, "confirmed_variant_sku", None) or ""
+    ).upper()
+    if _confirmed_sku:
+        _kept = [
+            v for v in cands
+            if str(v.get("variant_sku") or "").upper() == _confirmed_sku
+        ]
+        if len(_kept) == 1:
+            return "resolved", {"variant": _kept[0], "pool": _kept}
     return "no_match", {"pool": list(cands)}
 
 
@@ -3061,14 +3086,10 @@ async def _run_ask_pipeline(
         else:
             effective_query = f"{effective_query} {int(_qov)} chiếc"
     if followup_resolution.get("resolved"):
-        if followup_resolution.get("storage_override"):
-            tok = followup_resolution["storage_override"]
-            if tok and tok.lower() not in effective_query.lower():
-                effective_query = f"{effective_query} {tok}"
-        if followup_resolution.get("color_override"):
-            tok = followup_resolution["color_override"]
-            if tok and tok.lower() not in effective_query.lower():
-                effective_query = f"{effective_query} {tok}"
+        # The confirmed storage / colour / RAM are carried as structured
+        # overrides, never appended to the query text: a state string
+        # spliced into the query would be re-extracted as a fresh
+        # attribute and could switch the variant.
         active_name = (
             followup_resolution.get("active_product_name")
             or state.active_product_name
@@ -3379,8 +3400,10 @@ async def _run_ask_pipeline(
                 product=_prod_for_rv,
                 storage_tokens=list(entities.storage or []),
                 color_tokens=list(entities.colors or []),
+                ram_tokens=list(getattr(entities, "ram", None) or []),
                 confirmed_storage=None,
                 confirmed_color=None,
+                confirmed_ram=None,
                 needs_variant_facts=True,
             )
             state.confirmed_storage = None
@@ -4191,8 +4214,7 @@ async def _run_ask_pipeline(
                 + (f"chiết khấu {_pr.discount_percent:g}% {_tier}; " if _tier else "chưa đạt bậc chiết khấu nào; ")
                 + f"đơn giá sau giảm {_vnd_text(_pr.unit_price_after_discount)}/chiếc; "
                 f"thành tiền {_vnd_text(_pr.total_price)}; "
-                f"tồn {int(_v.get('stock_qty') or 0)} chiếc"
-                + (" (chưa đủ giao ngay)" if int(_v.get('stock_qty') or 0) < int(_ln['qty']) else " (đủ giao)")
+                + _dual_stock_note(_v.get("stock_qty"), int(_ln["qty"]))
             )
             _pid = str(_p.get("_id") or _p.get("id") or "")
             if _pid:
@@ -4612,7 +4634,6 @@ async def _run_ask_pipeline(
     if _qty_now < 1:
         resp = await _short_answer(
             "Số lượng chưa hợp lệ — đơn tối thiểu là 1 chiếc. "
-            "Từ 10 chiếc trở lên có chiết khấu theo số lượng. "
             "Anh/chị cho em biết số lượng cần để em báo giá chi tiết nhé.",
             kind="qty_invalid",
         )
@@ -4981,9 +5002,11 @@ async def _run_ask_pipeline(
                          else f"{_sprod.get('name')} hiện có {len(_rows)} màu:")
                 _blines = [
                     f"- {v.get('color') or 'Không rõ màu'} "
-                    f"({v.get('variant_sku') or '—'}): tồn kho "
-                    f"{int(v.get('stock_qty') or 0)} chiếc, "
-                    f"giá {_vnd(v.get('price'))}."
+                    f"({v.get('variant_sku') or '—'}): "
+                    + _dual_stock_note(v.get("stock_qty"), 1).replace(
+                        " (đủ giao 1 chiếc)", ""
+                    )
+                    + f", giá {_vnd(v.get('price'))}."
                     for v in _rows]
                 _grounded_supplement.append(_head + "\n" + "\n".join(_blines))
                 _grounded_state_updates.append({
@@ -5653,8 +5676,10 @@ async def _run_ask_pipeline(
         product=primary_product,
         storage_tokens=list(entities.storage or []),
         color_tokens=list(entities.colors or []),
+        ram_tokens=list(getattr(entities, "ram", None) or []),
         confirmed_storage=state.confirmed_storage,
         confirmed_color=state.confirmed_color,
+        confirmed_ram=state.confirmed_ram,
         needs_variant_facts=needs_variant_facts,
     )
     _is_product_pick_click = bool(
@@ -5670,6 +5695,7 @@ async def _run_ask_pipeline(
         and str(getattr(state, "pending_clarification", None) or "") != "product"
         and not list(getattr(entities, "storage", None) or [])
         and not list(getattr(entities, "colors", None) or [])
+        and not list(getattr(entities, "ram", None) or [])
         and not list(getattr(entities, "sku_mentions", None) or [])
         and getattr(payload, "selected_product_id", None) is None
         and getattr(payload, "selected_variant_sku", None) is None
@@ -5913,6 +5939,10 @@ async def _run_ask_pipeline(
                 "confirmed_color": (
                     entities.colors[0] if entities.colors else state.confirmed_color
                 ),
+                "confirmed_ram": (
+                    (entities.ram[0] if getattr(entities, "ram", None) else None)
+                    or state.confirmed_ram
+                ),
                 "pending_clarification": (
                     det.needs_clarification.get("field")
                     if det.needs_clarification else None
@@ -6010,6 +6040,10 @@ async def _run_ask_pipeline(
             confirmed_color=(
                 entities.colors[0] if entities.colors else state.confirmed_color
             ),
+            confirmed_ram=(
+                (entities.ram[0] if getattr(entities, "ram", None) else None)
+                or state.confirmed_ram
+            ),
             pending_clarification=variant_resolution.field_name,
             pending_clarification_id=_clar_id,
             pending_reason=variant_resolution.reason,
@@ -6081,6 +6115,10 @@ async def _run_ask_pipeline(
                 "confirmed_color": (
                     str((variant_resolution.variant or {}).get("color") or "")
                     or state.confirmed_color
+                ),
+                "confirmed_ram": (
+                    str((variant_resolution.variant or {}).get("ram") or "")
+                    or state.confirmed_ram
                 ),
                 "confirmed_variant_sku": str(
                     (variant_resolution.variant or {}).get("variant_sku") or ""
@@ -6648,6 +6686,77 @@ async def _run_ask_pipeline(
                 yield {"type": "final", "response": resp}
                 return
 
+    # A pure stock question about the product already in the
+    # conversation is answered from the catalogue row itself: the
+    # confirmed SKU stays the target, so no other product's stock can
+    # answer for it.
+    _stock_only = (
+        IntentKind.STOCK in entities.intents
+        and IntentKind.PRICING not in entities.intents
+        and IntentKind.WARRANTY not in entities.intents
+        and IntentKind.CAPACITY not in entities.intents
+        and IntentKind.COLOR not in entities.intents
+    )
+    if _stock_only:
+        from services.context_assembly.deterministic import (
+            variant_stock as det_variant_stock,
+        )
+        _stock_product = primary_product
+        if _stock_product is None and state.active_product_id:
+            try:
+                _stock_doc = await product_repo.get_by_id(state.active_product_id)
+            except Exception:
+                _stock_doc = None
+            if _stock_doc is not None:
+                _stock_product = {
+                    "id": str(state.active_product_id),
+                    "_id": str(state.active_product_id),
+                    "name": _stock_doc.get("name") or "",
+                    "variants": _stock_doc.get("variants") or [],
+                }
+        if _stock_product is not None:
+            _stock_variant = None
+            _stock_sku = str(getattr(state, "confirmed_variant_sku", None) or "")
+            if _stock_sku:
+                for v in (_stock_product.get("variants") or []):
+                    if str(v.get("variant_sku") or "") == _stock_sku:
+                        _stock_variant = v
+                        break
+            if _stock_variant is None and len(_stock_product.get("variants") or []) == 1:
+                _stock_variant = (_stock_product.get("variants") or [])[0]
+            _stock_det = await det_variant_stock(
+                _stock_product, variant=_stock_variant,
+            )
+            if _stock_det is not None and (_stock_det.answer or "").strip():
+                resp = await _short_answer(
+                    str(_stock_det.answer).strip(),
+                    warnings=["deterministic_stock"],
+                    kind="stock",
+                )
+                try:
+                    await update_state_from_turn(
+                        state=state,
+                        raw_query=payload.query,
+                        active_product={
+                            "id": _stock_det.product_id,
+                            "_id": _stock_det.product_id,
+                            "name": _stock_det.product_name,
+                        },
+                        confirmed_storage=state.confirmed_storage,
+                        confirmed_color=state.confirmed_color,
+                        pending_clarification=None,
+                        last_turn_kind="stock",
+                        snapshot_version=int(build.snapshot_version or 0),
+                    )
+                except Exception:
+                    logger.exception(
+                        "assistant.state_save_failed for conversation %s",
+                        conversation_id,
+                    )
+                yield {"type": "citations", "items": []}
+                yield {"type": "final", "response": resp}
+                return
+
     system_rules, user_content = split_system_and_prompt(build.C)
     if _grounded_state_updates:
         try:
@@ -6676,6 +6785,7 @@ async def _run_ask_pipeline(
                     exclude_storage=_merged.get("exclude_storage"),
                     exclude_color=_merged.get("exclude_color"),
                     confirmed_variant_sku=_merged.get("confirmed_variant_sku"),
+                    confirmed_ram=_merged.get("confirmed_ram", state.confirmed_ram),
                     pending_qty=_merged.get("pending_qty"),
                     confirmed_qty=_merged.get("confirmed_qty"),
                     last_listed_products=_merged.get("last_listed_products"),
@@ -7044,6 +7154,10 @@ async def _run_ask_pipeline(
             confirmed_color=(
                 entities.colors[0] if entities.colors else state.confirmed_color
             ),
+            confirmed_ram=(
+                (entities.ram[0] if getattr(entities, "ram", None) else None)
+                or state.confirmed_ram
+            ),
             pending_clarification=None,
             last_turn_kind=(
                 "pricing" if intent_pricing
@@ -7104,6 +7218,10 @@ async def _run_ask_pipeline(
         ),
         confirmed_color=(
             entities.colors[0] if entities.colors else state.confirmed_color
+        ),
+        confirmed_ram=(
+            (entities.ram[0] if getattr(entities, "ram", None) else None)
+            or state.confirmed_ram
         ),
         pending_clarification=None,
         last_turn_kind=(

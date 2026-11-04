@@ -33,6 +33,8 @@ class Entities:
 
     storage: List[str] = field(default_factory=list)
 
+    ram: List[str] = field(default_factory=list)
+
     colors: List[str] = field(default_factory=list)
 
     asks_memory: bool = False
@@ -73,7 +75,7 @@ class Entities:
             or self.budget_delta is not None
         ):
             return True
-        if self.storage or self.colors:
+        if self.storage or self.colors or self.ram:
             return True
         return any(self._is_real_product_keyword(k) for k in self.product_keywords)
 
@@ -179,6 +181,14 @@ _KEYWORD_GUARDS = {
     ),
 }
 
+#: "bao nhiêu" followed by a unit counter asks for a COUNT of units, not
+#: money ("còn bao nhiêu chiếc trong kho"), so it is a stock question.
+_COUNT_ASK_RE = re.compile(
+    r"bao\s*nhi[eê]u\s+(chi[eêế]c|m[áa]y|c[áa]i|b[ộo]|h[àa]ng|sp\b|"
+    r"s[aả]n\s*ph[aâẩ]m|m[àa]u)",
+    re.IGNORECASE,
+)
+
 
 _PRODUCT_STOPWORDS = {
     "có", "không", "là", "của", "và", "một", "những", "cái", "chiếc", "bộ",
@@ -215,6 +225,12 @@ _GENERIC_NOUNS = re.compile(
 _STORAGE_RE = re.compile(
     r"\b(\d{1,4})\s*(gf|tf|mf|gb|tb|mb|kb)\b",
     re.IGNORECASE,
+)
+
+#: A capacity token that follows the word "RAM" (or its Vietnamese
+#: equivalents) names the memory, not the storage.
+_RAM_CONTEXT_RE = re.compile(
+    r"(?i)\b(ram|b[ôo]\s*nh[ớo]|b[ôo]\s*nh[ớo]\s*trong)\b"
 )
 
 _STORAGE_UNIT_NORMALIZE = {
@@ -392,13 +408,55 @@ def _detect_budget(text: str) -> tuple[Optional[int], Optional[int]]:
 
 
 
-def _detect_storage(text: str) -> List[str]:
+def _capacity_tokens(text: str) -> List[str]:
+    """Return every capacity token of ``text`` in canonical form."""
     out: List[str] = []
-    for m in _STORAGE_RE.finditer(text):
+    for m in _STORAGE_RE.finditer(text or ""):
         val = m.group(1)
         unit_raw = m.group(2).lower()
         unit = _STORAGE_UNIT_NORMALIZE.get(unit_raw, unit_raw.upper())
         out.append(f"{val}{unit}")
+    seen: set = set()
+    return [s for s in out if not (s in seen or seen.add(s))]
+
+
+def _detect_ram(text: str) -> List[str]:
+    """Return the RAM sizes named in ``text``.
+
+    Only a token that sits in a RAM context counts ("RAM 12GB", "bộ nhớ
+    12 GB"). A bare capacity is a storage token, because a phone's
+    internal storage is what a customer names by default.
+    """
+    if not text or not _RAM_CONTEXT_RE.search(text):
+        return []
+    out: List[str] = []
+    for m in re.finditer(
+        r"(?i)\b(?:ram|b[ôo]\s*nh[ớo](?:\s*trong)?)\b\s*[:\-]?\s*(\d{1,4})\s*"
+        r"(gf|tf|mf|gb|tb|mb|kb)\b",
+        text,
+    ):
+        unit = _STORAGE_UNIT_NORMALIZE.get(m.group(2).lower(), m.group(2).upper())
+        out.append(f"{int(m.group(1))}{unit}")
+    seen: set = set()
+    return [s for s in out if not (s in seen or seen.add(s))]
+
+
+def _detect_storage(text: str) -> List[str]:
+    """Return the storage capacities named in ``text``.
+
+    A token that belongs to a RAM context is left out, so "RAM 12GB"
+    never becomes a storage filter.
+    """
+    ram_tokens = set(_detect_ram(text))
+    out: List[str] = []
+    for m in _STORAGE_RE.finditer(text or ""):
+        val = m.group(1)
+        unit_raw = m.group(2).lower()
+        unit = _STORAGE_UNIT_NORMALIZE.get(unit_raw, unit_raw.upper())
+        token = f"{val}{unit}"
+        if token in ram_tokens:
+            continue
+        out.append(token)
     seen: set = set()
     return [s for s in out if not (s in seen or seen.add(s))]
 
@@ -546,6 +604,7 @@ def _detect_intents(text: str) -> List[IntentKind]:
     )
     found: List[IntentKind] = []
     canon = _strip_diacritics(lowered)
+    asks_count = bool(_COUNT_ASK_RE.search(lowered))
     for intent, kws in _INTENT_KEYWORDS.items():
         for kw in kws:
             guard = _KEYWORD_GUARDS.get(kw)
@@ -557,6 +616,12 @@ def _detect_intents(text: str) -> List[IntentKind]:
                 and re.search(rf"(?<!\w){re.escape(kw_canon)}(?!\w)", canon)
             ):
                 if intent == IntentKind.PRICING and (wants_capacity or wants_battery) and not _asks_price(lowered):
+                    continue
+                if (
+                    intent == IntentKind.PRICING
+                    and asks_count
+                    and not _asks_price(lowered)
+                ):
                     continue
                 found.append(intent)
                 break
@@ -796,6 +861,7 @@ def extract(query: str) -> Entities:
     qty = _detect_qty(raw)
     qty_explicit = _qty_is_explicit(raw)
     storage = _detect_storage(raw)
+    ram = _detect_ram(raw)
     colors = _detect_colors(raw)
     budget_full = _detect_budget_full(raw)
     excludes = _detect_excludes(raw)
@@ -809,6 +875,7 @@ def extract(query: str) -> Entities:
         intents=intents,
         raw_query=raw,
         storage=storage,
+        ram=ram,
         colors=colors,
         asks_memory=_asks_memory(raw),
         budget_min=budget_full[0],

@@ -281,6 +281,8 @@ def _data_to_dict(data: CatalogueData) -> Dict[str, Any]:
         "discount_tiers": [_tier(t) for t in data.discount_tiers],
         "combos": [_combo(c) for c in data.combos],
         "others": [_other(o) for o in data.others],
+        "has_discount_section": bool(data.has_discount_section),
+        "has_combo_section": bool(data.has_combo_section),
         "images": [
             {
                 "sku": img.sku,
@@ -393,6 +395,8 @@ def _dict_to_data(payload: Dict[str, Any]) -> CatalogueData:
         combos=[_c(c) for c in (payload.get("combos") or [])],
         others=[_o(o) for o in (payload.get("others") or [])],
         images=[],
+        has_discount_section=bool(payload.get("has_discount_section")),
+        has_combo_section=bool(payload.get("has_combo_section")),
     )
 
 
@@ -848,6 +852,12 @@ async def _apply_session(
     )
     counts["knowledge_written"] = kn_result.get("written", 0)
 
+    # Whether the file DECLARED the quantity-discount / combo section at
+    # all. A declared-but-empty table means the operator has not confirmed
+    # such a policy, so the previous session's tiers must not survive.
+    counts["discount_section_declared"] = 1 if data.has_discount_section else 0
+    counts["combo_section_declared"] = 1 if data.has_combo_section else 0
+
     return {"counts": counts}
 
 
@@ -868,6 +878,10 @@ async def _supersede_session_data(
     A catalogue-only follow-up session (no tiers / combos / price
     lists) must NOT null out the still-effective discount policy —
     doing so would silently drop every quote to 0% (mục 0).
+
+    A section the new session DECLARES but leaves empty is different:
+    the file says the operator has not confirmed such a policy, so the
+    previous session's tiers must not survive into the new catalogue.
     """
     counts = new_data_counts or {}
     tiers_in_new = int(counts.get("tiers_written") or 0)
@@ -875,6 +889,8 @@ async def _supersede_session_data(
     price_lists_in_new = int(counts.get("price_lists_written") or 0)
     knowledge_in_new = int(counts.get("knowledge_written") or 0)
     products_in_new = int(counts.get("products_upserted") or 0)
+    discount_declared = bool(counts.get("discount_section_declared"))
+    combo_declared = bool(counts.get("combo_section_declared"))
     try:
         db = get_database()
         now = _utcnow()
@@ -883,7 +899,7 @@ async def _supersede_session_data(
                 {"docx_session_id": session_id, "status": "Approved"},
                 {"$set": {"status": "Superseded", "superseded_at": now}},
             )
-        if tiers_in_new > 0:
+        if tiers_in_new > 0 or (discount_declared and tiers_in_new == 0):
             await db["discount_policies"].update_many(
                 {"session_id": session_id, "status": "Approved"},
                 {"$set": {"status": "Superseded", "superseded_at": now}},
@@ -892,7 +908,7 @@ async def _supersede_session_data(
                 {"session_id": session_id},
                 {"$set": {"superseded_at": now}},
             )
-        if products_in_new > 0 and combos_in_new == 0:
+        if products_in_new > 0 and (combos_in_new == 0 or combo_declared):
             await db["combo_rules"].update_many(
                 {"session_id": session_id, "status": "Approved"},
                 {"$set": {"status": "Superseded", "superseded_at": now}},

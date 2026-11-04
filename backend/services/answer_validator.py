@@ -107,12 +107,30 @@ _INTERNAL_LABEL_PATTERNS: tuple[str, ...] = (
     r"^\s*Kh.ch h.ng h.i\s*:[^\n]*\n?",
     r"\n\s*Tr. l.i n.y bao g.m\s*:[\s\S]*$",
     r"^\s*Hy v.ng th.ng tin[^\n]*\n?",
-    r"^\s*D[ựu]a\s+tr[êe]n\s+d[ữư]\s+li[ệe]u[^.]*\.\s*",
+    r"^\s*D[ựu]a\s+tr[êe]n\s+d[ữư]\s+li[ệe]u[^.\n]*\.\s*",
     r"^[^\n]*D.a\s+tr.n\s+d.\s+li.u[^\n]*cung\s+c.p[^\n]*\n?",
     r"\n+\s*L[ưuz]u\s+[ýy]\s*:[^\n]*(?:C[ÂA]U\s+H[ỎO]I|S[ỰU]\s+KI[ỆE]N|[Dd].\s+li[ệe]u)[^\n]*",
     r"^\s*D..i\s+",
     r"^\s*D..i (cho|v.i)[^\n]*c.u h.i[^\n]*\n?",
 )
+
+
+def _unwrap_wrapping_quotes(text: str) -> str:
+    """Strip one pair of double quotes wrapping the whole answer.
+
+    The model sometimes returns the customer-facing message as a quoted
+    string. The quotes are scaffolding, not part of the answer, so they
+    must not reach the chat bubble.
+    """
+    stripped = text.strip()
+    if (
+        len(stripped) >= 2
+        and stripped.startswith('"')
+        and stripped.endswith('"')
+        and stripped.count('"') % 2 == 0
+    ):
+        return stripped[1:-1].strip()
+    return text
 
 
 def _scrub_internal_labels(answer: str) -> str:
@@ -128,7 +146,7 @@ def _scrub_internal_labels(answer: str) -> str:
     """
     if not answer:
         return answer
-    out = answer
+    out = _unwrap_wrapping_quotes(answer)
     for pat in _INTERNAL_LABEL_PATTERNS:
         out = re.sub(pat, "", out, flags=re.IGNORECASE | re.MULTILINE)
     out = re.sub(r"\n{3,}", "\n\n", out)

@@ -815,14 +815,26 @@ def _unwrap_quoted_script(paragraphs: list[str]) -> list[str]:
     """Remove the quotation marks around a scripted message.
 
     The draft is a message to send, not a document quoting one, so the
-    surrounding double quotes must not reach the customer.
+    surrounding double quotes must not reach the customer. A quote pair
+    may wrap one paragraph or the whole draft, so the outer quotes are
+    removed first and the per-paragraph ones afterwards.
     """
+    if not paragraphs:
+        return paragraphs
+    text = "\n".join(paragraphs).strip()
+    if (
+        len(text) >= 2
+        and text.startswith('"')
+        and text.endswith('"')
+        and text.count('"') % 2 == 0
+    ):
+        text = text[1:-1].strip()
     out: list[str] = []
-    for para in paragraphs:
-        text = para.strip()
-        if len(text) >= 2 and text.startswith('"') and text.endswith('"'):
-            text = text[1:-1].strip()
-        out.append(text)
+    for para in text.split("\n"):
+        chunk = para.strip()
+        if len(chunk) >= 2 and chunk.startswith('"') and chunk.endswith('"'):
+            chunk = chunk[1:-1].strip()
+        out.append(chunk)
     return [p for p in out if p]
 
 

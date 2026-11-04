@@ -65,7 +65,16 @@ class ProductRepository(BaseRepository):
             query["variants.price"] = price_query
 
         if in_stock_only:
-            query["variants.stock_qty"] = {"$gt": 0}
+            # ``$gt: 0`` would also drop variants whose stock is
+            # unconfirmed, so an unknown quantity must stay visible.
+            query["$and"] = [
+                {"$or": [
+                    {"variants.stock_qty": {"$gt": 0}},
+                    {"variants.stock_qty": None},
+                    {"variants.stock_qty": {"$exists": False}},
+                ]},
+                *query.get("$and", []),
+            ]
 
         if model_family:
             query["model_family"] = {"$regex": f"^{model_family}$", "$options": "i"}
@@ -177,8 +186,10 @@ class ProductRepository(BaseRepository):
         Eligible products meet ALL rules:
 
         1. ``status == "Active"`` — not Discontinued.
-        2. ``sum(variants.stock_qty) > 0`` — at least one variant has
-           inventory.
+        2. at least one variant has a confirmed inventory number above
+           zero. A variant whose stock is unconfirmed (``None``) does
+           not prove the product is sold out, so it does not exclude
+           the product on its own.
         3. ``current_session_id`` matches the currently-Approved DOCX
            session (when one exists). When no session is current we
            fall back to the legacy "any Active in-stock product" path
@@ -218,13 +229,18 @@ class ProductRepository(BaseRepository):
                 counts["not_active"] += 1
                 continue
             total_stock = 0
+            stock_confirmed = False
             for v in doc.get("variants") or []:
                 if isinstance(v, dict):
+                    raw = v.get("stock_qty")
+                    if raw is None:
+                        continue
+                    stock_confirmed = True
                     try:
-                        total_stock += int(v.get("stock_qty") or 0)
+                        total_stock += int(raw)
                     except (TypeError, ValueError):
                         continue
-            if total_stock <= 0:
+            if stock_confirmed and total_stock <= 0:
                 counts["out_of_stock"] += 1
                 continue
             if current_session_id is not None:

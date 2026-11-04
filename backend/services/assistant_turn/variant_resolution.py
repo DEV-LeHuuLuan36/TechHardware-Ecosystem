@@ -22,7 +22,13 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterable, List, Optional
+
+from services.variant_attributes import (
+    normalize_attributes,
+    normalize_token,
+    split_compound_storage,
+)
 
 def _norm_storage(value: Optional[str]) -> str:
     if not value:
@@ -46,17 +52,8 @@ def split_storage_label(value: Optional[str]) -> tuple[str, str]:
     the data rather than assumed. Returns empty strings for whatever the
     label does not carry.
     """
-    s = _norm_storage(value)
-    if not s:
-        return "", ""
-    parts = [p for p in s.split("/") if p]
-    if len(parts) == 1:
-        return "", parts[0]
-    ram = parts[0]
-    storage = parts[-1]
-    if _capacity_value(ram) > _capacity_value(storage):
-        ram, storage = storage, ram
-    return ram, storage
+    ram, storage = split_compound_storage(value)
+    return (ram or "", storage or "")
 
 
 def _capacity_value(label: str) -> float:
@@ -74,7 +71,8 @@ def storage_matches(variant_storage: Optional[str], target: Optional[str]) -> bo
 
     Variant labels come as pure storage (``"256GB"``) or RAM/storage
     combined (``"12GB/256GB"``); the user usually names the larger
-    part, so a tail match counts.
+    part, so a tail match counts. A RAM-only token never matches a
+    storage label, because RAM and storage are distinct dimensions.
     """
     vs = _norm_storage(variant_storage)
     ts = _norm_storage(target)
@@ -82,9 +80,115 @@ def storage_matches(variant_storage: Optional[str], target: Optional[str]) -> bo
         return False
     if vs == ts:
         return True
-    if "/" in vs and vs.split("/")[-1] == ts:
-        return True
+    if "/" in vs:
+        parts = [p for p in vs.split("/") if p]
+        if ts in parts:
+            return True
+        # The variant label carries RAM as well; the tail (storage)
+        # is the only part a storage token may match.
+        return vs.split("/")[-1] == ts
     return vs.endswith(ts) or ts.endswith(vs)
+
+
+def ram_matches(variant: Optional[Dict[str, Any]], target: Optional[str]) -> bool:
+    """True when a user token identifies the variant's RAM.
+
+    The RAM of a variant comes from ``specs.ram`` in the current
+    catalogue layout and from the compound ``storage`` label in the
+    legacy one, so both are consulted.
+    """
+    tt = normalize_token(target)
+    if not tt:
+        return False
+    attrs = normalize_attributes(
+        storage=(variant or {}).get("storage"),
+        specs=(variant or {}).get("specs"),
+    )
+    if attrs.ram and attrs.ram == tt:
+        return True
+    # A compound label lists both capacities; the RAM part is the one
+    # that is not the storage.
+    ram_part, _ = split_compound_storage((variant or {}).get("storage"))
+    return bool(ram_part) and ram_part == tt
+
+
+def _matches_capacity(variant: Dict[str, Any], token: Optional[str]) -> bool:
+    """True when ``token`` names the variant's RAM or its storage.
+
+    A turn may name both ("12GB 256GB"), so a token is matched against
+    either dimension instead of being assumed to be a storage.
+    """
+    tt = normalize_token(token)
+    if not tt:
+        return False
+    attrs = normalize_attributes(
+        storage=(variant or {}).get("storage"),
+        specs=(variant or {}).get("specs"),
+    )
+    if attrs.storage and attrs.storage == tt:
+        return True
+    if attrs.ram and attrs.ram == tt:
+        return True
+    ram_part, storage_part = split_compound_storage((variant or {}).get("storage"))
+    if storage_part and storage_part == tt:
+        return True
+    if ram_part and ram_part == tt:
+        return True
+    return False
+
+
+def match_capacities(
+    variants: List[Dict[str, Any]],
+    tokens: List[str],
+) -> List[Dict[str, Any]]:
+    """Return the rows that every named capacity points at.
+
+    The tokens are matched against both dimensions, so "12GB 256GB"
+    selects the 12 GB / 256 GB row. When no row satisfies every token,
+    the storage-like tokens are tried on their own and then the RAM-like
+    ones, so one unknown token never empties the pool.
+    """
+    wanted = [t for t in (tokens or []) if normalize_token(t)]
+    if not wanted:
+        return list(variants)
+    matched = [v for v in variants if all(_matches_capacity(v, t) for t in wanted)]
+    if matched:
+        return matched
+    storage_only = [
+        v for v in variants
+        if all(
+            _matches_capacity(v, t) and normalize_token(t) == _storage_token_of(v)
+            for t in wanted
+        )
+    ]
+    if storage_only:
+        return storage_only
+    ram_only = [
+        v for v in variants
+        if all(
+            _matches_capacity(v, t) and normalize_token(t) == _ram_token_of(v)
+            for t in wanted
+        )
+    ]
+    if ram_only:
+        return ram_only
+    return []
+
+
+def _storage_token_of(variant: Dict[str, Any]) -> Optional[str]:
+    attrs = normalize_attributes(
+        storage=(variant or {}).get("storage"),
+        specs=(variant or {}).get("specs"),
+    )
+    return attrs.storage
+
+
+def _ram_token_of(variant: Dict[str, Any]) -> Optional[str]:
+    attrs = normalize_attributes(
+        storage=(variant or {}).get("storage"),
+        specs=(variant or {}).get("specs"),
+    )
+    return attrs.ram
 
 
 def _norm_color(value: Optional[str]) -> str:
@@ -111,6 +215,12 @@ def variants_of(product: Optional[Dict[str, Any]]) -> List[Dict[str, Any]]:
     for v in product.get("variants") or []:
         if not isinstance(v, dict):
             continue
+        specs = v.get("specs") if isinstance(v.get("specs"), dict) else {}
+        attrs = normalize_attributes(
+            storage=v.get("storage"),
+            color=v.get("color"),
+            specs=specs,
+        )
         out.append({
             "variant_sku": str(v.get("variant_sku") or ""),
             "storage": str(v.get("storage") or "").strip() or None,
@@ -118,6 +228,11 @@ def variants_of(product: Optional[Dict[str, Any]]) -> List[Dict[str, Any]]:
             "region": str(v.get("region") or "").strip() or None,
             "price": v.get("price"),
             "stock_qty": v.get("stock_qty"),
+            # The resolved RAM lets the resolver tell a 8GB row from a
+            # 12GB row that share the same storage capacity.
+            "ram": attrs.ram,
+            "ram_storage": attrs.storage,
+            "specs": dict(specs),
         })
     return out
 
@@ -133,6 +248,7 @@ def _price_of(variant: Dict[str, Any]) -> Optional[int]:
 STATUS_RESOLVED = "resolved"
 STATUS_NEEDS_STORAGE = "needs_storage"
 STATUS_NEEDS_COLOR = "needs_color"
+STATUS_NEEDS_RAM = "needs_ram"
 STATUS_NO_MATCH = "no_match"
 STATUS_OPEN = "open"
 
@@ -154,7 +270,7 @@ class VariantResolution:
     @property
     def needs_clarification(self) -> bool:
         return self.status in (STATUS_NEEDS_STORAGE, STATUS_NEEDS_COLOR,
-                               STATUS_NO_MATCH)
+                               STATUS_NEEDS_RAM, STATUS_NO_MATCH)
 
     def to_payload(self, clarification_id: str | None = None) -> Dict[str, Any]:
         """Shape the FE expects on ``AssistantAskResponse.needs_clarification``."""
@@ -179,16 +295,38 @@ class VariantResolution:
 
 
 
+def _label_of(variant: Dict[str, Any]) -> str:
+    """Return the storage label of a variant for a human message."""
+    storage = (variant.get("storage") or "").strip()
+    return storage or "bản này"
+
+
+def _distinct(values: Iterable[Optional[str]]) -> List[str]:
+    out: List[str] = []
+    for v in values:
+        text = (v or "").strip()
+        if text and text != "—" and text not in out:
+            out.append(text)
+    return out
+
+
 def resolve_variant(
     *,
     product: Optional[Dict[str, Any]],
     storage_tokens: Optional[List[str]] = None,
     color_tokens: Optional[List[str]] = None,
+    ram_tokens: Optional[List[str]] = None,
     confirmed_storage: Optional[str] = None,
     confirmed_color: Optional[str] = None,
+    confirmed_ram: Optional[str] = None,
     needs_variant_facts: bool = True,
 ) -> VariantResolution:
     """Identify the variant this turn is about.
+
+    RAM, storage and colour are three independent dimensions. A turn
+    that names a dimension narrows the pool on that dimension only, so
+    a model family whose rows share the storage but differ in RAM (or
+    in colour) still resolves to exactly one row.
 
     ``needs_variant_facts`` mirrors "the answer needs a variant-specific
     figure". When False (e.g. a Marketing post that does not quote a
@@ -212,29 +350,43 @@ def resolve_variant(
     colors = [c for c in (color_tokens or []) if c] or (
         [confirmed_color] if confirmed_color else []
     )
+    rams = [r for r in (ram_tokens or []) if r] or (
+        [confirmed_ram] if confirmed_ram else []
+    )
 
-    if storages:
-        wanted = _norm_storage(storages[0])
-        matched = [v for v in variants if storage_matches(v.get("storage"), wanted)]
+    # A token that names a capacity is a storage token, unless the
+    # caller separated it into the RAM dimension already.
+    if rams and storages:
+        rams = [r for r in rams if r not in storages]
+
+    pool = variants
+    # A turn may name several capacities ("12GB 256GB"), so every token
+    # is matched against both dimensions at once instead of assuming
+    # the first one is the storage.
+    capacity_tokens = [*storages, *rams]
+    if capacity_tokens:
+        matched = match_capacities(pool, capacity_tokens)
         if not matched:
-            available = sorted({
+            available = _distinct(
                 _norm_storage(v.get("storage")) for v in variants
-                if v.get("storage") and v.get("storage") != "—"
-            })
+            )
+            rams_available = _distinct(v.get("ram") for v in variants)
+            hint = ", ".join(available) or "(chưa có)"
+            if rams_available:
+                hint += f"; RAM: {', '.join(rams_available)}"
             return VariantResolution(
                 status=STATUS_NO_MATCH,
                 product_id=product_id,
                 product_name=product_name,
                 field_name="variant",
                 reason=(
-                    f"{product_name} không có biến thể {wanted}. "
-                    f"Các dung lượng hiện có: {', '.join(available) or '(chưa có)'}."
+                    f"{product_name} không có biến thể "
+                    f"{', '.join(capacity_tokens)}. "
+                    f"Các dung lượng hiện có: {hint}."
                 ),
                 candidates=variants,
             )
         pool = matched
-    else:
-        pool = variants
 
     if colors:
         wanted_color = colors[0]
@@ -259,55 +411,65 @@ def resolve_variant(
             candidates=pool,
         )
 
-    if not storages:
-        available = sorted({
-            _norm_storage(v.get("storage")) for v in variants
-            if v.get("storage") and v.get("storage") != "—"
-        })
-        if len(available) <= 1:
-            return VariantResolution(
-                status=STATUS_NEEDS_COLOR,
-                product_id=product_id,
-                product_name=product_name,
-                field_name="color",
-                reason=(
-                    f"{product_name} hiện có bản "
-                    f"{', '.join(available) or 'duy nhất'}. "
-                    "Anh/chị xác nhận giúp bản này nhé?"
-                ),
-                candidates=pool,
-            )
+    # The pool still holds several rows: ask for the dimension that
+    # actually separates them, so the question names a real choice.
+    remaining_storages = _distinct(v.get("storage") for v in pool)
+    remaining_rams = _distinct(v.get("ram") for v in pool)
+    remaining_colors = _distinct(v.get("color") for v in pool)
+
+    if len(remaining_storages) > 1:
         return VariantResolution(
             status=STATUS_NEEDS_STORAGE,
             product_id=product_id,
             product_name=product_name,
             field_name="storage",
             reason=(
-                f"{product_name} có {len(available)} dung lượng: "
-                f"{', '.join(available)}. Anh/chị muốn hỏi giá bản nào?"
+                f"{product_name} có {len(remaining_storages)} dung lượng: "
+                f"{', '.join(remaining_storages)}. Anh/chị muốn hỏi giá bản nào?"
             ),
-            candidates=variants,
+            candidates=pool,
         )
 
-    remaining_colors = sorted({
-        (v.get("color") or "").strip() for v in pool if v.get("color")
-    })
-    prices = {_price_of(v) for v in pool}
-    prices.discard(None)
-    if len(remaining_colors) > 1:
-        detail = (
-            f" và giá khác nhau" if len(prices) > 1 else ""
+    if len(remaining_rams) > 1:
+        prices = {_price_of(v) for v in pool}
+        prices.discard(None)
+        detail = " và giá khác nhau" if len(prices) > 1 else ""
+        return VariantResolution(
+            status=STATUS_NEEDS_RAM,
+            product_id=product_id,
+            product_name=product_name,
+            field_name="ram",
+            reason=(
+                f"{product_name} bản {_label_of(pool[0])} có "
+                f"{len(remaining_rams)} mức RAM{detail}: "
+                f"{', '.join(remaining_rams)}. Anh/chị chọn mức RAM nào?"
+            ),
+            candidates=pool,
         )
+
+    if len(remaining_colors) > 1:
+        prices = {_price_of(v) for v in pool}
+        prices.discard(None)
+        detail = " và giá khác nhau" if len(prices) > 1 else ""
         return VariantResolution(
             status=STATUS_NEEDS_COLOR,
             product_id=product_id,
             product_name=product_name,
             field_name="color",
             reason=(
-                f"{product_name} bản {_norm_storage(storages[0])} có "
+                f"{product_name} bản {_label_of(pool[0])} có "
                 f"{len(remaining_colors)} màu"
                 f"{detail}: {', '.join(remaining_colors)}. Anh/chị chọn màu nào?"
             ),
+            candidates=pool,
+        )
+
+    if len(pool) <= 1:
+        return VariantResolution(
+            status=STATUS_RESOLVED,
+            product_id=product_id,
+            product_name=product_name,
+            variant=pool[0],
             candidates=pool,
         )
 
@@ -317,7 +479,7 @@ def resolve_variant(
         product_name=product_name,
         field_name="color",
         reason=(
-            f"Còn {len(pool)} biến thể {_norm_storage(storages[0])} với giá khác nhau. "
+            f"Còn {len(pool)} biến thể {_label_of(pool[0])} với giá khác nhau. "
             "Anh/chị cho em biết thêm đặc điểm để chọn đúng phiên bản."
         ),
         candidates=pool,
@@ -328,21 +490,22 @@ def resolve_variant(
 class TurnAttributes:
     """The attributes of a turn that were validated against the catalogue.
 
-    ``storage``/``color`` are only set when the product actually has a
-    matching variant; an attribute the catalogue does not know is
+    ``storage``/``color``/``ram`` are only set when the product actually
+    has a matching variant; an attribute the catalogue does not know is
     reported in ``rejected`` so the caller can ask about it instead of
     storing a value that can never be quoted.
     """
 
     storage: Optional[str] = None
     color: Optional[str] = None
+    ram: Optional[str] = None
     variant_sku: Optional[str] = None
     variant: Optional[Dict[str, Any]] = None
     rejected: List[str] = field(default_factory=list)
 
     @property
     def has_values(self) -> bool:
-        return bool(self.storage or self.color or self.variant_sku)
+        return bool(self.storage or self.color or self.ram or self.variant_sku)
 
 
 def resolve_turn_attributes(
@@ -350,14 +513,17 @@ def resolve_turn_attributes(
     product: Optional[Dict[str, Any]],
     storage_tokens: Optional[List[str]] = None,
     color_tokens: Optional[List[str]] = None,
+    ram_tokens: Optional[List[str]] = None,
     confirmed_storage: Optional[str] = None,
     confirmed_color: Optional[str] = None,
+    confirmed_ram: Optional[str] = None,
 ) -> TurnAttributes:
     """Validate the attributes of a turn against the product variants.
 
-    A turn may only carry forward a storage, a colour or a variant SKU
-    that exists for the product. An unknown value is dropped and listed
-    in ``rejected`` rather than written to the conversation state.
+    A turn may only carry forward a storage, a RAM size, a colour or a
+    variant SKU that exists for the product. An unknown value is dropped
+    and listed in ``rejected`` rather than written to the conversation
+    state.
     """
     attrs = TurnAttributes()
     if not product:
@@ -372,20 +538,31 @@ def resolve_turn_attributes(
     color = next((c for c in (color_tokens or []) if c), None)
     if color is None and confirmed_color:
         color = confirmed_color
+    ram = next((r for r in (ram_tokens or []) if r), None)
+    if ram is None and confirmed_ram:
+        ram = confirmed_ram
 
     pool = list(variants)
     storage_rejected = False
     color_rejected = False
-    if storage:
-        wanted = _norm_storage(storage)
-        matched = [v for v in pool if storage_matches(v.get("storage"), wanted)]
+    ram_rejected = False
+    capacity_tokens = [x for x in (storage, ram) if x]
+    if capacity_tokens:
+        matched = match_capacities(pool, capacity_tokens)
         if not matched:
-            attrs.rejected.append(storage)
+            attrs.rejected.extend(capacity_tokens)
             storage = None
+            ram = None
             storage_rejected = True
+            ram_rejected = True
         else:
             pool = matched
-            attrs.storage = wanted
+            attrs.storage = _storage_token_of(pool[0]) or (
+                _norm_storage(storage) if storage else None
+            )
+            attrs.ram = _ram_token_of(pool[0]) or (
+                normalize_token(ram) if ram else None
+            )
 
     if color:
         narrowed = [v for v in pool if color_matches(v.get("color"), color)]
@@ -396,7 +573,7 @@ def resolve_turn_attributes(
             pool = narrowed
             attrs.color = color
 
-    if len(pool) == 1 and not (storage_rejected or color_rejected):
+    if len(pool) == 1 and not (storage_rejected or color_rejected or ram_rejected):
         variant = pool[0]
         attrs.variant = variant
         attrs.variant_sku = str(variant.get("variant_sku") or "") or None
@@ -404,6 +581,8 @@ def resolve_turn_attributes(
         # value: the caller must ask the customer again.
         if attrs.storage is None and variant.get("storage"):
             attrs.storage = _norm_storage(variant.get("storage"))
+        if attrs.ram is None and variant.get("ram"):
+            attrs.ram = str(variant.get("ram"))
         if attrs.color is None and variant.get("color"):
             attrs.color = str(variant.get("color"))
     return attrs
@@ -425,12 +604,16 @@ __all__ = [
     "STATUS_RESOLVED",
     "STATUS_NEEDS_STORAGE",
     "STATUS_NEEDS_COLOR",
+    "STATUS_NEEDS_RAM",
     "STATUS_NO_MATCH",
     "STATUS_OPEN",
     "VariantResolution",
     "color_matches",
     "price_needs_confirmation",
+    "ram_matches",
+    "resolve_turn_attributes",
     "resolve_variant",
+    "split_storage_label",
     "storage_matches",
     "variants_of",
 ]

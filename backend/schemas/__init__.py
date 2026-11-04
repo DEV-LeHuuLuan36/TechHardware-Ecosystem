@@ -180,7 +180,8 @@ class VariantSpec(BaseModel):
     color: str | None = None
     region: str | None = None
     price: float = Field(..., ge=0)
-    stock_qty: int = Field(..., ge=0)
+    #: ``None`` means the catalogue carries no confirmed inventory number.
+    stock_qty: int | None = Field(default=None, ge=0)
     image_url: str | None = None
 
 

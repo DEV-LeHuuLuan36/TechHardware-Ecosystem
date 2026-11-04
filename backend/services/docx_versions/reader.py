@@ -177,6 +177,12 @@ class CatalogueData:
     combos: list[ComboRow] = field(default_factory=list)
     others: list[OtherDocRow] = field(default_factory=list)
     images: list[ImageAssignment] = field(default_factory=list)
+    #: True when the file declares a quantity-discount / combo section
+    #: at all. A declared-but-empty table means the operator has NOT
+    #: confirmed such a policy, which is different from a file that
+    #: never mentions one.
+    has_discount_section: bool = False
+    has_combo_section: bool = False
 
 
 @dataclass
@@ -299,6 +305,8 @@ class ReaderDocCatalogue:
         combo_rows: list[ComboRow] = []
         other_rows: list[OtherDocRow] = []
         images: list[ImageAssignment] = []
+        has_discount_section = False
+        has_combo_section = False
         session_meta: dict[str, Any | None] = {
             "session_name": None,
             "session_date": None,
@@ -311,9 +319,11 @@ class ReaderDocCatalogue:
                 "PHẦN 1 – CATALOGUE", 0, "(table)",
                 "Thiếu bảng sản phẩm / Missing catalogue table",
             ))
-            guide_rows, policy_rows, discount_tiers, combo_rows, other_rows, txt_warnings = (
-                self._parse_textual_parts(doc, catalogue_table=None)
-            )
+            (
+                guide_rows, policy_rows, discount_tiers, combo_rows,
+                other_rows, txt_warnings, has_discount_section,
+                has_combo_section,
+            ) = self._parse_textual_parts(doc, catalogue_table=None)
             warnings.extend(txt_warnings)
         else:
             catalogue_result = self._parse_catalogue_table(
@@ -330,9 +340,11 @@ class ReaderDocCatalogue:
             warnings.extend(image_assignments.warnings)
             images = image_assignments.images
             session_meta = self._parse_session_meta(doc)
-            guide_rows, policy_rows, discount_tiers, combo_rows, other_rows, txt_warnings = (
-                self._parse_textual_parts(doc, catalogue_table)
-            )
+            (
+                guide_rows, policy_rows, discount_tiers, combo_rows,
+                other_rows, txt_warnings, has_discount_section,
+                has_combo_section,
+            ) = self._parse_textual_parts(doc, catalogue_table)
             warnings.extend(txt_warnings)
         data = CatalogueData(
             products=product_rows,
@@ -342,6 +354,8 @@ class ReaderDocCatalogue:
             combos=combo_rows,
             others=other_rows,
             images=images,
+            has_discount_section=has_discount_section,
+            has_combo_section=has_combo_section,
             **session_meta,
         )
         errors.extend(_detect_example_placeholders(data))
@@ -479,7 +493,7 @@ class ReaderDocCatalogue:
         result.products = products
 
         textual = self._parse_textual_parts(doc, table)
-        guides, policies, discount_tiers, combos, others, _txt_warnings = textual
+        guides, policies, discount_tiers, combos, others, _txt_warnings = textual[:6]
         for g in guides:
             if not any((v or "").strip() for v in (g.sections or {}).values()):
                 result.warnings.append(
@@ -768,6 +782,8 @@ class ReaderDocCatalogue:
         combos: list[ComboRow] = []
         others: list[OtherDocRow] = []
         warnings: list[str] = []
+        has_discount_section = False
+        has_combo_section = False
 
         cat_el = catalogue_table._element if catalogue_table is not None else None
 
@@ -830,11 +846,13 @@ class ReaderDocCatalogue:
                 m = _DISCOUNT_HEADER_RE.match(text)
                 if m:
                     flush()
+                    has_discount_section = True
                     current = ("discount_table_followup", m.group(1).strip())
                     continue
                 m = _COMBO_HEADER_RE.match(text)
                 if m:
                     flush()
+                    has_combo_section = True
                     current = ("combo_table_followup", None)
                     continue
                 m = _OTHER_HEADER_RE.match(text)
@@ -869,7 +887,10 @@ class ReaderDocCatalogue:
                 else:
                     flush()
         flush()
-        return guides, policies, discount_tiers, combos, others, warnings
+        return (
+            guides, policies, discount_tiers, combos, others, warnings,
+            has_discount_section, has_combo_section,
+        )
 
     def _absorb_guide_subtable(self, tbl: Any, guide: GuideRow, warnings: list[str]) -> None:
         """Read a 2-column table inside a guide as ``section | body`` pairs.

@@ -42,6 +42,7 @@ from typing import Any, Dict, List, Optional
 from bson import ObjectId
 
 from repositories.products import product_repo
+from services.variant_attributes import normalize_attributes, normalize_token
 
 logger = logging.getLogger(__name__)
 
@@ -68,6 +69,7 @@ class ConversationState:
         "candidate_variants",
         "confirmed_storage",
         "confirmed_color",
+        "confirmed_ram",
         "confirmed_variant_sku",
         "pending_clarification",
         "pending_clarification_id",
@@ -101,6 +103,7 @@ class ConversationState:
         self.candidate_variants: List[Dict[str, Any]] = []
         self.confirmed_storage: Optional[str] = None
         self.confirmed_color: Optional[str] = None
+        self.confirmed_ram: Optional[str] = None
         self.confirmed_variant_sku: Optional[str] = None
         self.pending_clarification: Optional[str] = None
         self.pending_clarification_id: Optional[str] = None
@@ -137,6 +140,7 @@ class ConversationState:
             "candidate_variants": list(self.candidate_variants),
             "confirmed_storage": self.confirmed_storage,
             "confirmed_color": self.confirmed_color,
+            "confirmed_ram": self.confirmed_ram,
             "confirmed_variant_sku": self.confirmed_variant_sku,
             "pending_clarification": self.pending_clarification,
             "pending_clarification_id": self.pending_clarification_id,
@@ -172,6 +176,7 @@ class ConversationState:
         st.candidate_variants = list(doc.get("candidate_variants") or [])
         st.confirmed_storage = doc.get("confirmed_storage")
         st.confirmed_color = doc.get("confirmed_color")
+        st.confirmed_ram = doc.get("confirmed_ram")
         st.confirmed_variant_sku = doc.get("confirmed_variant_sku")
         st.pending_clarification = doc.get("pending_clarification")
         st.pending_clarification_id = doc.get("pending_clarification_id")
@@ -323,6 +328,12 @@ def _variants_of_product(product: Dict[str, Any]) -> List[Dict[str, Any]]:
     out: List[Dict[str, Any]] = []
     for v in product.get("variants") or []:
         if isinstance(v, dict):
+            specs = v.get("specs") if isinstance(v.get("specs"), dict) else {}
+            attrs = normalize_attributes(
+                storage=v.get("storage"),
+                color=v.get("color"),
+                specs=specs,
+            )
             out.append({
                 "variant_sku": str(v.get("variant_sku") or ""),
                 "storage": str(v.get("storage") or "").strip() or None,
@@ -330,6 +341,8 @@ def _variants_of_product(product: Dict[str, Any]) -> List[Dict[str, Any]]:
                 "region": str(v.get("region") or "").strip() or None,
                 "price": v.get("price"),
                 "stock_qty": v.get("stock_qty"),
+                "ram": attrs.ram,
+                "specs": dict(specs),
             })
     return out
 
@@ -348,6 +361,7 @@ _EXPLICIT_STORAGE_RE = re.compile(r"\d\s*(?:GB|TB)\b", re.IGNORECASE)
 
 
 def _extract_ram_digits(text: str) -> Optional[str]:
+    """Return the RAM size named in ``text`` (``"12GB"``)."""
     if not text or not _RAM_RE.search(text):
         return None
     m = re.search(r"\b(\d{1,3})\s*(?:GB|MB)\b", text, re.IGNORECASE)
@@ -357,6 +371,18 @@ def _extract_ram_digits(text: str) -> Optional[str]:
     if m2:
         return f"{m2.group(1)}GB"
     return None
+
+
+def _ram_variant(
+    ram: Optional[str], variants: List[Dict[str, Any]]
+) -> Optional[Dict[str, Any]]:
+    """The variant whose RAM matches ``ram``, if the catalogue has one."""
+    if not ram:
+        return None
+    return next(
+        (v for v in variants if v.get("ram") == ram),
+        None,
+    )
 
 
 _QTY_UNIT_RE = re.compile(
@@ -482,9 +508,16 @@ async def resolve_followup(
 
     ram = _extract_ram_digits(text)
     if ram:
-        out["ram_override"] = ram
-        out["resolved"] = True
-        return out
+        # A RAM the catalogue does not have must not be stored, but the
+        # turn still names a dimension the resolver can report on.
+        if _ram_variant(ram, variants) is None:
+            ram = None
+        else:
+            out["ram_override"] = ram
+            out["storage_override"] = state.confirmed_storage
+            out["color_override"] = state.confirmed_color
+            out["resolved"] = True
+            return out
 
     # Facts the user states in THIS turn always win over the saved ones.
     turn_qty = _qty_in_text(text)
@@ -542,6 +575,7 @@ async def resolve_followup(
         out["qty_override"] = turn_qty
         out["storage_override"] = storage
         out["color_override"] = color
+        out["ram_override"] = state.confirmed_ram
         out["resolved"] = True
         return out
 
@@ -552,6 +586,7 @@ async def resolve_followup(
     ):
         out["storage_override"] = state.confirmed_storage
         out["color_override"] = state.confirmed_color
+        out["ram_override"] = state.confirmed_ram
         out["resolved"] = True
         return out
 
@@ -565,6 +600,7 @@ async def resolve_followup(
             if cheapest and cheapest.get("storage"):
                 out["storage_override"] = _norm_storage(cheapest["storage"])
                 out["color_override"] = state.confirmed_color
+                out["ram_override"] = state.confirmed_ram
                 out["resolved"] = True
                 return out
 
@@ -608,6 +644,7 @@ async def update_state_from_turn(
     exclude_storage: Optional[str] = None,
     exclude_color: Optional[str] = None,
     confirmed_variant_sku: Optional[str] = None,
+    confirmed_ram: Optional[str] = None,
     pending_qty: Optional[int] = None,
     confirmed_qty: Optional[int] = None,
     last_listed_products: Optional[List[Dict[str, Any]]] = None,
@@ -635,6 +672,8 @@ async def update_state_from_turn(
         state.confirmed_storage = confirmed_storage
     if confirmed_color is not None:
         state.confirmed_color = confirmed_color
+    if confirmed_ram is not None:
+        state.confirmed_ram = confirmed_ram
     if confirmed_variant_sku is not None:
         state.confirmed_variant_sku = confirmed_variant_sku
     _prev_pending = state.pending_clarification

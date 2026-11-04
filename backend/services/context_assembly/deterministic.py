@@ -168,6 +168,40 @@ def _invalidate_price_index() -> None:
 
 
 
+async def _quantity_discount_hint() -> str:
+    """Return the volume-discount hint for the live session.
+
+    The threshold comes from the session's own discount policy, so a
+    catalogue without one never promises a discount. When no policy is
+    in effect the hint only asks for the quantity.
+    """
+    try:
+        from repositories.policies import discount_policy_repo
+
+        policies = await discount_policy_repo.get_active(
+            as_of=datetime.now(timezone.utc),
+        )
+    except Exception:
+        policies = []
+    threshold: Optional[int] = None
+    for policy in policies or []:
+        for tier in policy.get("tiers") or []:
+            try:
+                pct = float(tier.get("percent") or 0)
+                min_qty = int(tier.get("min_qty") or 0)
+            except (TypeError, ValueError):
+                continue
+            if pct > 0 and min_qty > 0 and (threshold is None or min_qty < threshold):
+                threshold = min_qty
+    if threshold is None:
+        return ("Anh/chị cho em biết số lượng cần "
+                "để em báo giá chi tiết nhé.")
+    return (
+        f"Từ {threshold} chiếc trở lên áp dụng chiết khấu theo số lượng — "
+        "anh/chị cho em biết số lượng cần để em báo giá chi tiết nhé."
+    )
+
+
 def _vnd(amount: Optional[float]) -> str:
     """Format a VND amount the way the user expects.
 
@@ -718,7 +752,7 @@ async def variant_price(
     except (TypeError, ValueError):
         stock_n = None
     if stock_n is None:
-        pass
+        lines.append("Tồn kho: chưa xác nhận.")
     elif stock_n <= 0:
         lines.append(f"Tồn kho: 0 chiếc.")
         if qty > 1:
@@ -760,12 +794,10 @@ async def variant_price(
                 discount_percent=float(pct or 0.0),
             )
     if qty <= 1:
-        lines.append(
-            "Báo giá trên áp dụng cho 1 chiếc."
-            if qty_confirmed else
-            "Từ 10 chiếc trở lên áp dụng chiết khấu theo số lượng — "
-            "anh/chị cho em biết số lượng cần để em báo giá chi tiết nhé."
-        )
+        if qty_confirmed:
+            lines.append("Báo giá trên áp dụng cho 1 chiếc.")
+        else:
+            lines.append(await _quantity_discount_hint())
     else:
         # The quantity is already known: the quote is scoped to it and
         # never promises to hold stock or create an order.
@@ -890,6 +922,78 @@ async def variant_capacity(
         lines.append(f"Mã sản phẩm: {sku}.")
     return DeterministicAnswer(
         answer="\n".join(lines),
+        product_id=str(product.get("_id") or product.get("id") or ""),
+        product_name=name,
+    )
+
+
+async def variant_stock(
+    product: Dict[str, Any],
+    *,
+    variant: Optional[Dict[str, Any]] = None,
+) -> Optional[DeterministicAnswer]:
+    """Answer a stock question about one catalogue row.
+
+    A pinned variant reports its own inventory. An empty stock cell
+    means TechStore has not confirmed a number, so it is reported as
+    unknown — never as zero units in stock. A product whose rows differ
+    lists every row's stock instead of guessing one.
+    """
+    if not product:
+        return None
+    name = str(product.get("name") or "Sản phẩm")
+    variants = list(product.get("variants") or [])
+    if not variants:
+        return None
+
+    def _stock_line(v: Dict[str, Any]) -> str:
+        raw = v.get("stock_qty")
+        try:
+            stock = int(raw) if raw is not None else None
+        except (TypeError, ValueError):
+            stock = None
+        label = " · ".join(
+            p for p in (
+                str(v.get("storage") or "").strip(),
+                str(v.get("color") or "").strip(),
+            ) if p
+        ) or "bản tiêu chuẩn"
+        if stock is None:
+            return f"- {label}: tồn kho chưa xác nhận"
+        return f"- {label}: còn {stock} chiếc"
+
+    chosen = variant
+    if chosen is None and len(variants) == 1:
+        chosen = variants[0]
+    if chosen is not None:
+        display = variant_display_name(product, chosen) or name
+        raw = chosen.get("stock_qty")
+        try:
+            stock = int(raw) if raw is not None else None
+        except (TypeError, ValueError):
+            stock = None
+        if stock is None:
+            text = (
+                f"Tồn kho của {display} chưa được TechStore xác nhận. "
+                "Anh/chị cho em biết số lượng cần để em báo giá chi tiết nhé."
+            )
+        else:
+            text = (
+                f"Tồn kho {display}: còn {stock} chiếc. "
+                "Anh/chị cho em biết số lượng cần để em báo giá chi tiết nhé."
+            )
+        return DeterministicAnswer(
+            answer=text,
+            product_id=str(product.get("_id") or product.get("id") or ""),
+            product_name=name,
+        )
+
+    lines = [_stock_line(v) for v in variants]
+    return DeterministicAnswer(
+        answer=(
+            f"Tồn kho của {name}:\n" + "\n".join(lines)
+            + "\nAnh/chị cho em biết số lượng cần để em báo giá chi tiết nhé."
+        ),
         product_id=str(product.get("_id") or product.get("id") or ""),
         product_name=name,
     )

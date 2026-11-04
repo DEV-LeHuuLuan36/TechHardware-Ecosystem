@@ -442,7 +442,9 @@ async def rank_by_price(
     summary.product_count = len({r.product_id for r in rows})
     summary.sku_count = len(rows)
     if in_stock_only:
-        rows = [r for r in rows if (r.stock_qty or 0) > 0]
+        # A row whose stock is unconfirmed is kept: an unknown quantity
+        # is not proof that the variant is sold out.
+        rows = [r for r in rows if r.stock_qty is None or r.stock_qty > 0]
     priced = [r for r in rows if r.price_effective is not None and r.price_effective > 0]
     summary.scoped_count = len(rows)
     if not priced:

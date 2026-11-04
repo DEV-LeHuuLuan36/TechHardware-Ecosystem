@@ -425,6 +425,10 @@ def _variant_to_dict(v: VariantRow, *, image_url: Optional[str] = None) -> Dict[
     carries exactly ONE representative picture at the
     ``thumbnail`` field — binding the same bytes to each storage
     variant would render duplicate tiles in the admin-web grid.
+
+    An empty stock cell stays ``None``: a blank cell means TechStore
+    has not confirmed an inventory number, which is not the same as
+    zero units in stock.
     """
     out: Dict[str, Any] = {
         "variant_sku": _safe(v.sku),
@@ -432,7 +436,7 @@ def _variant_to_dict(v: VariantRow, *, image_url: Optional[str] = None) -> Dict[
         "color": _safe(v.color) or None,
         "region": _safe(v.region) or None,
         "price": float(v.list_price or 0.0),
-        "stock_qty": int(v.stock) if v.stock is not None else 0,
+        "stock_qty": int(v.stock) if v.stock is not None else None,
         "specs": {
             k: v
             for k, v in {

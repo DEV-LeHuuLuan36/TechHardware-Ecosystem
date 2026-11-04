@@ -12,13 +12,23 @@ import re
 from typing import Any, Dict, Optional
 
 _STORAGE_TAIL_RE = re.compile(
-    r"[\s,;:\-–]*\d+\s*(?:GB|TB)(?:\s*/\s*\d+\s*(?:GB|TB))?\s*$",
+    r"[\s,;:\-–]*"
+    r"(?:\d{1,4}\s*(?:GB|TB)\s*(?:[/,]\s*|\s+)?)?"
+    r"\d{1,4}\s*(?:GB|TB)\s*$",
     re.IGNORECASE,
 )
 
+_RAM_TOKEN_RE = re.compile(r"\b\d{1,4}\s*(?:GB|TB)\b", re.IGNORECASE)
+
 
 def base_product_name(name: Optional[str]) -> str:
-    """Return the product name without its trailing storage token."""
+    """Return the product name without its trailing capacity tokens.
+
+    The trailing capacity may be a plain storage ("256GB"), a compound
+    RAM/storage label ("12GB/256GB") or a RAM followed by a storage
+    ("8GB 256GB"), because the catalogue name is built from the
+    representative variant.
+    """
     text = str(name or "").strip()
     if not text:
         return ""
@@ -26,9 +36,29 @@ def base_product_name(name: Optional[str]) -> str:
     return stripped or text
 
 
+def _variant_ram(variant: Optional[Dict[str, Any]]) -> Optional[str]:
+    """Return the RAM of a variant row, if the row records one."""
+    if not variant:
+        return None
+    raw = variant.get("ram")
+    if raw:
+        text = str(raw).strip()
+        if text:
+            return text
+    specs = variant.get("specs")
+    if isinstance(specs, dict) and specs.get("ram"):
+        text = str(specs.get("ram")).strip()
+        if text:
+            return text
+    return None
+
+
 def variant_label(variant: Optional[Dict[str, Any]]) -> str:
-    """Return the "<storage> · <colour>" part of a variant label."""
+    """Return the "<ram> · <storage> · <colour>" part of a variant label."""
     bits = []
+    ram = _variant_ram(variant)
+    if ram and ram != "—":
+        bits.append(ram)
     storage = str((variant or {}).get("storage") or "").strip()
     color = str((variant or {}).get("color") or "").strip()
     if storage and storage != "—":
@@ -42,16 +72,23 @@ def variant_display_name(
     product: Optional[Dict[str, Any]],
     variant: Optional[Dict[str, Any]],
 ) -> str:
-    """Return "<product> — <storage> · <colour>" for one variant row.
+    """Return "<product> — <ram> · <storage> · <colour>" for one variant row.
 
-    The product part drops the storage token baked into the catalogue
-    name, so a 1TB SKU is never announced as "… 256GB".
+    The product part drops the capacity tokens baked into the catalogue
+    name, so a 1TB SKU is never announced as "… 256GB" and a 12GB RAM
+    row never inherits the 8GB of the name.
     """
     name = str((product or {}).get("name") or "").strip()
     base = base_product_name(name) or name
+    ram = _variant_ram(variant)
+    if ram:
+        # The RAM now lives in the label, so it must not appear twice.
+        base = _RAM_TOKEN_RE.sub(" ", base).strip(" ,;:-–")
     label = variant_label(variant)
     if not label:
-        return base
+        return base or name
+    if not base:
+        return label
     return f"{base} — {label}"
 
 

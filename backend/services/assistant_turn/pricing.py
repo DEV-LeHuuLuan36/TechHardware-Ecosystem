@@ -145,7 +145,8 @@ class LineQuote:
     combo_rule_id: Optional[str] = None
     is_discontinued: bool = False
     is_out_of_stock: bool = False
-    stock_qty: int = 0
+    #: ``None`` means no confirmed inventory number for this line.
+    stock_qty: Optional[int] = None
     line_total_vnd: int = 0
     notes: List[str] = field(default_factory=list)
 
@@ -325,11 +326,11 @@ async def compute_quote(
     line.line_total_vnd = int(line.unit_price_vnd) * int(req.qty)
 
     stock_qty = _stock_qty(variant)
-    line.stock_qty = int(stock_qty or 0)
-    if line.stock_qty > 0 and req.qty > line.stock_qty:
+    line.stock_qty = stock_qty
+    if stock_qty is not None and stock_qty > 0 and req.qty > stock_qty:
         line.is_out_of_stock = True
         line.notes.append(
-            f"Tồn kho {line.stock_qty}, yêu cầu {req.qty} — "
+            f"Tồn kho {stock_qty}, yêu cầu {req.qty} — "
             "đề xuất đặt trước hoặc giảm số lượng."
         )
 
@@ -430,13 +431,21 @@ def _base_list_price(
     return product.get("price") or 0
 
 
-def _stock_qty(variant: Optional[Dict[str, Any]]) -> int:
+def _stock_qty(variant: Optional[Dict[str, Any]]) -> Optional[int]:
+    """Return the confirmed inventory count, or ``None`` when unknown.
+
+    A catalogue row without a confirmed stock number keeps ``None`` so
+    the caller can say "chưa xác nhận" instead of claiming zero units.
+    """
     if not variant:
-        return 0
+        return None
+    raw = variant.get("stock_qty")
+    if raw is None:
+        return None
     try:
-        return int(variant.get("stock_qty") or 0)
+        return int(raw)
     except (TypeError, ValueError):
-        return 0
+        return None
 
 
 async def _combo_discount_for(
