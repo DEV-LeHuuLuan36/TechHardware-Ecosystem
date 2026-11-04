@@ -187,6 +187,65 @@ _DROPPED_TOPIC_RE = re.compile(
 )
 
 
+# Accessory category nouns carry no product identity: they must leave the
+# query before the model is extracted, otherwise "ốp lưng iPhone 18 Pro"
+# yields the model "lung iphone 18 pro".
+_ACCESSORY_CATEGORY_RE = re.compile(
+    r"\b(?:op\s*lung|op|lu?ng|dan\s*cuong\s*luc|dan\s*man\s*hinh|dan|"
+    r"pin\s*du\s*phong|phu\s*kien|tai\s*nghe|cu\s*sac|sac|cap|"
+    r"bao\s*da|day\s*deo|adapter)\b",
+    re.IGNORECASE,
+)
+
+# The question tail carries no product identity either.
+_ACCESSORY_QUESTION_TAIL_RE = re.compile(
+    r"\b(?:gia\s*bao\s*nhieu|bao\s*nhieu|nhieu|gia)\b.*$"
+    r"|\bcon\s*hang(?:\s*khong)?\b.*$"
+    r"|\b(?:kho|trong)\s*kho\b.*$",
+    re.IGNORECASE,
+)
+
+
+def _clean_accessory_query(norm: str) -> str:
+    """Strip the accessory category nouns and the question tail."""
+    text = _ACCESSORY_QUESTION_TAIL_RE.sub(" ", norm or "")
+    text = _ACCESSORY_CATEGORY_RE.sub(" ", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _brand_head(res: Resolution) -> str:
+    """Return the display head of the brand the user named.
+
+    An accessory for "iPhone 18 Pro" must be looked up under "iPhone", not
+    under the generic "Apple" the alias table resolves to.
+    """
+    alias = (res.raw_brand_token or "").strip().lower()
+    if alias == "iphone":
+        return "iPhone"
+    if alias == "ipad":
+        return "iPad"
+    return res.brand or ""
+
+
+# Model qualifiers are proper names and must keep their usual spelling
+# even though the query was lowercased and stripped of diacritics.
+_MODEL_QUALIFIER_CASE = {
+    "pro": "Pro",
+    "max": "Max",
+    "ultra": "Ultra",
+    "plus": "Plus",
+    "mini": "Mini",
+    "fe": "FE",
+    "magic": "Magic",
+}
+
+
+def _title_model_phrase(phrase: str) -> str:
+    """Restore the conventional spelling of a model qualifier."""
+    parts = str(phrase or "").split()
+    return " ".join(_MODEL_QUALIFIER_CASE.get(p.lower(), p) for p in parts)
+
+
 def strip_dropped_topics(query: str) -> str:
     """Remove accessory topics the user explicitly cancels ("không tìm sạc nữa").
 
@@ -283,26 +342,22 @@ def resolve_query(query: str) -> Resolution:
             tail_start = bm2.end()
             tail_text = norm[tail_start:].strip()
             tail_text = re.sub(r"^\s+", "", tail_text)
-            _alias = (res.raw_brand_token or "").strip().lower()
-            if _alias == "iphone":
-                _head = "iPhone"
-            elif _alias == "ipad":
-                _head = "iPad"
-            else:
-                _head = res.brand or ""
+            _head = _brand_head(res)
             sm = _SUFFIX_ONLY_RE.search(tail_text)
             gm = _GALAXY_MODEL_RE.search(tail_text)
             mm = _MODEL_TAIL_RE.match(tail_text)
             if gm and (not sm or gm.group("line").lower() != sm.group("line").lower()):
-                model_phrase = gm.group("line").strip()
+                model_phrase = _title_model_phrase(gm.group("line").strip())
                 res.model = model_phrase
                 res.product = f"{_head} {model_phrase}".strip()
             elif sm:
-                model_phrase = sm.group("line").strip()
+                model_phrase = _title_model_phrase(sm.group("line").strip())
                 res.model = model_phrase
                 res.product = f"{_head} {model_phrase}".strip()
             elif mm:
-                model_phrase = (mm.group("model") + mm.group("suffix")).strip()
+                model_phrase = _title_model_phrase(
+                    (mm.group("model") + mm.group("suffix")).strip()
+                )
                 res.model = model_phrase
                 res.product = f"{_head} {model_phrase}".strip()
             else:
@@ -310,17 +365,9 @@ def resolve_query(query: str) -> Resolution:
                 res.model = None
 
         if is_accessory and res.brand and not res.model:
-            accessory_kw = re.search(
-                r"\b(op|dan|cap|sac|adapter|tai\s*nghe|airpods|"
-                r"buds|bao\s*da|day\s*deo|cu\s*sac|dong\s*ho|"
-                r"phu\s*kien)\b",
-                norm,
-            )
             bm3 = _BRAND_RE.search(norm)
             tail = norm[bm3.end():] if bm3 else norm
             tail = tail.strip()
-            if accessory_kw and accessory_kw.start() < (bm3.start() if bm3 else 0):
-                tail = (norm[:accessory_kw.start()] + norm[accessory_kw.end():]).strip()
             tail = re.sub(
                 r"\b(d[ưu][ớo]i|tr[êe]n|kh[oô]ng\s*qu[áa]|t[ốo]i\s*đ[ạa]a|"
                 r"t[ầa]m|kho[ảa]ng|tri[ệe]u|tr|c[ủu]|"
@@ -331,9 +378,13 @@ def resolve_query(query: str) -> Resolution:
                 "",
                 tail,
             ).strip()
+            tail = _clean_accessory_query(tail)
             mm2 = _MODEL_TAIL_RE.match(tail)
             if mm2:
-                res.model = (mm2.group("model") + mm2.group("suffix")).strip()
+                model_phrase = _title_model_phrase(
+                    (mm2.group("model") + mm2.group("suffix")).strip()
+                )
+                res.model = f"{_brand_head(res)} {model_phrase}".strip()
             else:
                 res.model = tail or None
 

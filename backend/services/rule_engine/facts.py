@@ -300,15 +300,14 @@ async def _render_pricing_section(
             as_of=as_of,
             selected_variant=selected_variant,
         )
+        if not getattr(result, "product_name", None):
+            try:
+                result.product_name = str(prod.get("name") or "") or None
+            except Exception:
+                pass
         facts_out.extend(_pricing_result_to_facts(result))
         results_out.append(result)
     return facts_out, results_out
-
-
-def _pricing_result_to_facts(result: PricingResult) -> List[Fact]:
-
-
-    pass
 
 
 def _format_discount_line(result: PricingResult) -> str:
@@ -322,6 +321,16 @@ def _format_discount_line(result: PricingResult) -> str:
     else:
         range_clause = f"từ {mn} đến {mx} chiếc"
     return f"Chiết khấu {pct:g}% (áp dụng cho đơn {range_clause})"
+
+
+def _quoted_product_name(result: PricingResult) -> str:
+    """Quote the canonical product name of a pricing result.
+
+    A price line must name its product, otherwise the reader cannot tell
+    which number belongs to which model.
+    """
+    name = str(getattr(result, "product_name", None) or "").strip()
+    return f'"{name}"' if name else ""
 
 
 def _pricing_result_to_facts(result: PricingResult) -> List[Fact]:
@@ -370,9 +379,12 @@ def _pricing_result_to_facts(result: PricingResult) -> List[Fact]:
             label = " / ".join(label_parts)
             stock_str = f", còn {v_stock} máy" if v_stock is not None else ""
             price_kind = " (khuyến mãi)" if is_promo else ""
+            quoted_name = _quoted_product_name(result)
+            name_part = f"{quoted_name} " if quoted_name else ""
             facts_out.append(
                 Fact.make(
-                    f"Giá {label}{price_kind}: {_fmt_money(price_val)}/sp{stock_str}",
+                    f"Giá {name_part}{label}{price_kind}: "
+                    f"{_fmt_money(price_val)}/sp{stock_str}",
                     source_kind="product",
                     source_id=result.product_id,
                 )
@@ -430,8 +442,10 @@ def _pricing_result_to_facts(result: PricingResult) -> List[Fact]:
         return facts_out
 
     price_label = "Giá khuyến mãi" if result.price_list_promo else "Giá niêm yết"
+    quoted_name = _quoted_product_name(result)
+    name_part = f"{quoted_name} " if quoted_name else ""
     product_fact = Fact.make(
-        f"{price_label}: {_fmt_money(result.list_price)}/sp",
+        f"{price_label} {name_part}: {_fmt_money(result.list_price)}/sp",
         source_kind="product",
         source_id=result.product_id,
     )
@@ -448,7 +462,7 @@ def _pricing_result_to_facts(result: PricingResult) -> List[Fact]:
             label_parts.append(v_color)
         if label_parts:
             product_fact = Fact.make(
-                f"{price_label} ({'/'.join(label_parts)}): "
+                f"{price_label} {name_part}({'/'.join(label_parts)}): "
                 f"{_fmt_money(result.list_price)}/sp",
                 source_kind="product",
                 source_id=result.product_id,

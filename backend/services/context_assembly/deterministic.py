@@ -1254,6 +1254,25 @@ __all__ = [
 ]
 
 
+# Model qualifiers that must not be silently absorbed: an accessory for
+# "iPhone 18 Pro" is not an accessory for "iPhone 18 Pro Max".
+_MODEL_QUALIFIERS = ("max", "plus", "ultra", "mini", "fe", "pro")
+
+
+def _accessory_matches_model(product_name: str, model: str) -> bool:
+    """True when ``product_name`` names exactly the requested model.
+
+    A plain substring test lets "iPhone 18 Pro" match "iPhone 18 Pro Max",
+    so the model phrase must not be followed by another qualifier.
+    """
+    name = str(product_name or "").lower()
+    wanted = str(model or "").lower().strip()
+    if not wanted:
+        return True
+    boundary = r"(?!\s*(?:" + "|".join(_MODEL_QUALIFIERS) + r")\b)"
+    return bool(re.search(re.escape(wanted) + boundary, name))
+
+
 async def specific_accessory_for_model(
     *,
     accessory_type: str,
@@ -1293,6 +1312,8 @@ async def specific_accessory_for_model(
     matches: List[Dict[str, Any]] = []
     async for p in db["products"].find(q).sort("name", 1):
         if accessory_type and accessory_type.lower() not in p.get("name", "").lower():
+            continue
+        if not _accessory_matches_model(p.get("name") or "", model):
             continue
         if budget_min or budget_max:
             in_range = False

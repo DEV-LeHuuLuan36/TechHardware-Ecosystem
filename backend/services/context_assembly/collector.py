@@ -740,6 +740,7 @@ async def collect(
         from services.product_search import (
             _haystack_fields,
             _score_doc,
+            filter_relevant_candidates,
             tokenize,
         )
 
@@ -756,6 +757,7 @@ async def collect(
             return (score, _match_score(p))
 
         unique.sort(key=_rank_key, reverse=True)
+        unique = filter_relevant_candidates(unique, search_tokens, keep=15)
         price_rows = await load_effective_price_rows(
             session_id=current_session_id,
             products=unique,

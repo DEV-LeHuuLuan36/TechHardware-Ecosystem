@@ -878,6 +878,204 @@ def _candidate_model_families(build: Any) -> list[str]:
             seen.add(title)
     return names
 
+# Model qualifiers that make one product line a different one: an answer
+# that names "iPhone 18 Pro" must not be accepted for "iPhone 18 Pro Max".
+_MODEL_QUALIFIER_TAIL_RE = re.compile(
+    r"^(?:max|plus|ultra|mini|fe|pro|titanium)\b",
+    re.IGNORECASE,
+)
+
+# The RAM token is the one spec the catalogue title may carry and the
+# answer may leave out without naming a different product.
+_RAM_TOKEN_RE = re.compile(r"^\d{1,3}gb$", re.IGNORECASE)
+
+
+def _identity_tokens(text: str) -> list[str]:
+    """Split a name into identity tokens, dropping the capacity tokens.
+
+    Capacity does not change the product identity, so "256GB" is left out
+    of the comparison between an answer and a catalogue title.
+    """
+    words = _strip_diacritics(_normalize_ws(text).lower()).split()
+    return [w for w in words if not _RAM_TOKEN_RE.match(w)]
+
+
+# A phrase without a model number names a product family rather than
+# one product ("các mẫu iPhone Pro Max"). Such a phrase is legitimate
+# when the catalogue holds several members of that family.
+_NO_MODEL_NUMBER_RE = re.compile(r"\d")
+_MODEL_NUMBER_TOKEN_RE = re.compile(r"^\d{1,3}[a-z]?$")
+
+
+def _family_tokens(text: str) -> list[str]:
+    """Split a name into family tokens, dropping numbers and capacity."""
+    out: list[str] = []
+    for w in _identity_tokens(text):
+        if _MODEL_NUMBER_TOKEN_RE.match(w):
+            continue
+        out.append(w)
+    return out
+
+
+def _family_covers(family: list[str], title: str) -> bool:
+    """True when ``title`` belongs to the named product family."""
+    t_tokens = _family_tokens(title)
+    size = len(family)
+    if size == 0 or len(t_tokens) < size:
+        return False
+    for i in range(len(t_tokens) - size + 1):
+        if t_tokens[i : i + size] != family:
+            continue
+        rest = t_tokens[i + size:]
+        if rest and _MODEL_QUALIFIER_TAIL_RE.match(rest[0]):
+            continue
+        return True
+    return False
+
+
+def _phrase_is_family_reference(
+    phrase: str,
+    valid_norm: dict[str, str],
+) -> bool:
+    """True when ``phrase`` names a family that the R-set covers.
+
+    "các mẫu iPhone Pro Max" is not a hallucination when the R-set holds
+    several members of that family.
+    """
+    if _NO_MODEL_NUMBER_RE.search(phrase):
+        return False
+    family = _family_tokens(phrase)
+    if len(family) < 2:
+        return False
+    members = [v for v in valid_norm.values() if _family_covers(family, v)]
+    return len(members) >= 2
+
+
+def _phrase_covered_by_title(phrase: str, title: str) -> bool:
+    """True when ``phrase`` names the product that ``title`` describes.
+
+    A contiguous match inside the title counts, but a qualifier the answer
+    did not name may not be absorbed ("iPhone 18 Pro" != "iPhone 18 Pro Max").
+    """
+    p_words = _identity_tokens(phrase)
+    t_words = _identity_tokens(title)
+    if not p_words or not t_words:
+        return False
+    size = len(p_words)
+    for i in range(len(t_words) - size + 1):
+        if t_words[i : i + size] != p_words:
+            continue
+        if size == len(t_words):
+            return True
+        # The title continues after the phrase: the next word must not
+        # be a model qualifier the answer did not name.
+        rest = t_words[i + size:]
+        if _MODEL_QUALIFIER_TAIL_RE.match(rest[0]):
+            continue
+        return True
+    return False
+
+
+# The catalogue title may end on a connector the answer dropped
+# ("Apple AirPods Pro 3 2025 USB-C" -> "AirPods Pro 3 2025 USB").
+# A trailing connector is not part of the product identity.
+_TITLE_TAIL_CONNECTORS = {
+    "usb", "c", "type", "c2", "lightning", "adapter", "dong",
+}
+
+
+def _connector_tokens(words: list[str]) -> list[str]:
+    """Reduce a connector compound to its head ("USB-C" -> "USB")."""
+    out: list[str] = []
+    for w in words:
+        if "-" in w:
+            head = w.split("-", 1)[0]
+            if head in _TITLE_TAIL_CONNECTORS:
+                out.append(head)
+                continue
+        out.append(w)
+    return out
+
+
+def _phrase_covered_by_title_loose(phrase: str, title: str) -> bool:
+    """Like :func:`_phrase_covered_by_title` but tolerates a dropped tail.
+
+    The phrase may cover the title except for trailing connector
+    words that carry no product identity.
+    """
+    if _phrase_covered_by_title(phrase, title):
+        return True
+    p_words = _connector_tokens(_identity_tokens(phrase))
+    t_words = _connector_tokens(_identity_tokens(title))
+    if not p_words or len(t_words) < len(p_words):
+        return False
+    size = len(p_words)
+    for i in range(len(t_words) - size + 1):
+        if t_words[i : i + size] != p_words:
+            continue
+        rest = t_words[i + size:]
+        if not rest:
+            return True
+        if _MODEL_QUALIFIER_TAIL_RE.match(rest[0]):
+            continue
+        return True
+    return False
+
+
+# A clause that states the catalogue has no such item names a product
+# on purpose: the name must not be read as a claim.
+_NEGATIVE_CLAUSE_RE = re.compile(
+    r"(?:chua\s+co|khong\s+co|khong\s+tim\s+thay|khong\s+co\s+san|"
+    r"khong\s+co\s+trong|khong\s+ton\s+tai|het\s+hang|khong\s+ban|"
+    r"chua\s+ban|khong\s+dung\s+cho|khong\s+hop\s+le)",
+    re.IGNORECASE,
+)
+
+# A remark about the answer itself ("Tôi hy vọng câu trả lời này sẽ
+# giúp khách hàng hiểu rõ hơn về ...") names the product but claims
+# nothing about it.
+_META_REMARK_RE = re.compile(
+    r"(?:toi\s+hy\s+vong|hy\s+vong\s+cai\s+tra\s+loi|"
+    r"giup\s+khach\s+hang\s+hieu\s+ro\s+hon|"
+    r"toi\s+hy\s+vong\s+cai\s+tra\s+loi\s+nay|"
+    r"thong\s+tin\s+do\s+da\s+duoc\s+dong\s+b)\b",
+    re.IGNORECASE,
+)
+
+
+def _sentence_is_negative(sentence: str) -> bool:
+    """True when the clause denies the existence of the product."""
+    return bool(_NEGATIVE_CLAUSE_RE.search(_strip_diacritics(sentence)))
+
+
+def _sentence_is_meta_remark(sentence: str) -> bool:
+    """True when the clause only comments on the answer itself."""
+    return bool(_META_REMARK_RE.search(_strip_diacritics(sentence)))
+
+
+def _phrase_in_negative_sentence(answer: str, phrase: str) -> bool:
+    """True when ``phrase`` only appears in a denial of the product.
+
+    "Hiện chưa có ốp dành cho iPhone 18 Pro trong danh mục" names
+    iPhone 18 Pro to say it is unavailable, which is not a claim that
+    the product exists. A name that also appears in a positive clause
+    is a real claim and stays subject to the check.
+    """
+    p_norm = _strip_diacritics(phrase).lower()
+    if not p_norm:
+        return False
+    clauses = [
+        c for c in re.split(r"(?<=[.!?\n;,])\s*", answer or "")
+        if p_norm in _strip_diacritics(c).lower()
+    ]
+    if not clauses:
+        return False
+    return all(
+        _sentence_is_negative(c) or _sentence_is_meta_remark(c)
+        for c in clauses
+    )
+
+
 def _detect_hallucinated_products(
     answer: str,
     build: Any,
@@ -928,6 +1126,15 @@ def _detect_hallucinated_products(
             v_norm.startswith(phrase_norm + " ") for v_norm in valid_norm
         ):
             continue
+        if len(phrase_norm.split()) >= 2 and any(
+            _phrase_covered_by_title_loose(phrase, title)
+            for title in valid_norm.values()
+        ):
+            continue
+        if _phrase_in_negative_sentence(answer, phrase):
+            continue
+        if _phrase_is_family_reference(phrase, valid_norm):
+            continue
         head = phrase_norm.split()[0]
         if head in _NOISE_TOKENS:
             accepted = False
@@ -951,6 +1158,7 @@ def _detect_hallucinated_products(
             )
         )
     return flagged
+
 
 def _extract_product_phrases(text: str) -> list[str]:
     """Find product-name-looking phrases inside a free-form answer.

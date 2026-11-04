@@ -140,6 +140,7 @@ class PricingResult:
                                                                          
                                                       
     all_variants: List[Dict[str, Any]] = field(default_factory=list)
+    product_name: Optional[str] = None
 
 
                                
@@ -249,6 +250,7 @@ async def compute_pricing(
         data_error=data_error,
         selected_variant=resolved_variant,
         all_variants=result_all_variants,
+        product_name=str(product.get("name") or "") or None,
     )
 
     if product.get('status') == 'Discontinued':

@@ -177,6 +177,90 @@ def _is_filler(token: str) -> bool:
     return t in {(_strip_diacritics(w)) for w in FILLER_WORDS}
 
 
+def _filler_phrases() -> List[Tuple[str, ...]]:
+    """Multi-token filler phrases from ``FILLER_WORDS``, longest first.
+
+    Phrases must be stripped before single words, otherwise a fragment
+    such as ``"bao"`` of ``"bao nhieu"`` survives as a required token.
+    """
+    phrases = [
+        tuple(_strip_diacritics(w).split())
+        for w in FILLER_WORDS
+        if len(w.split()) > 1
+    ]
+    return sorted(phrases, key=len, reverse=True)
+
+
+_MULTI_WORD_FILLERS = _filler_phrases()
+
+# Words that only appear inside a multi-token filler phrase. A fragment is
+# dropped only when the remaining words of its phrase are present as well,
+# so a mangled phrase such as ``"bao 256 nhieu"`` does not leave a
+# mandatory ``"bao"`` token behind.
+_FILLER_FRAGMENT_PHRASES: Dict[str, Tuple[str, ...]] = {
+    word: phrase
+    for phrase in _MULTI_WORD_FILLERS
+    for word in phrase
+}
+
+
+def _strip_filler_phrases(tokens: List[str]) -> Tuple[List[str], List[str]]:
+    """Remove multi-token filler phrases from a token list.
+
+    Phrases must be stripped before single words, otherwise a fragment such
+    as ``"bao"`` of ``"bao nhieu"`` survives as a required token.
+    """
+    kept: List[str] = []
+    fillers: List[str] = []
+    i = 0
+    n = len(tokens)
+    while i < n:
+        matched = False
+        for phrase in _MULTI_WORD_FILLERS:
+            size = len(phrase)
+            if i + size > n:
+                continue
+            window = tuple(
+                _strip_diacritics(t.lower()) for t in tokens[i : i + size]
+            )
+            if window == phrase:
+                fillers.extend(tokens[i : i + size])
+                i += size
+                matched = True
+                break
+        if matched:
+            continue
+        kept.append(tokens[i])
+        i += 1
+    return kept, fillers
+
+
+def _strip_mangled_fragments(
+    tokens: List[str], fillers: List[str]
+) -> Tuple[List[str], List[str]]:
+    """Drop leftover fragments of a filler phrase whose siblings are present.
+
+    ``"bao 256 nhieu"`` keeps ``"bao"`` after phrase stripping because the
+    phrase is broken by the storage token.
+    """
+    if not tokens:
+        return tokens, fillers
+    normalized = {_strip_diacritics(t.lower()) for t in tokens}
+    kept: List[str] = []
+    for token in tokens:
+        key = _strip_diacritics(token.lower())
+        phrase = _FILLER_FRAGMENT_PHRASES.get(key)
+        if phrase is not None and key not in {
+            _strip_diacritics(f) for f in FILLER_WORDS
+        }:
+            siblings = {w for w in phrase if w != key}
+            if siblings & normalized:
+                fillers.append(token)
+                continue
+        kept.append(token)
+    return kept, fillers
+
+
 def tokenize(query: str) -> SearchTokens:
     """Full tokenisation pipeline used by the matcher.
 
@@ -202,13 +286,16 @@ def tokenize(query: str) -> SearchTokens:
     for t in pre:
         expanded_pre.extend(_split_letters_and_numbers(t))
     pre = [p for p in expanded_pre if p]
-    fillers: List[str] = []
+    pre, phrase_fillers = _strip_filler_phrases(pre)
+    fillers: List[str] = list(phrase_fillers)
     kept: List[str] = []
     for t in pre:
         if _is_filler(t):
             fillers.append(t)
         else:
             kept.append(t)
+    kept, frag_fillers = _strip_mangled_fragments(kept, fillers)
+    fillers.extend(frag_fillers)
     expanded: List[str] = []
     storages: List[str] = []
     colors: List[str] = []
@@ -567,6 +654,93 @@ def _doc_matches_all_tokens(
     return True
 
 
+def _doc_words(doc: Dict[str, Any]) -> List[List[str]]:
+    """Return the normalised word lists a query phrase may match."""
+    out: List[List[str]] = []
+    for _name, norm in _haystack_fields(doc):
+        words = norm.split()
+        if words:
+            out.append(words)
+    return out
+
+
+def _longest_phrase_hit(
+    doc: Dict[str, Any],
+    phrases: Sequence[Sequence[str]],
+) -> int:
+    """Return the length of the longest query phrase found in ``doc``."""
+    best = 0
+    words_list = _doc_words(doc)
+    if not words_list:
+        return 0
+    for phrase in phrases:
+        size = len(phrase)
+        if size <= best:
+            continue
+        for words in words_list:
+            for i in range(len(words) - size + 1):
+                if words[i : i + size] == list(phrase):
+                    best = size
+                    break
+            if best >= size:
+                break
+    return best
+
+
+def _query_phrases(tokens: SearchTokens) -> List[List[str]]:
+    """Return every contiguous phrase of two or more query tokens."""
+    expanded = [_strip_diacritics(t.lower()) for t in tokens.expanded_tokens]
+    phrases: List[List[str]] = []
+    size = len(expanded)
+    for length in range(size, 1, -1):
+        for i in range(size - length + 1):
+            phrases.append(expanded[i : i + length])
+    return phrases
+
+
+def filter_relevant_candidates(
+    docs: Sequence[Dict[str, Any]],
+    tokens: SearchTokens,
+    *,
+    keep: int = 15,
+) -> List[Dict[str, Any]]:
+    """Drop candidates that only match loose, non-distinctive tokens.
+
+    A candidate survives when it carries the longest query phrase any
+    candidate carries; when no candidate carries a two-token phrase, every
+    candidate covering the distinctive tokens survives.
+    """
+    if not docs:
+        return []
+
+    phrases = _query_phrases(tokens)
+    hits = [(_longest_phrase_hit(doc, phrases), doc) for doc in docs]
+    best = max((h for h, _doc in hits), default=0)
+
+    if best >= 2:
+        kept = [doc for h, doc in hits if h >= best]
+        return kept[:keep]
+
+    expanded = [_strip_diacritics(t.lower()) for t in tokens.expanded_tokens]
+    distinctive = [t for t in expanded if len(t) >= 4 and t not in _LOOSE_TOKENS]
+    if not distinctive:
+        return list(docs)[:keep]
+
+    kept = [
+        doc for doc in docs
+        if all(_token_in_doc(t, _haystack_fields(doc)) for t in distinctive)
+    ]
+    return kept[:keep]
+
+
+# Model qualifiers and colour words carry no product identity: they match
+# dozens of catalogue rows and must not decide which rows are relevant.
+_LOOSE_TOKENS = frozenset({
+    "pro", "max", "plus", "ultra", "mini", "fe", "new", "se", "den",
+    "trang", "xanh", "bac", "vang", "tim", "hong", "titan", "xam", "do",
+})
+
+
 
 
 async def search_products(
@@ -647,6 +821,7 @@ __all__ = [
     "SearchTokens",
     "SearchHit",
     "SearchResult",
+    "filter_relevant_candidates",
     "tokenize",
     "search_products",
 ]
