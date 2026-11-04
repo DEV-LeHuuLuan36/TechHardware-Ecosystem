@@ -1,6 +1,6 @@
 # Bàn giao — Chuẩn hóa cơ chế hội thoại & kiểm tra 100 SKU
 
-**Base:** `4fc1ebb` · **Phiên catalogue:** #11 (`PB-20261105-023024-0011`, status `Current`)
+**Base:** `2e1a2e9` · **Phiên catalogue:** #11 (`PB-20261105-023024-0011`, status `Current`)
 **Nguồn dữ liệu:** `test_data/TechStore_100_SKU_noi_dung_doan_van.docx`
 
 ---
@@ -127,6 +127,10 @@ Phạm vi: 100 SKU resolve đúng dòng của mình · 6 nhóm nhiều biến th
 biến thể · thuộc tính thiếu bị từ chối chứ không lưu · tồn kho trống ≠ 0 ·
 câu hỏi đếm số lượng ≠ câu hỏi giá · câu trả lời không bị bọc dấu nháy.
 
+Hai bộ kiểm tra offline bổ sung cho commit `2e1a2e9` (đã xoá sau khi chạy, không
+đưa vào repo): 9 case hội thoại dương/âm trên R-set thật và 9 case chặn
+false-positive của validator — tất cả `FAILURES: 0`.
+
 ---
 
 ## 5. Kiểm chứng live (LLM thật, backend đang chạy)
@@ -154,6 +158,20 @@ A: Samsung Galaxy S26 Ultra 5G — 256GB · Đen Classic được bảo hành
 Không có giá trị nào bị bịa: giá lấy từ `price_lists` phiên #11, tồn kho nói
 "chưa xác nhận" vì DOCX để trống, bảo hành lấy từ `warranty_months`.
 
+### 8 kịch bản live sau commit `2e1a2e9`
+
+| Câu hỏi | Kết quả | Outcome |
+|---|---|---|
+| `tai nghe AirPods Pro giá bao nhiêu?` | `6.790.000đ/sp` | `OK` |
+| `Samsung Galaxy S26 Ultra 256GB` (3 lượt) | `40.990.000đ/chiếc` | `OK` |
+| `sạc nhanh Apple 20W giá bao nhiêu?` | `890.000đ/chiếc` | `OK` |
+| `ốp lưng iPhone 18 Pro Max` | `1.499.000đ/chiếc` | `CORRECTED` |
+| `ốp lưng iPhone 18 Pro` (lượt tiếp theo) | `"Hiện chưa có ốp dành cho iPhone 18 Pro trong danh mục."` | `OK` |
+| `HONOR 600 giá bao nhiêu?` | `17.990.000đ/chiếc` | `OK` |
+
+Các câu trả lời trước đây bị validator gắn cờ `hallucinated_product` sai (ví dụ
+tên bị rút gọn, mệnh đề phủ định) nay đã qua đúng.
+
 ---
 
 ## 6. File đã sửa
@@ -164,21 +182,67 @@ Không có giá trị nào bị bịa: giá lấy từ `price_lists` phiên #11,
 | `backend/services/assistant_turn/variant_resolution.py` | `match_capacities()`, `resolve_variant()`, `resolve_turn_attributes()` |
 | `backend/services/context_assembly/extractor.py` | tách RAM, `_COUNT_ASK_RE`, giữ `IntentKind` |
 | `backend/services/conversation_state.py` | override có cấu trúc thay cho nối state vào câu |
-| `backend/services/context_assembly/deterministic.py` | `variant_stock()`, `_quantity_discount_hint()` |
+| `backend/services/context_assembly/deterministic.py` | `variant_stock()`, `_quantity_discount_hint()`, `_accessory_matches_model()` |
+| `backend/services/context_assembly/product_resolver.py` | loại danh từ phụ kiện, giữ định dạng model, `_brand_head()` |
+| `backend/services/context_assembly/collector.py` | lọc ứng viên không liên quan trước khi dựng R-block |
+| `backend/services/product_search.py` | `filter_relevant_candidates()`, loại filler nhiều từ |
 | `backend/api/v1/assistant.py` | nhánh `_stock_only`, gỡ câu KM hardcode |
-| `backend/services/answer_validator.py` | `_unwrap_wrapping_quotes()`, sửa regex scrub |
+| `backend/services/answer_validator.py` | `_unwrap_wrapping_quotes()`, sửa regex scrub, nới kiểm tra hallucination |
 | `backend/services/content_consult.py` | `_unwrap_quoted_script()` bỏ quote bao cả kịch bản |
 | `backend/services/docx_versions/apply.py` | tồn kho trống → `None` |
 | `backend/services/docx_versions/reader.py` | đọc RAM / cửa sổ ngày KM |
 | `backend/services/docx_versions/service.py` | áp phiên idempotent |
 | `backend/services/product_display.py` | tên hiển thị thống nhất |
+| `backend/services/rule_engine/facts.py`, `pricing.py` | dòng giá luôn mang tên sản phẩm |
 | `backend/services/catalog_query.py`, `backend/repositories/products.py`, `backend/schemas/__init__.py` | lọc sản phẩm theo phiên, `stock_qty` nullable |
 | `backend/services/assistant_turn/pricing.py`, `backend/services/streaming_validator.py` | giá hiệu lực, kiểm tra streaming |
 | `backend/tests/test_100sku_dialogue_regression.py` | bộ test offline 100 SKU |
 
 ---
 
-## 7. Hướng dẫn cho Anti chạy trên môi trường cô lập
+## 7. Nới kiểm tra hallucination (commit `2e1a2e9`)
+
+Validator báo nhầm "hallucinated product" trên các câu trả lời hợp lệ. Bốn
+nguyên nhân đã sửa trong `services/answer_validator.py`:
+
+| Triệu chứng | Nguyên nhân | Sửa |
+|---|---|---|
+| `"AirPods Pro"` bị gọi là bịa khi catalogue là `"Apple AirPods Pro 3 2025 USB-C"` | so khớp bằng `startswith`, tiền tố `"Apple"` làm hỏng | `_phrase_covered_by_title()` — khớp dãy token liên tiếp trong tên catalogue |
+| `"AirPods Pro 3 2025 USB"` bị gọi là bịa | tên catalogue kết thúc bằng `"USB-C"`, câu trả lời bỏ `-C` | `_phrase_covered_by_title_loose()` + `_connector_tokens()` |
+| `"iPhone 18 Pro"` bị gọi là bịa trong câu `"Hiện chưa có ốp dành cho iPhone 18 Pro trong danh mục"` | câu phủ định vẫn chứa tên sản phẩm | `_phrase_in_negative_sentence()` — bỏ qua mệnh đề phủ định và mệnh đề meta |
+| `"Samsung Galaxy S26 Ultra 256GB"` bị gọi là bịa | catalogue ghi `"... 5G 12GB 256GB"`, token dung lượng lệch | `_identity_tokens()` — bỏ token `xxGB` khi so sánh danh tính |
+
+Ngoài ra `_phrase_is_family_reference()` chấp nhận câu nhắc tới họ sản phẩm khi
+R-set có từ 2 thành viên trở lên (ví dụ `"các mẫu iPhone Pro Max"`).
+
+**Nới phải có ranh giới:** cụm `"iPhone 18 Pro"` vẫn bị gọi là bịa với catalogue
+chỉ có `"iPhone 18 Pro Max"` — qualifier mà câu trả lời không nêu không được hấp thụ.
+
+## 8. Làm rõ câu hỏi phụ kiện (commit `2e1a2e9`)
+
+`services/context_assembly/product_resolver.py`:
+
+- `_clean_accessory_query()` loại danh từ phụ kiện (`ốp lưng`, `cáp`, `sạc`, …) và
+  đuôi câu hỏi (`giá bao nhiêu`, `còn hàng không`) trước khi trích xuất model —
+  trước đó `"ốp lưng iPhone 18 Pro"` ra model `"lung iphone 18 pro"`.
+- `_title_model_phrase()` giữ đúng chữ hoa của model qualifier (`Pro`, `Max`,
+  `Ultra`, `Plus`, `Mini`, `FE`) sau khi chuẩn hóa lowercase + bỏ dấu.
+- `_brand_head()` tra phụ kiện dưới nhãn `"iPhone"` / `"iPad"`, không phải `"Apple"`.
+
+`services/context_assembly/deterministic.py` — `_accessory_matches_model()` chặn
+trường hợp phụ kiện `"iPhone 18 Pro"` bị khớp với `"iPhone 18 Pro Max"`.
+
+`services/product_search.py` — `filter_relevant_candidates()` loại ứng viên chỉ
+khớp bằng token không phân biệt (`Pro`, `Max`, tên màu), vì collector hợp nhất
+kết quả nhiều lần tìm kiếm nên R-block bị dồn nhiều dòng không liên quan.
+
+`services/rule_engine/facts.py` + `pricing.py` — dòng giá giờ mang tên sản phẩm
+(`Giá "Samsung Galaxy S26 Ultra 5G" ...`) để người đọc biết số tiền thuộc sản
+phẩm nào và để validator giới hạn F-block theo đúng một sản phẩm.
+
+---
+
+## 9. Hướng dẫn cho Anti chạy trên môi trường cô lập
 
 ```powershell
 cd D:\DoAn\TechHardware-Ecosystem\backend
