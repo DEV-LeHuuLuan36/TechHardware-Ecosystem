@@ -284,10 +284,16 @@ export const assistantAPI = {
       clearStall();
       stallTimer = setTimeout(() => {
         stalled = true;
+        // cancel() rejects when the body is already errored; swallow it
+        // so the aborted turn never surfaces as an unhandled rejection.
+        reader.cancel().catch(() => {});
+        // Abort as well: cancelling the reader alone can leave the
+        // connection half-open, so the backend would keep holding the
+        // Ollama lock and the user's queue slot for the old turn.
         try {
-          reader.cancel();
+          controller.abort();
         } catch {
-          // The reader may already be closed — the rejection below still fires.
+          // Already aborted — nothing to release.
         }
       }, ASSISTANT_STREAM_STALL_MS);
     };
@@ -365,20 +371,19 @@ export const assistantAPI = {
         // clean end-of-stream; report it as a stall either way.
         if (!stalled) throw err;
       }
+      // A complete answer wins over the watchdog: if the final frame
+      // landed in the same tick the timer fired, the turn is done.
+      if (out) return out;
       if (stalled) {
         const err: any = new Error('Assistant stream stalled.');
         err.code = 'ERR_STREAM_STALLED';
         err.retryable = true;
         throw err;
       }
-      if (!out) throw new Error('Assistant stream closed without a final response.');
-      return out;
+      throw new Error('Assistant stream closed without a final response.');
     } finally {
       clearStall();
-      try {
-        reader.cancel();
-      } catch {
-      }
+      reader.cancel().catch(() => {});
     }
   },
   getCitations: (messageId: string) =>
