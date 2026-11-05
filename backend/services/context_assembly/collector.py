@@ -263,6 +263,34 @@ def _infer_target_category_id(query: str) -> Optional[str]:
     return None
 
 
+async def _category_ids_for_keyword(keyword: str) -> List[str]:
+    """Return the category ids whose name matches ``keyword``.
+
+    A query like "điện thoại dưới 10 triệu" names a CATEGORY, not a
+    product, so searching the product names finds nothing. Resolving
+    the word to its category lets the collector list that category.
+    """
+    kw = _strip_diacritics(str(keyword or "").strip().lower())
+    if not kw or kw.isdigit():
+        return []
+    try:
+        from core.database import get_database
+
+        db = get_database()
+        out: List[str] = []
+        async for cat in db["categories"].find({}).limit(200):
+            name = _strip_diacritics(str(cat.get("name") or "").strip().lower())
+            if not name:
+                continue
+            if name == kw or kw in name or name in kw:
+                cid = str(cat.get("_id") or "")
+                if cid:
+                    out.append(cid)
+        return out
+    except Exception:
+        return []
+
+
 def _resolve_variant_sku(
     product: Dict[str, Any],
     *,
@@ -695,6 +723,9 @@ async def collect(
     keywords = product_keywords_hint or entities.product_keywords or []
     products: List[Dict[str, Any]] = []
     price_rows: Dict[str, Dict[str, Any]] = {}
+    # Product ids reached through a CATEGORY word ("điện thoại"). They
+    # must survive the token filter: no product name contains the word.
+    category_matched_ids: Set[str] = set()
     if keywords:
         for kw in keywords[:10]:
             rows, _ = await product_repo.search_and_filter(
@@ -703,6 +734,19 @@ async def collect(
                 session_id=current_session_id,
             )
             products.extend(rows)
+            # The word may name a category, which no product name
+            # contains, so the category is searched as well.
+            for cat_id in await _category_ids_for_keyword(kw):
+                rows, _ = await product_repo.search_and_filter(
+                    category_id=cat_id, limit=40, in_stock_only=False,
+                    session_filter=("current" if current_session_id else None),
+                    session_id=current_session_id,
+                )
+                for row in rows:
+                    category_matched_ids.add(
+                        str(row.get("id") or row.get("_id") or "")
+                    )
+                products.extend(rows)
         seen = set()
         unique = []
         for prod in products:
@@ -757,7 +801,17 @@ async def collect(
             return (score, _match_score(p))
 
         unique.sort(key=_rank_key, reverse=True)
+        pre_filter = list(unique)
         unique = filter_relevant_candidates(unique, search_tokens, keep=15)
+        if category_matched_ids:
+            # A product found through its category has no name token to
+            # match, so the relevance filter would drop it.
+            kept_ids = {str(p.get("id") or p.get("_id") or "") for p in unique}
+            for p in pre_filter:
+                pid = str(p.get("id") or p.get("_id") or "")
+                if pid in category_matched_ids and pid not in kept_ids:
+                    unique.append(p)
+                    kept_ids.add(pid)
         price_rows = await load_effective_price_rows(
             session_id=current_session_id,
             products=unique,

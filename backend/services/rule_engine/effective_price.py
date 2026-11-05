@@ -95,15 +95,18 @@ def row_is_in_window(
 ) -> bool:
     """True when the row's effective window covers ``as_of``.
 
-    The window is half-open in practice: a row is live from
-    ``effective_from`` (inclusive) until ``effective_to`` (exclusive),
-    which is the same rule the repository applies in its query.
+    The window is half-open: a row is live from ``effective_from``
+    (inclusive) until ``effective_to`` (exclusive). A row without a
+    start date declares no window at all, so it never asserts an active
+    promotion — the same rule the repository applies in its query.
     """
     if not isinstance(row, dict):
         return False
     start = _aware(row.get("effective_from"))
     end = _aware(row.get("effective_to"))
-    if start is not None and as_of < start:
+    if start is None:
+        return False
+    if as_of < start:
         return False
     if end is not None and as_of >= end:
         return False

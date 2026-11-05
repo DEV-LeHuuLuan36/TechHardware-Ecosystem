@@ -141,6 +141,29 @@ _GALAXY_MODEL_RE = re.compile(
     re.IGNORECASE,
 )
 
+# A model line the user types without its brand ("Galaxy S26 Ultra",
+# "AirPods Pro", "iPhone 18 Pro"). The line alone identifies the
+# product, so the resolver must recognise it even when no brand token
+# appears in the query.
+_BRANDLESS_LINE_RE = re.compile(
+    r"(?P<line>"
+    r"iPhone\s+\d{1,2}(?:\s+(?:Pro\s+Max|Pro|Max|Plus|Air|e))?"
+    r"|iPad\s+(?:Pro|Air|\d{1,2})?"
+    r"|Galaxy\s+(?:S|A|Z)\d{1,2}(?:\s+(?:Ultra|Plus|FE))?"
+    r"|Galaxy\s+Watch\s+\d{1,2}"
+    r"|Galaxy\s+Buds\d*(?:\s+Pro)?"
+    r"|AirPods(?:\s+Pro)?(?:\s+\d)?"
+    r"|Redmi\s+Note\s+\d+(?:\s+Pro\s+Plus|\s+Pro)?"
+    r"|Reno\s*\d+(?:\s+Pro)?"
+    r"|Magic\s+V\d"
+    r"|Find\s+X\d+(?:\s+Ultra)?"
+    r"|Find\s+N\d+"
+    r"|Watch\s+\d{1,2}"
+    r"|Buds\d*(?:\s+Pro)?"
+    r")",
+    re.IGNORECASE,
+)
+
 
 
 _QUESTION_TAIL_RE = re.compile(
@@ -239,11 +262,41 @@ _MODEL_QUALIFIER_CASE = {
     "magic": "Magic",
 }
 
+# Model lines that are proper names and must keep their usual spelling
+# even when the query was lowercased and stripped of diacritics.
+_MODEL_LINE_CASE = {
+    "iphone": "iPhone",
+    "ipad": "iPad",
+    "galaxy": "Galaxy",
+    "airpods": "AirPods",
+    "buds": "Buds",
+    "redmi": "Redmi",
+    "note": "Note",
+    "reno": "Reno",
+    "find": "Find",
+    "watch": "Watch",
+    "magic": "Magic",
+    "pro": "Pro",
+    "max": "Max",
+    "ultra": "Ultra",
+    "plus": "Plus",
+    "mini": "Mini",
+    "fe": "FE",
+    "air": "Air",
+    "e": "e",
+}
+
 
 def _title_model_phrase(phrase: str) -> str:
     """Restore the conventional spelling of a model qualifier."""
     parts = str(phrase or "").split()
     return " ".join(_MODEL_QUALIFIER_CASE.get(p.lower(), p) for p in parts)
+
+
+def _model_line_phrase(phrase: str) -> str:
+    """Restore the conventional spelling of a whole model line."""
+    parts = str(phrase or "").split()
+    return " ".join(_MODEL_LINE_CASE.get(p.lower(), p) for p in parts)
 
 
 def strip_dropped_topics(query: str) -> str:
@@ -387,6 +440,17 @@ def resolve_query(query: str) -> Resolution:
                 res.model = f"{_brand_head(res)} {model_phrase}".strip()
             else:
                 res.model = tail or None
+    elif not res.brand:
+        # No brand token, but the user may still have named a model
+        # line ("Galaxy S26 Ultra", "AirPods Pro"). The line alone is
+        # enough to identify the product, so it must not be lost —
+        # otherwise a follow-up on that product is read as a
+        # reference to whatever the conversation was pinned to.
+        lm = _BRANDLESS_LINE_RE.search(norm)
+        if lm:
+            model_phrase = _model_line_phrase(lm.group("line").strip())
+            res.model = model_phrase
+            res.product = model_phrase
 
     for m in re.finditer(r"\b(\d{1,4})\s*(gb|tb|mb|kb)\b", norm, re.IGNORECASE):
         res.storage.append(f"{m.group(1)}{m.group(2).upper()}")
@@ -411,4 +475,35 @@ def canonical_brand(brand: Optional[str]) -> Optional[str]:
     return brand
 
 
-__all__ = ["Resolution", "resolve_query", "canonical_brand", "strip_dropped_topics"]
+def product_line_key(name: Optional[str]) -> str:
+    """Normalise a product name into a comparable product-line key.
+
+    The key drops the brand, the capacities and the technical
+    suffixes, so "Samsung Galaxy S26 Ultra 5G 12GB 256GB" and
+    "Galaxy S26 Ultra" produce the same key. A turn that omits the
+    brand must not look like a topic switch.
+    """
+    if not name:
+        return ""
+    text = _strip_diacritics(str(name).lower())
+    text = re.sub(r"\b\d+\s*(gb|tb|mb|kb)\b", " ", text)
+    text = re.sub(r"\b\d+[gG]\b", " ", text)
+    text = re.sub(r"\b\d+\b", " ", text)
+    for alias, _canonical in _BRAND_ALIASES:
+        alias_norm = _strip_diacritics(alias.lower())
+        # "iphone" and "ipad" are product lines, not brands: an
+        # iPhone accessory keeps them in the name.
+        if alias_norm in ("iphone", "ipad"):
+            continue
+        text = re.sub(rf"\b{re.escape(alias_norm)}\b", " ", text)
+    text = re.sub(r"\s+", " ", text).strip()
+    return text
+
+
+__all__ = [
+    "Resolution",
+    "resolve_query",
+    "canonical_brand",
+    "strip_dropped_topics",
+    "product_line_key",
+]

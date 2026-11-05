@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -34,13 +35,23 @@ from services.assistant_turn.variant_resolution import (  # noqa: E402
     resolve_turn_attributes,
     variants_of,
 )
-from services.answer_validator import _scrub_internal_labels  # noqa: E402
+from services.answer_validator import (  # noqa: E402
+    _money_amounts,
+    _scrub_internal_labels,
+)
+from api.v1.assistant import (  # noqa: E402
+    _is_topic_switch,
+    _pin_conflict_tokens,
+    _pin_conflicts_with_keywords,
+)
 from services.content_consult import _unwrap_quoted_script  # noqa: E402
 from services.context_assembly.deterministic import variant_stock  # noqa: E402
 from services.context_assembly.extractor import (  # noqa: E402
     IntentKind,
     extract,
 )
+from services.context_assembly.product_resolver import resolve_query  # noqa: E402
+from services.rule_engine.effective_price import row_is_in_window  # noqa: E402
 from services.variant_attributes import (  # noqa: E402
     normalize_attributes,
     split_compound_storage,
@@ -366,3 +377,165 @@ def test_a_quoted_script_is_unwrapped_paragraph_by_paragraph():
     assert _unwrap_quoted_script(['"Chào anh,', 'giá 40.990.000đ."']) == [
         "Chào anh,", "giá 40.990.000đ.",
     ]
+
+
+# --- K: a preamble must never cut a price in half --------------------------
+
+@pytest.mark.parametrize(
+    "answer, expected",
+    [
+        (
+            "Dựa trên thông tin hệ thống, giá của HONOR 600 là 17.990.000đ/chiếc.",
+            "giá của HONOR 600 là 17.990.000đ/chiếc.",
+        ),
+        (
+            "Dựa trên dữ liệu, giá của HONOR 600 là 17.990.000đ/chiếc.",
+            "giá của HONOR 600 là 17.990.000đ/chiếc.",
+        ),
+        (
+            "Tôi hiểu rằng bạn đang yêu cầu giá iPhone 18 Pro 256GB. "
+            "Giá là 17.990.000đ.",
+            "Giá là 17.990.000đ.",
+        ),
+    ],
+)
+def test_a_preamble_keeps_the_thousands_separator(answer, expected):
+    """A period inside a price is not the end of the preamble.
+
+    The scrubber used to stop at the first "." it saw, which cut
+    "17.990.000đ" down to "990.000đ" and quoted a wrong price.
+    """
+    assert _scrub_internal_labels(answer) == expected
+
+
+def test_the_scrubber_never_drops_a_money_amount():
+    """No label may remove a price, whatever its shape."""
+    answers = [
+        "Giá niêm yết của HONOR 600 là 17.990.000đ/chiếc.",
+        "Tổng tiền là 40.990.000đ.",
+        "Đơn giá 890.000đ/chiếc, tổng 2.670.000đ.",
+        "Dựa trên thông tin hệ thống, giá là 6.790.000đ/sp.",
+    ]
+    for answer in answers:
+        assert _money_amounts(_scrub_internal_labels(answer)) == (
+            _money_amounts(answer)
+        )
+
+
+# --- L: every currency spelling is read as money ---------------------------
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("520.000đ", 520000),
+        ("520.000 đ", 520000),
+        ("520.000 VND", 520000),
+        ("520.000 vnd", 520000),
+        ("520.000đồng", 520000),
+    ],
+)
+def test_every_currency_spelling_is_read_as_money(text, expected):
+    amounts = _money_amounts(text)
+    assert expected in amounts
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "iPhone 18 Pro 256GB",
+        "3 dòng sản phẩm",
+        "1 đồng hồ Apple",
+    ],
+)
+def test_a_number_that_is_not_money_is_not_read_as_money(text):
+    assert _money_amounts(text) == set()
+
+
+# --- M: a promo without a date window is not active -----------------------
+
+def test_a_row_without_a_start_date_declares_no_window():
+    """A DOCX row with an empty promo date must not assert a promotion.
+
+    The repository query skips such a row, so the in-memory check has
+    to agree — otherwise the filter and the quoted price drift apart.
+    """
+    now = datetime(2026, 11, 5, tzinfo=timezone.utc)
+    assert row_is_in_window({"effective_from": None, "effective_to": None}, as_of=now) is False
+    assert row_is_in_window(
+        {"effective_from": now - timedelta(days=1), "effective_to": None}, as_of=now
+    ) is True
+    assert row_is_in_window(
+        {"effective_from": now - timedelta(days=1), "effective_to": now}, as_of=now
+    ) is False
+
+
+# --- N: a new topic must not inherit the previous product -------------------
+
+def test_a_model_line_without_its_brand_is_still_a_product():
+    """"AirPods Pro" names a product even though no brand appears."""
+    res = resolve_query("tai nghe AirPods Pro giá bao nhiêu?")
+    assert res.product == "AirPods Pro"
+
+
+def test_a_model_line_without_its_brand_switches_the_topic():
+    """A brand-less line must be compared on the line, not on the brand.
+
+    The reset used to require a brand token, so "AirPods Pro" after
+    "Samsung Galaxy S26 Ultra" kept the phone pinned and quoted its
+    price for the headphones.
+    """
+    res = resolve_query("tai nghe AirPods Pro giá bao nhiêu?")
+    assert _is_topic_switch(
+        new_brand=res.brand,
+        new_product=res.product,
+        saved_brand=None,
+        saved_product="Samsung Galaxy S26 Ultra 5G 12GB 256GB",
+    ) is True
+
+
+def test_the_same_line_without_its_brand_is_not_a_topic_switch():
+    """Omitting the brand does not open a new topic."""
+    res = resolve_query("Galaxy S26 Ultra còn bao nhiêu?")
+    assert _is_topic_switch(
+        new_brand=res.brand,
+        new_product=res.product,
+        saved_brand="Samsung",
+        saved_product="Samsung Galaxy S26 Ultra 5G 12GB 256GB",
+    ) is False
+
+
+def test_a_multi_word_generic_noun_is_not_split_into_fragments():
+    """The tail of "tai nghe" is not a product name of its own."""
+    keywords = [k.lower() for k in extract("tai nghe AirPods Pro giá bao nhiêu?").product_keywords]
+    assert "tai nghe" in keywords
+    assert "nghe" not in keywords
+
+
+def test_a_stale_pin_yields_to_the_product_the_turn_names():
+    """The pin must not answer for a product the turn names itself.
+
+    Without this the assistant quoted the phone's price for a
+    headphone request in the same conversation.
+    """
+    assert _pin_conflicts_with_keywords(
+        pinned_title="Samsung Galaxy S26 Ultra 5G 12GB 256GB",
+        query_tokens=_pin_conflict_tokens(
+            extract("tai nghe AirPods Pro giá bao nhiêu?").product_keywords
+        ),
+        candidate_titles=[
+            "Apple AirPods Pro 3 2025 USB-C",
+            "Apple AirPods 4",
+            "Samsung Galaxy S26 Ultra 5G 12GB 256GB",
+        ],
+    ) is True
+
+
+def test_a_pin_that_matches_the_turn_keeps_its_place():
+    """A follow-up on the pinned product must keep the pin."""
+    assert _pin_conflicts_with_keywords(
+        pinned_title="Samsung Galaxy S26 Ultra 5G 12GB 256GB",
+        query_tokens=_pin_conflict_tokens(
+            extract("Galaxy S26 Ultra còn bao nhiêu?").product_keywords
+        ),
+        candidate_titles=["Samsung Galaxy S26 Ultra 5G 12GB 256GB"],
+    ) is False

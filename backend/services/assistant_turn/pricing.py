@@ -81,12 +81,19 @@ def _is_within_window(
     end: Optional[datetime],
     moment: datetime,
 ) -> bool:
+    """True when the row's window covers ``moment``.
+
+    A row without a start date declares no window, so it never asserts
+    an active promotion — the same rule the repository applies.
+    """
     start_u = _as_utc(start)
     end_u = _as_utc(end)
     moment_u = _as_utc(moment)
-    if start_u is not None and moment_u < start_u:
+    if start_u is None:
         return False
-    if end_u is not None and moment_u > end_u:
+    if moment_u < start_u:
+        return False
+    if end_u is not None and moment_u >= end_u:
         return False
     return True
 

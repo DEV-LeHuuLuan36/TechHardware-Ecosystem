@@ -693,17 +693,30 @@ def _extract_product_keywords(text: str, *, exclude: Optional[List[str]] = None)
             keywords.append(sku)
             seen.add(sku.lower())
 
+    # A generic noun may be several words ("tai nghe", "điện thoại"), so
+    # the spans it covers are remembered: the bare tail of such a phrase
+    # ("nghe", "thoại") is not a product name of its own.
+    generic_spans: List[tuple[int, int]] = []
     for m in _GENERIC_NOUNS.finditer(text):
+        generic_spans.append((m.start(), m.end()))
         kw = m.group(0).lower()
         if kw not in seen and kw not in exclude:
             keywords.append(kw)
             seen.add(kw)
 
-    for token in re.findall(r"\b[A-Za-z0-9]{4,}\b", text):
+    def _inside_generic_span(start: int, end: int) -> bool:
+        return any(
+            s <= start and end <= e for s, e in generic_spans
+        )
+
+    for m in re.finditer(r"\b[A-Za-z0-9]{4,}\b", text):
+        token = m.group(0)
         t = token.lower()
         if t in _PRODUCT_STOPWORDS or _strip_diacritics(t) in _STOPWORDS_CANON:
             continue
         if t in seen or t in exclude:
+            continue
+        if _inside_generic_span(m.start(), m.end()):
             continue
         keywords.append(token)
         seen.add(t)

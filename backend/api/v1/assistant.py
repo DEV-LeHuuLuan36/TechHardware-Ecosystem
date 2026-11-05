@@ -1995,20 +1995,18 @@ def _norm_lower(text: str) -> str:
     return " ".join(text.lower().split())
 
 
-_NAME_SUFFIX_RE = re.compile(
-    r"\b\d+\s*(?:gb|tb|mb)\b", re.IGNORECASE,
-)
-
-
 def _product_line_key(name: Optional[str]) -> str:
-    """Normalise a product name for "is this the same product?" checks."""
+    """Normalise a product name for "is this the same product?" checks.
+
+    The brand is dropped, so "Galaxy S26 Ultra" and "Samsung Galaxy
+    S26 Ultra" are the same line and a turn that omits the brand is
+    not read as a topic switch.
+    """
     if not name:
         return ""
-    from services.context_assembly.product_resolver import canonical_brand
+    from services.context_assembly.product_resolver import product_line_key
 
-    text = _NAME_SUFFIX_RE.sub(" ", str(name).lower())
-    text = _norm_lower(text)
-    return _norm_lower(canonical_brand(text) or text)
+    return product_line_key(name)
 
 
 def _is_topic_switch(
@@ -2072,6 +2070,60 @@ def _title_has_tokens(title: Optional[str], tokens: List[str]) -> bool:
     return all(t.lower() in words for t in tokens)
 
 
+def _pin_conflict_tokens(keywords: Optional[List[str]]) -> List[str]:
+    """Words that identify the product the turn names.
+
+    Unlike :func:`_distinctive_query_tokens` the generic nouns are
+    kept ("airpods", "tai nghe"), because they are what tells a
+    headphone request apart from the phone the conversation is pinned
+    to. Numbers and storage tokens are dropped: "3 chiếc" must not
+    look like a product name.
+    """
+    out: List[str] = []
+    seen: set[str] = set()
+    for kw in keywords or []:
+        k = str(kw or "").strip()
+        if not k:
+            continue
+        if re.fullmatch(r"\d+[\s.,]*(?:gb|tb|mb|kb|w)?", k, re.IGNORECASE):
+            continue
+        if _norm_lower(k) in _QUERY_SWITCH_WORDS:
+            continue
+        parts = [p for p in re.split(r"\s+", k) if p]
+        for part in [*parts, k]:
+            if part.lower() not in seen:
+                seen.add(part.lower())
+                out.append(part)
+    return out
+
+
+def _pin_conflicts_with_keywords(
+    *,
+    pinned_title: str,
+    query_tokens: List[str],
+    candidate_titles: List[str],
+) -> bool:
+    """True when the pinned product must yield to the products this turn names.
+
+    A turn that types a product name ("tai nghe AirPods Pro") opens a
+    new topic even though the resolver could not resolve it to a model
+    line. The decision compares how many of the typed words each
+    candidate carries: a candidate that matches MORE words than the
+    pinned product is the product the turn is about, so the pin is a
+    leftover from the previous topic and must not answer.
+    """
+    if not query_tokens:
+        return False
+    pinned_words = set(re.findall(r"\w+", _norm_lower(str(pinned_title or ""))))
+    pinned_hits = len({t.lower() for t in query_tokens} & pinned_words)
+    for title in candidate_titles:
+        words = set(re.findall(r"\w+", _norm_lower(str(title or ""))))
+        hits = len({t.lower() for t in query_tokens} & words)
+        if hits > pinned_hits:
+            return True
+    return False
+
+
 _PINNED_UNAVAILABLE = object()
 
 
@@ -2080,6 +2132,8 @@ async def _load_pinned_product(
     product_repo: Any,
     state: Any,
     resolution: Any,
+    query_tokens: Optional[List[str]] = None,
+    candidate_titles: Optional[List[str]] = None,
 ) -> Any:
     """Return the catalogue product the conversation is pinned to.
 
@@ -2110,6 +2164,14 @@ async def _load_pinned_product(
         doc = None
     if not doc:
         return _PINNED_UNAVAILABLE
+
+    if _pin_conflicts_with_keywords(
+        pinned_title=str(doc.get("name") or ""),
+        query_tokens=list(query_tokens or []),
+        candidate_titles=list(candidate_titles or []),
+    ):
+        # The turn names another product, so the pin is stale.
+        return None
 
     session_id = await _current_docx_session_id()
     doc_session = doc.get("current_session_id")
@@ -2856,6 +2918,7 @@ async def _run_ask_pipeline(
             state.active_model_family = None
             state.confirmed_storage = None
             state.confirmed_color = None
+            state.confirmed_ram = None
             state.pending_clarification = None
             try:
                 from services.conversation_state import upsert_state
@@ -2938,6 +3001,7 @@ async def _run_ask_pipeline(
             state.last_listed_products = []
             state.confirmed_storage = None
             state.confirmed_color = None
+            state.confirmed_ram = None
             state.confirmed_variant_sku = None
             state.active_product_id = None
             state.active_product_name = None
@@ -3018,6 +3082,7 @@ async def _run_ask_pipeline(
             state.last_listed_products = []
             state.confirmed_storage = None
             state.confirmed_color = None
+            state.confirmed_ram = None
             state.confirmed_variant_sku = None
             state.active_product_id = None
             state.active_product_name = None
@@ -3032,8 +3097,7 @@ async def _run_ask_pipeline(
                     "for conversation %s", conversation_id,
                 )
     if (
-        _topic_resolution.brand
-        and _topic_resolution.product
+        _topic_resolution.product
         and state.active_product_id
         and _is_topic_switch(
             new_brand=_topic_resolution.brand,
@@ -3048,6 +3112,7 @@ async def _run_ask_pipeline(
         state.active_model_family = None
         state.confirmed_storage = None
         state.confirmed_color = None
+        state.confirmed_ram = None
         state.pending_clarification = None
         state.pending_clarification_id = None
         state.pending_reason = None
@@ -5566,21 +5631,22 @@ async def _run_ask_pipeline(
 
     primary_product: Optional[Dict[str, Any]] = None
     named_tokens = _distinctive_query_tokens(entities.product_keywords)
+    product_segment_titles: List[str] = []
     for seg in build.segments:
         if getattr(seg, "source_type", None) != "product":
             continue
         pid = getattr(seg, "source_id", None)
         if not pid:
             continue
-        if named_tokens and not _title_has_tokens(
-            getattr(seg, "title", None), named_tokens
-        ):
+        seg_title = str(getattr(seg, "title", None) or "")
+        product_segment_titles.append(seg_title)
+        if named_tokens and not _title_has_tokens(seg_title, named_tokens):
             continue
         seg_variants = getattr(seg, "variants", None) or []
         primary_product = {
             "id": pid,
             "_id": pid,
-            "name": getattr(seg, "title", None) or "",
+            "name": seg_title,
             "variants": seg_variants,
         }
         break
@@ -5589,6 +5655,8 @@ async def _run_ask_pipeline(
         product_repo=product_repo,
         state=state,
         resolution=resolution,
+        query_tokens=_pin_conflict_tokens(entities.product_keywords),
+        candidate_titles=product_segment_titles,
     )
     if pinned_product is _PINNED_UNAVAILABLE:
         latency_ms = int((time.perf_counter() - t_start) * 1000)

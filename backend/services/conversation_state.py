@@ -459,6 +459,62 @@ def _storage_variant(
     )
 
 
+def _turn_names_another_product(text: str, state: ConversationState) -> bool:
+    """True when the turn names a product other than the saved one.
+
+    The saved storage, colour and RAM belong to the active product, so
+    a turn that opens a different product must not inherit them. The
+    comparison is on the product line: "Samsung Galaxy S26 Ultra
+    256GB" after "Samsung Galaxy S26 Ultra" is the same product, while
+    "AirPods Pro" after "Samsung Galaxy S26 Ultra" is not.
+    """
+    saved = state.active_product_name
+    if not saved:
+        return False
+    try:
+        from services.context_assembly.product_resolver import (
+            canonical_brand,
+            resolve_query,
+        )
+    except Exception:
+        return False
+
+    resolution = resolve_query(text)
+    named = str(resolution.product or "").strip()
+    if not named:
+        # No model line was recognised, so the turn cannot be shown to
+        # open another product on its own.
+        return False
+
+    saved_key = _product_line_key(saved)
+    new_key = _product_line_key(named)
+    if not saved_key or not new_key:
+        return False
+    if new_key == saved_key:
+        return False
+    # A brand the user names explicitly is conclusive even when the
+    # model line cannot be compared.
+    named_brand = canonical_brand(resolution.brand) or resolution.brand
+    saved_brand = canonical_brand(state.active_brand) or state.active_brand
+    if named_brand and saved_brand and named_brand != saved_brand:
+        return True
+    return new_key != saved_key
+
+
+def _product_line_key(name: Optional[str]) -> str:
+    """Normalise a product name for "is this the same product?" checks.
+
+    The brand is dropped: "Galaxy S26 Ultra" and "Samsung Galaxy S26
+    Ultra" are the same line, and a turn that omits the brand must
+    not look like a topic switch.
+    """
+    if not name:
+        return ""
+    from services.context_assembly.product_resolver import product_line_key
+
+    return product_line_key(name)
+
+
 async def resolve_followup(
     *,
     state: ConversationState,
@@ -480,6 +536,10 @@ async def resolve_followup(
     The function is a pure best-effort: it never raises, so a
     missing product or an unrecognised bare digit simply returns
     ``resolved=False`` and the caller falls back to plain extraction.
+
+    A turn that names a different product is NOT a follow-up: the
+    saved storage, colour and RAM belong to the previous product, so
+    carrying them over would price the wrong variant.
     """
     out: Dict[str, Any] = {
         "storage_override": None,
@@ -504,6 +564,14 @@ async def resolve_followup(
 
     text = (raw_query or "").strip()
     if not text:
+        return out
+
+    if _turn_names_another_product(text, state):
+        # The turn opens a new topic: nothing of the saved variant may
+        # follow it, or the new product inherits the old attributes.
+        out["active_product_id"] = None
+        out["active_product_name"] = None
+        out["pending_clarification"] = None
         return out
 
     ram = _extract_ram_digits(text)

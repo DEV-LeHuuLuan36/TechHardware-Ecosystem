@@ -60,6 +60,55 @@ keyword `"bao nhiêu"` của PRICING nên bị trả về báo giá thay vì t�
 nuốt hết dấu chấm đầu tiên, cắt `"40."` ra khỏi `"40.990.000đ"` và làm mất câu
 đầu tiên. Đổi thành `[^.\n]*`.
 
+### 1.8 Dòng sản phẩm tự đặt tên được nhận diện khi không kèm hãng
+
+`services/context_assembly/product_resolver.py` — `resolve_query()` trước đây chỉ
+phân tích model khi đã resolve được hãng, nên câu hỏi không nêu hãng
+(`"tai nghe AirPods Pro"`, `"Galaxy S26 Ultra"`, `"Galaxy Buds 3 Pro"`) ra
+`brand=None, product=None, model=None`.
+
+- Thêm `_BRANDLESS_LINE_RE` nhận diện các dòng tự mang tên (`AirPods`,
+  `Galaxy S/A/Z/Watch/Buds`, `Redmi Note`, `Reno`, `Magic V`, `Find X/N`, …).
+- `_model_line_phrase()` giữ đúng chữ hoa của qualifier (`Pro`, `Max`, `Ultra`).
+- Khi không có hãng, `res.model` và `res.product` được lấp từ dòng đó.
+
+### 1.9 Khóa dòng sản phẩm dùng chung (bỏ hãng khi so sánh)
+
+`product_resolver.product_line_key()` là nguồn duy nhất; cả
+`conversation_state._product_line_key` và `assistant._product_line_key` gọi chung.
+Hàm bỏ dấu, bỏ hậu tố dung lượng (`256GB`), token thế hệ mạng (`5G`), chữ số
+đứng riêng và các alias của hãng — nhưng giữ `iphone` / `ipad`.
+
+Nhờ đó `"Galaxy S26 Ultra"` sau `"Samsung Galaxy S26 Ultra"` **không** còn bị
+coi là đổi chủ đề.
+
+### 1.10 Pin cũ nhường cho sản phẩm lượt hỏi đang nêu
+
+`api/v1/assistant.py` — `_load_pinned_product()` nhận thêm `query_tokens` và
+`candidate_titles`:
+
+- `_pin_conflict_tokens()` giữ lại danh từ chung (`airpods`, `tai nghe`) vì đó là
+  thứ phân biệt yêu cầu tai nghe với cái điện thoại mà hội thoại đang ghim;
+  bỏ số và token dung lượng.
+- `_pin_conflicts_with_keywords()` đếm số token mà từng tên sản phẩm khớp.
+  Ứng viên nào khớp **nhiều hơn** sản phẩm đang ghim thì pin là tàn dư của chủ
+  đề cũ → pin nhường.
+
+### 1.11 RAM không rò sang chủ đề mới
+
+`api/v1/assistant.py` — mọi khối reset state khi đổi chủ đề / đổi hãng đã xoá
+`state.confirmed_ram` cùng `confirmed_storage` và `confirmed_color`. Trước đó
+RAM `12GB` của lượt hỏi điện thoại còn nằm lại khi lượt sau hỏi AirPods Pro
+(không có biến thể RAM) → `match_capacities` trả `STATUS_NO_MATCH`.
+
+### 1.12 Danh từ chung nhiều từ không bị vỡ thành mảnh
+
+`services/context_assembly/extractor.py` — `_extract_product_keywords()` ghi nhận
+khoảng vị trí của các danh từ chung (`tai nghe`, `điện thoại`) rồi loại các token
+dài từ `re.findall(r"\b[A-Za-z0-9]{4,}\b")` nằm **bên trong** khoảng đó. Trước đó
+`"tai nghe"` bị tách thêm mảnh `"nghe"`, mảnh này rồi lại được dùng để dò tên
+sản phẩm.
+
 ---
 
 ## 2. Không bịa dữ liệu thiếu (Part C)
@@ -119,8 +168,8 @@ có chiều dung lượng nên không bị hỏi "bao nhiêu GB".
 MongoDB; nạp catalogue trực tiếp từ DOCX.
 
 ```
-python -m pytest tests/test_100sku_dialogue_regression.py -q   → 431 passed
-python -m pytest tests/ -q                                     → 691 passed
+python -m pytest tests/test_100sku_dialogue_regression.py -q   → 450 passed
+python -m pytest tests/ -q                                     → 710 passed
 ```
 
 Phạm vi: 100 SKU resolve đúng dòng của mình · 6 nhóm nhiều biến thể · chuyển
@@ -172,6 +221,19 @@ Không có giá trị nào bị bịa: giá lấy từ `price_lists` phiên #11,
 Các câu trả lời trước đây bị validator gắn cờ `hallucinated_product` sai (ví dụ
 tên bị rút gọn, mệnh đề phủ định) nay đã qua đúng.
 
+### 6 kịch bản live sau bản vá đa lượt
+
+| Kịch bản | Kết quả | Outcome |
+|---|---|---|
+| `Samsung Galaxy S26 Ultra 256GB` → `còn bao nhiêu chiếc trong kho?` | `40.990.000đ/chiếc`, rồi tồn kho "chưa xác nhận" | `OK` |
+| `tai nghe AirPods Pro` → `Samsung Galaxy S26 Ultra 256GB` | `6.790.000đ/sp`, rồi `40.990.000đ/chiếc` | `OK` |
+| `Samsung Galaxy S26 Ultra 256GB` → `sạc nhanh Apple 20W` | `40.990.000đ/chiếc`, rồi `890.000đ/chiếc` | `OK` |
+| `điện thoại dưới 10 triệu có mẫu nào?` | liệt kê giá theo danh mục (TS-026 …) | `FALLBACK` |
+| `ốp lưng iPhone 18 Pro giá bao nhiêu?` | `"Hiện chưa có ốp dành cho iPhone 18 Pro trong danh mục."` | `FALLBACK` |
+
+Kịch bản đổi chiều (điện thoại → phụ kiện → điện thoại) chạy đúng: sau khi
+chuyển chủ đề, RAM/storage/màu của sản phẩm cũ không còn rò sang sản phẩm mới.
+
 ---
 
 ## 6. File đã sửa
@@ -180,13 +242,13 @@ tên bị rút gọn, mệnh đề phủ định) nay đã qua đúng.
 |---|---|
 | `backend/services/variant_attributes.py` | **mới** — chuẩn hóa RAM / storage / màu |
 | `backend/services/assistant_turn/variant_resolution.py` | `match_capacities()`, `resolve_variant()`, `resolve_turn_attributes()` |
-| `backend/services/context_assembly/extractor.py` | tách RAM, `_COUNT_ASK_RE`, giữ `IntentKind` |
-| `backend/services/conversation_state.py` | override có cấu trúc thay cho nối state vào câu |
+| `backend/services/context_assembly/extractor.py` | tách RAM, `_COUNT_ASK_RE`, giữ `IntentKind`, loại mảnh token của danh từ chung |
+| `backend/services/conversation_state.py` | override có cấu trúc thay cho nối state vào câu, `_turn_names_another_product()` |
 | `backend/services/context_assembly/deterministic.py` | `variant_stock()`, `_quantity_discount_hint()`, `_accessory_matches_model()` |
-| `backend/services/context_assembly/product_resolver.py` | loại danh từ phụ kiện, giữ định dạng model, `_brand_head()` |
-| `backend/services/context_assembly/collector.py` | lọc ứng viên không liên quan trước khi dựng R-block |
+| `backend/services/context_assembly/product_resolver.py` | loại danh từ phụ kiện, giữ định dạng model, `_brand_head()`, `_BRANDLESS_LINE_RE`, `product_line_key()` |
+| `backend/services/context_assembly/collector.py` | lọc ứng viên không liên quan trước khi dựng R-block, tra danh mục theo từ khóa |
 | `backend/services/product_search.py` | `filter_relevant_candidates()`, loại filler nhiều từ |
-| `backend/api/v1/assistant.py` | nhánh `_stock_only`, gỡ câu KM hardcode |
+| `backend/api/v1/assistant.py` | nhánh `_stock_only`, gỡ câu KM hardcode, `_pin_conflicts_with_keywords()`, xoá `confirmed_ram` khi đổi chủ đề |
 | `backend/services/answer_validator.py` | `_unwrap_wrapping_quotes()`, sửa regex scrub, nới kiểm tra hallucination |
 | `backend/services/content_consult.py` | `_unwrap_quoted_script()` bỏ quote bao cả kịch bản |
 | `backend/services/docx_versions/apply.py` | tồn kho trống → `None` |
@@ -246,8 +308,8 @@ phẩm nào và để validator giới hạn F-block theo đúng một sản ph�
 
 ```powershell
 cd D:\DoAn\TechHardware-Ecosystem\backend
-python -m pytest tests/test_100sku_dialogue_regression.py -q   # offline, 431 case
-python -m pytest tests/ -q                                     # offline, 691 case
+python -m pytest tests/test_100sku_dialogue_regression.py -q   # offline, 450 case
+python -m pytest tests/ -q                                     # offline, 710 case
 ```
 
 Bộ test đọc DOCX theo đường dẫn tuyệt đối

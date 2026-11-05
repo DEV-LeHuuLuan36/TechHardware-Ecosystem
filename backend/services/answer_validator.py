@@ -61,7 +61,8 @@ _NOISE_TOKENS = {
 }
 
 _VND_RE = re.compile(
-    r"(?<![\w])(\d[\d.,]*)\s*[đd](?:/|sp|máy|may|chiếc|chiec|cái|cai|\b)",
+    r"(?<![\w])(\d[\d.,]*)"
+    r"\s*(?:vnd|vnđ|đồng(?!\s*h)|dong|đ|d)(?!\w)",
     re.IGNORECASE,
 )
 _PERCENT_RE = re.compile(r"(?<![\w/])(\d+(?:[.,]\d+)?)\s*%")
@@ -93,8 +94,10 @@ _INTERNAL_LABEL_PATTERNS: tuple[str, ...] = (
     r"^\s*(?:N[ộo]\s+d[ưu]ng\s+)?tr[ảa]\s+l[ờo]\s+i\s+(?:cho\s+)?kh[áa]ch\s+h[àa]ng\s*[:\-–]?\s*$\n?",
     r"^\s*Ch[àa]o\s+kh[áa]ch\s*[,!.]?\s*",
     # Dots stand in for diacritics so the preamble is caught accented or not.
-    r"^\s*T.i hi.u r.ng b.n .ang y.u c.u[^.]*\.\s*",
-    r"^\s*T.i c. th. gi.p b.n tr. l.i[^.]*\.\s*",
+    # A period that a thousands separator follows ("17.990.000đ") is not
+    # the end of a sentence, so it never closes the preamble.
+    r"^\s*T.i hi.u r.ng b.n .ang y.u c.u[^.\n]*\.(?!\d)\s*",
+    r"^\s*T.i c. th. gi.p b.n tr. l.i[^.\n]*\.(?!\d)\s*",
     r"^\s*T.i c. th. gi.p b.n vi.t[^\n]*\n?",
     r"C.u h.i c.a kh.ch h.ng l.[^\n]*\n?",
     r"^\s*T. c.u h.i c.a kh.ch h.ng[^\n]*\n?",
@@ -103,11 +106,15 @@ _INTERNAL_LABEL_PATTERNS: tuple[str, ...] = (
     r"^\s*C.m .n b.n[^\n]*th.ng tin[^\n]*\n?",
     r"^\s*C.u tr. l.i\s*:\s*",
     r"^\s*L.u .?\s*:\s*T.i [^\n]*vi.t l.i[^\n]*\n?",
-    r"^\s*D.a tr.n th.ng tin[^.]*\.\s*",
+    r"^\s*D.a tr.n th.ng tin[^.\n]*\.(?!\d)\s*",
     r"^\s*Kh.ch h.ng h.i\s*:[^\n]*\n?",
     r"\n\s*Tr. l.i n.y bao g.m\s*:[\s\S]*$",
     r"^\s*Hy v.ng th.ng tin[^\n]*\n?",
-    r"^\s*D[ựu]a\s+tr[êe]n\s+d[ữư]\s+li[ệe]u[^.\n]*\.\s*",
+    r"^\s*D[ựu]a\s+tr[êe]n\s+d[ữư]\s+li[ệe]u[^.\n]*\.(?!\d)\s*",
+    # A preamble that introduces the answer with a comma ends there, so
+    # the price that follows it survives whatever the preamble said.
+    r"^\s*D[ựu]a\s+tr[êe]n\s+(?:th[ôo]ng\s+tin|d[ữư]\s+li[ệe]u)\b[^,\n]*,\s*",
+    r"^\s*D.a\s+tr.n\s+(?:th.ng\s+tin|d.li.u)\b[^,\n]*,\s*",
     r"^[^\n]*D.a\s+tr.n\s+d.\s+li.u[^\n]*cung\s+c.p[^\n]*\n?",
     r"\n+\s*L[ưuz]u\s+[ýy]\s*:[^\n]*(?:C[ÂA]U\s+H[ỎO]I|S[ỰU]\s+KI[ỆE]N|[Dd].\s+li[ệe]u)[^\n]*",
     r"^\s*D..i\s+",
@@ -143,14 +150,30 @@ def _scrub_internal_labels(answer: str) -> str:
     facing chat bubble, so we delete them. Pure textual rewrite:
     the validator runs AFTER this so any numbers that the labels
     used to flank are still in the answer.
+
+    A preamble that ends on a period is ambiguous: the period may be a
+    thousands separator inside a price ("17.990.000đ"). A scrub that
+    would drop a money amount is therefore rejected, so no label can
+    cut a price in half.
     """
     if not answer:
         return answer
     out = _unwrap_wrapping_quotes(answer)
     for pat in _INTERNAL_LABEL_PATTERNS:
-        out = re.sub(pat, "", out, flags=re.IGNORECASE | re.MULTILINE)
+        candidate = re.sub(pat, "", out, flags=re.IGNORECASE | re.MULTILINE)
+        if _money_amounts(candidate) == _money_amounts(out):
+            out = candidate
     out = re.sub(r"\n{3,}", "\n\n", out)
     return out.strip()
+
+
+def _money_amounts(text: str) -> set[int]:
+    """Return every money amount in ``text``, for comparison."""
+    return {
+        n
+        for n in (_to_vnd_number(m.group(1)) for m in _VND_RE.finditer(text or ""))
+        if n is not None
+    }
 
 _STORAGE_RE = re.compile(
     r"\b\d{1,4}\s?(?:gb|tb|mb|kb)\b", re.IGNORECASE
@@ -692,7 +715,9 @@ def _normalize_answer_numeric_consistency(
             unit_match = _UNIT_SUFFIX_RE.match(tail)
             unit = unit_match.group(0) if unit_match else ""
 
-            if replacement.endswith("đ") and unit.startswith("đ"):
+            # The replacement already carries the currency, so a unit
+            # that repeats it would double it ("17.990.000đđ/chiếc").
+            if replacement.endswith("đ") and unit.lower().startswith("đ"):
                 unit = unit[1:]
             repl_full = f"{replacement}{unit}"
             reason_extra = (

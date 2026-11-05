@@ -32,6 +32,23 @@ def _dt_overlaps(
     return a_from <= b_end and b_from <= a_end
 
 
+def _window_clause(as_of: datetime) -> Dict[str, Any]:
+    """Return the query clause matching rows live at ``as_of``.
+
+    A row without a start date declares no window, so it never asserts
+    an active promotion: only rows whose ``effective_from`` is a real
+    date at or before ``as_of`` are in-window. The end date stays open
+    (``None``) or must be strictly after ``as_of``.
+    """
+    return {
+        "effective_from": {"$type": "date", "$lte": as_of},
+        "$or": [
+            {"effective_to": None},
+            {"effective_to": {"$gt": as_of}},
+        ],
+    }
+
+
 class PriceListRepository(BaseRepository):
     def __init__(self) -> None:
         super().__init__("price_lists")
@@ -67,11 +84,7 @@ class PriceListRepository(BaseRepository):
         query: Dict[str, Any] = {
             "product_id": product_id,
             "status": "Approved",
-            "effective_from": {"$lte": as_of},
-            "$or": [
-                {"effective_to": None},
-                {"effective_to": {"$gt": as_of}},
-            ],
+            **_window_clause(as_of),
         }
         session_clause = self._session_clause(session_id)
         if session_clause:
@@ -145,7 +158,7 @@ class PriceListRepository(BaseRepository):
             and_clauses.append(session_clause)
         query: Dict[str, Any] = {
             "status": "Approved",
-            "effective_from": {"$lte": as_of},
+            "effective_from": {"$type": "date", "$lte": as_of},
             "$and": and_clauses,
         }
         cursor = self.collection.find(query).sort("created_at", -1)
@@ -184,11 +197,7 @@ class PriceListRepository(BaseRepository):
         query: Dict[str, Any] = {
             "product_id": {"$in": pids},
             "status": "Approved",
-            "effective_from": {"$lte": as_of},
-            "$or": [
-                {"effective_to": None},
-                {"effective_to": {"$gt": as_of}},
-            ],
+            **_window_clause(as_of),
         }
         session_clause = self._session_clause(session_id)
         if session_clause:
@@ -237,11 +246,7 @@ class PriceListRepository(BaseRepository):
         """
         query: Dict[str, Any] = {
             "status": "Approved",
-            "effective_from": {"$lte": as_of},
-            "$or": [
-                {"effective_to": None},
-                {"effective_to": {"$gt": as_of}},
-            ],
+            **_window_clause(as_of),
         }
         session_clause = self._session_clause(session_id)
         if session_clause:
@@ -302,22 +307,33 @@ class DiscountPolicyRepository(BaseRepository):
         whose scope covers product_id and/or category_id."""
         q: Dict[str, Any] = {
             "status": "Approved",
-            "effective_from": {"$lte": as_of},
-            "$or": [
-                {"effective_to": None},
-                {"effective_to": {"$gt": as_of}},
-            ],
+            "effective_from": {"$type": "date", "$lte": as_of},
         }
+        # The scope clause must not overwrite the window clause, or an
+        # expired policy would still be returned as active.
+        and_clauses: List[Dict[str, Any]] = [
+            {
+                "$or": [
+                    {"effective_to": None},
+                    {"effective_to": {"$gt": as_of}},
+                ]
+            }
+        ]
         if product_id:
-            q["$or"] = [
-                {"product_ids": {"$size": 0}},
-                {"product_ids": product_id},
-            ]
+            and_clauses.append({
+                "$or": [
+                    {"product_ids": {"$size": 0}},
+                    {"product_ids": product_id},
+                ]
+            })
         elif category_id:
-            q["$or"] = [
-                {"category_ids": {"$size": 0}},
-                {"category_ids": category_id},
-            ]
+            and_clauses.append({
+                "$or": [
+                    {"category_ids": {"$size": 0}},
+                    {"category_ids": category_id},
+                ]
+            })
+        q["$and"] = and_clauses
         return await self.get_all(query=q, limit=100, sort_by="created_at", descending=True)
 
     async def find_overlapping(
