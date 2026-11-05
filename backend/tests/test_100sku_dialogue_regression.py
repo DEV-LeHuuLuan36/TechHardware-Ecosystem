@@ -37,6 +37,7 @@ from services.assistant_turn.variant_resolution import (  # noqa: E402
 )
 from services.answer_validator import (  # noqa: E402
     _money_amounts,
+    _phrase_covered_by_title,
     _scrub_internal_labels,
 )
 from api.v1.assistant import (  # noqa: E402
@@ -538,4 +539,25 @@ def test_a_pin_that_matches_the_turn_keeps_its_place():
             extract("Galaxy S26 Ultra còn bao nhiêu?").product_keywords
         ),
         candidate_titles=["Samsung Galaxy S26 Ultra 5G 12GB 256GB"],
+    ) is False
+
+
+# --- O: a phrase that matches the tail of the title ------------------------
+
+def test_a_phrase_matching_the_tail_of_the_title_is_covered():
+    """The tail match must not crash the title comparison.
+
+    The phrase covered the tail of the title, so nothing followed it
+    and reading the next word raised IndexError — which turned the
+    whole turn into a 500.
+    """
+    assert _phrase_covered_by_title(
+        "Galaxy S26 Ultra", "Samsung Galaxy S26 Ultra"
+    ) is True
+
+
+def test_a_qualifier_the_answer_omits_is_still_not_absorbed():
+    """The tail fix must not weaken the qualifier boundary."""
+    assert _phrase_covered_by_title(
+        "iPhone 18 Pro", "iPhone 18 Pro Max"
     ) is False

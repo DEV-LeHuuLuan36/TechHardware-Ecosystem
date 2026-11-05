@@ -995,6 +995,8 @@ def _phrase_covered_by_title(phrase: str, title: str) -> bool:
         # The title continues after the phrase: the next word must not
         # be a model qualifier the answer did not name.
         rest = t_words[i + size:]
+        if not rest:
+            return True
         if _MODEL_QUALIFIER_TAIL_RE.match(rest[0]):
             continue
         return True
