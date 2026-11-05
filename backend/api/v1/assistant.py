@@ -187,6 +187,11 @@ def _build_quote_facts(
             lines.append(f"Tồn kho hiện tại: {stock_n} chiếc (chưa đủ giao ngay {qty} chiếc)")
         else:
             lines.append(f"Tồn kho hiện tại: {stock_n} chiếc (đủ giao {qty} chiếc)")
+    else:
+        # The catalogue carries no inventory number for this variant, so
+        # the fact block must say so — otherwise the model fills the
+        # gap with an invented stock count.
+        lines.append("Tồn kho: chưa xác nhận.")
     if approx:
         scope = f" {tier_text}" if tier_text else ""
         lines.append(

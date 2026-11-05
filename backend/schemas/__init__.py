@@ -315,6 +315,9 @@ class PriceListCreate(PriceListBase):
 
 
 class PriceListResponse(PriceListBase):
+    # Sessions imported from DOCX without a promo-date column leave the
+    # effective date empty, so the response must tolerate a null value.
+    effective_from: datetime | None = None
     id: str
     status: str
     created_by: str

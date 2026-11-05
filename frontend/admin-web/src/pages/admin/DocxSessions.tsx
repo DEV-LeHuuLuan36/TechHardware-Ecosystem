@@ -23,6 +23,7 @@ import {
 import { useTranslation } from '../../context/I18nContext';
 import { useAuth } from '../../context/AuthContext';
 import { canDo } from '../../permissions';
+import { sessionStatusKey } from '../../utils/status';
 
 /** DOCX session upload page.
  *
@@ -438,7 +439,7 @@ export const DocxSessions: React.FC = () => {
                         sessionStatusClass(s.status)
                       }
                     >
-                      {t(`docxSessions.status.${statusKey(s.status)}`)}
+                      {t(`docxSessions.status.${sessionStatusKey(s.status)}`)}
                     </span>
                   </div>
                   <div className="text-[11px] text-slate-400">
@@ -615,24 +616,7 @@ export const DocxSessions: React.FC = () => {
   );
 };
 
-/** Maps a backend session status to a stable i18n key suffix. */
-function statusKey(status: string): string {
-  switch (status) {
-    case 'PendingApproval':
-      return 'pending';
-    case 'Approved':
-      return 'approved';
-    case 'Rejected':
-      return 'rejected';
-    case 'Current':
-      return 'current';
-    case 'Superseded':
-      return 'superseded';
-    default:
-      return 'unknown';
-  }
-}
-
+/** Maps a backend session status to a badge colour class. */
 function sessionStatusClass(status: string): string {
   switch (status) {
     case 'Approved':

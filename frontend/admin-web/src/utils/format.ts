@@ -19,6 +19,16 @@ export function parseVNDInput(raw: string): number {
   return Number.isFinite(num) ? num : 0;
 }
 
+/** Locale date formatter for API dates that may be null.
+ *  A row imported without a promo-date column has no effective date,
+ *  so the cell must show an em-dash instead of an invalid date. */
+export function formatDate(value: string | null | undefined): string {
+  if (!value) return '—';
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return '—';
+  return d.toLocaleDateString('vi-VN');
+}
+
 const API_BASE_URL =
   (import.meta as any).env?.VITE_API_URL || 'http://127.0.0.1:8000';
 

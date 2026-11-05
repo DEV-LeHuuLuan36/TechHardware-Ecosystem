@@ -8,7 +8,7 @@ import shutil
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, status
+from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, Query, status
 
 from core.config import settings
 from core.rbac import Role, require_role
@@ -53,6 +53,15 @@ def _is_allowed_extension(filename: str) -> bool:
 @router.get("/", response_model=List[DocumentResponse])
 async def list_documents(
     group_id: Optional[str] = None,
+    session_id: Optional[str] = Query(
+        None,
+        description="Only documents bound to this data session. Empty = all.",
+    ),
+    session_filter: Optional[str] = Query(
+        None,
+        description="current | all. Empty = all.",
+        pattern="^(current|all)?$",
+    ),
     _user: dict[str, Any] = Depends(require_role(*_DOCUMENT_READERS)),
 ):
     if group_id:
@@ -94,6 +103,19 @@ async def list_documents(
         for d in docs:
             extra = latest_by_doc.get(d["id"], {})
             d.update(extra)
+
+        target_session = session_id
+        if session_filter == "current" and not target_session:
+            try:
+                cur = await db["docx_sessions"].find_one({"status": "Current"})
+                target_session = str(cur.get("_id")) if cur else None
+            except Exception:
+                target_session = None
+        if target_session:
+            docs = [
+                d for d in docs
+                if str(d.get("docx_session_id") or "") == str(target_session)
+            ]
     return [DocumentResponse(**d) for d in docs]
 
 
@@ -300,6 +322,38 @@ async def expire_version(
             actor=actor,
         )
     )
+
+
+@router.delete("/orphans", response_model=Dict[str, Any])
+async def purge_orphan_documents(
+    dry_run: bool = Query(
+        False, description="Report what would be removed without deleting."
+    ),
+    actor: dict = Depends(require_role(Role.SYSTEM_ADMIN)),
+):
+    """Remove synthetic and orphaned documents that own no data session.
+
+    The check runs before the dynamic ``/{doc_id}`` route so the literal
+    path always wins over a document id.
+    """
+    from services.document_cleanup import purge_orphan_documents as _purge
+
+    result = await _purge(actor=actor, dry_run=dry_run)
+    if not dry_run:
+        await audit_log_repo.create({
+            "actor_username": actor.get("username", ""),
+            "actor_role": actor.get("role", ""),
+            "action": "document.purge_orphans",
+            "target_type": "document",
+            "target_id": "*",
+            "details": {
+                "removed_documents": result["removed_documents"],
+                "removed_versions": result["removed_versions"],
+                "removed_files": result["removed_files"],
+            },
+            "created_at": datetime.utcnow(),
+        })
+    return result
 
 
 @router.delete("/{doc_id}")

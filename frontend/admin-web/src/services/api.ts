@@ -270,7 +270,8 @@ export interface PriceList {
   title: string;
   product_id: string;
   list_price: number;
-  effective_from: string;
+  /** Null when the session's DOCX had no promo-date column. */
+  effective_from: string | null;
   effective_to: string | null;
   notes: string | null;
   status: string;
@@ -288,7 +289,8 @@ export interface DiscountPolicy {
   product_ids: string[];
   category_ids: string[];
   tiers: DiscountTier[];
-  effective_from: string;
+  /** Null when the session's DOCX had no promo-date column. */
+  effective_from: string | null;
   effective_to: string | null;
   status: string;
   created_by: string;
@@ -442,7 +444,8 @@ export const contextAPI = {
 };
 
 export const documentsAPI = {
-  list: (groupId?: string) => api.get('/documents/', { params: groupId ? { group_id: groupId } : {} }),
+  list: (params?: { group_id?: string; session_id?: string; session_filter?: string }) =>
+    api.get('/documents/', { params: params || {} }),
   get: (id: string) => api.get(`/documents/${id}`),
   create: (formData: FormData) => api.post('/documents/', formData, {
     headers: { 'Content-Type': 'multipart/form-data' }
@@ -851,9 +854,53 @@ export const docxSessionsAPI = {
   templateUrl: () => `${API_BASE_URL}/api/v1/docx-sessions/template`,
 };
 
+export interface KBSessionListItem {
+  id: string;
+  session_no: number;
+  session_name: string;
+  filename: string;
+  status: string;
+  uploaded_by: string;
+  uploaded_at: string | null;
+  approved_at: string | null;
+  products: number;
+  product_groups: number;
+  guides: number;
+  policies: number;
+  others: number;
+  images: number;
+  images_persisted: number;
+}
+
+export interface KBSessionStats {
+  session: {
+    id: string;
+    session_no: number;
+    session_name: string;
+    status: string;
+    filename: string;
+    uploaded_by: string;
+    uploaded_at: string | null;
+    approved_at: string | null;
+    counts: Record<string, number>;
+  } | null;
+  products: number;
+  variants: number;
+  categories: number;
+  documents: number;
+  price_lists: number;
+  images_in_docx: number;
+  images_persisted: number;
+}
+
 export const knowledgeBaseAPI = {
   overview: () => api.get<KBOverviewResponse>('/knowledge-base/overview'),
   capacity: () => api.get<KBCapacityResponse>('/knowledge-base/capacity'),
+  sessions: () => api.get<KBSessionListItem[]>('/knowledge-base/sessions'),
+  sessionStats: (sessionId?: string | null) =>
+    api.get<KBSessionStats>('/knowledge-base/session-stats', {
+      params: sessionId ? { session_id: sessionId } : {},
+    }),
   rebuild: () => api.post<{ snapshot_version: number; total_tokens: number }>(
     '/knowledge-base/rebuild',
   ),

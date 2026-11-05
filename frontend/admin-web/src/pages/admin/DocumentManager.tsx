@@ -1,13 +1,14 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
-  FileText, Trash2, Send, Eye, GitCompare, X, AlertCircle, RefreshCw,
+  FileText, Trash2, Send, Eye, GitCompare, X, AlertCircle, RefreshCw, Upload, FileUp,
 } from 'lucide-react';
 import {
-  documentsAPI, documentVersionsAPI, knowledgeAPI, getErrorMessage,
+  documentsAPI, documentVersionsAPI, knowledgeAPI, knowledgeBaseAPI, getErrorMessage,
+  type KBSessionListItem,
 } from '../../services/api';
 import { useAuth } from '../../context/AuthContext';
 import { useTranslation } from '../../context/I18nContext';
-import { ROLES } from '../../roles';
+import { canDo } from '../../permissions';
 import { Link } from 'react-router-dom';
 import { VersionDiff } from '../../components/VersionDiff';
 
@@ -61,10 +62,15 @@ const STATUS_LABEL_KEY: Record<string, string> = {
 export const DocumentManager: React.FC = () => {
   const { user: actor } = useAuth();
   const { t } = useTranslation();
-  const isSystemAdmin = actor?.role === ROLES.SYSTEM_ADMIN;
+  const uploadRef = useRef<HTMLInputElement>(null);
+  const newVersionRef = useRef<HTMLInputElement>(null);
+  const canCreate = canDo(actor?.role, 'documents', 'create');
   const [documents, setDocuments] = useState<DocumentRow[]>([]);
   const [groups, setGroups] = useState<any[]>([]);
   const [selectedGroup, setSelectedGroup] = useState<string>('');
+  const [sessions, setSessions] = useState<KBSessionListItem[]>([]);
+  const [selectedSessionId, setSelectedSessionId] = useState<string>('');
+  const [sessionScope, setSessionScope] = useState<'current' | 'all'>('current');
   const [loading, setLoading] = useState(true);
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -81,8 +87,13 @@ export const DocumentManager: React.FC = () => {
   const loadDocuments = async () => {
     setLoading(true);
     try {
+      const params = sessionScope === 'current'
+        ? (selectedSessionId
+          ? { session_id: selectedSessionId }
+          : { session_filter: 'current' })
+        : {};
       const [docRes, grpRes] = await Promise.all([
-        documentsAPI.list(),
+        documentsAPI.list(params),
         knowledgeAPI.listGroups(),
       ]);
       setDocuments(docRes.data || []);
@@ -114,8 +125,24 @@ export const DocumentManager: React.FC = () => {
   };
 
   useEffect(() => {
-    loadDocuments();
+    const loadSessions = async () => {
+      try {
+        const res = await knowledgeBaseAPI.sessions();
+        const list = res.data || [];
+        setSessions(list);
+        const current = list.find((s) => s.status === 'Current');
+        if (current) setSelectedSessionId(current.id);
+      } catch (err) {
+        console.error('Failed to load data sessions', err);
+      }
+    };
+    loadSessions();
   }, []);
+
+  useEffect(() => {
+    loadDocuments();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sessionScope, selectedSessionId]);
 
   const handleUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -238,12 +265,71 @@ export const DocumentManager: React.FC = () => {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-4">
+      <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1 className="text-2xl font-extrabold text-white tracking-tight flex items-center gap-2">
             <FileText className="w-6 h-6 text-cyan-400" /> {t('documents.title')}
           </h1>
           <p className="text-xs text-slate-400 mt-1">{t('documents.subtitle')}</p>
+        </div>
+        <div className="flex flex-wrap items-end gap-2">
+          <label className="flex flex-col gap-1">
+            <span className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
+              {t('documents.sessionScopeLabel', 'Phạm vi phiên bản')}
+            </span>
+            <select
+              value={sessionScope}
+              onChange={(e) => setSessionScope(e.target.value as 'current' | 'all')}
+              className="bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-slate-300 focus:outline-none"
+            >
+              <option value="current">{t('documents.sessionScopeCurrent', 'Phiên bản hiện tại')}</option>
+              <option value="all">{t('documents.sessionScopeAll', 'Tất cả phiên bản')}</option>
+            </select>
+          </label>
+          {sessionScope === 'current' && (
+            <label className="flex flex-col gap-1">
+              <span className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
+                {t('documents.sessionLabel', 'Phiên bản dữ liệu')}
+              </span>
+              <select
+                value={selectedSessionId}
+                onChange={(e) => setSelectedSessionId(e.target.value)}
+                className="bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-slate-300 focus:outline-none"
+              >
+                {sessions.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {t('dashboard.sessionOption', {
+                      no: String(s.session_no),
+                      name: s.session_name || s.filename,
+                    })}
+                    {s.status === 'Current' ? ` — ${t('dashboard.sessionCurrent', 'Hiện tại')}` : ''}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          {canCreate && (
+            <>
+              <input
+                ref={uploadRef}
+                type="file"
+                accept=".txt,.md,.pdf,.docx"
+                className="hidden"
+                onChange={handleUpload}
+              />
+              <button
+                type="button"
+                onClick={() => uploadRef.current?.click()}
+                disabled={uploading}
+                className="px-3 py-2 bg-cyan-600 hover:bg-cyan-500 disabled:opacity-50 text-white text-xs font-bold rounded-lg inline-flex items-center gap-1.5"
+              >
+                {uploading
+                  ? <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                  : <FileUp className="w-3.5 h-3.5" />}
+                {t('documents.upload', 'Tải tài liệu')}
+              </button>
+            </>
+          )}
         </div>
       </div>
 
@@ -339,6 +425,28 @@ export const DocumentManager: React.FC = () => {
               <h2 className="font-extrabold text-white text-lg">{selectedDoc.title}</h2>
               <p className="text-[10px] text-slate-500 mt-0.5">Document ID: {selectedDoc.id}</p>
             </div>
+            {canCreate && (
+              <>
+                <input
+                  ref={newVersionRef}
+                  type="file"
+                  accept=".txt,.md,.pdf,.docx"
+                  className="hidden"
+                  onChange={handleUploadNewVersion}
+                />
+                <button
+                  type="button"
+                  onClick={() => newVersionRef.current?.click()}
+                  disabled={uploading}
+                  className="px-3 py-1.5 bg-cyan-600 hover:bg-cyan-500 disabled:opacity-50 text-white text-xs font-bold rounded-lg inline-flex items-center gap-1.5"
+                >
+                  {uploading
+                    ? <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                    : <Upload className="w-3.5 h-3.5" />}
+                  {t('documents.uploadNewVersion', 'Tải bản mới')}
+                </button>
+              </>
+            )}
           </div>
 
           {versions.length >= 2 && (

@@ -96,7 +96,13 @@
     "assistantTotalQueries": "Tổng lượt hỏi",
     "assistantActiveUsers": "Người dùng hoạt động",
     "assistantAvgPerDay": "Trung bình mỗi ngày có dữ liệu",
-    "assistantDaysWithData": "Số ngày có dữ liệu"
+    "assistantDaysWithData": "Số ngày có dữ liệu",
+    "sessionLabel": "Phiên bản dữ liệu",
+    "sessionOption": "Phiên #{{no}} — {{name}}",
+    "sessionCurrent": "Hiện tại",
+    "sessionHistorical": "Lịch sử",
+    "sessionOnly": "thuộc phiên đã chọn",
+    "sessionScopeHint": "Số liệu dưới đây chỉ tính phiên bản đang chọn."
   },
   "products": {
     "title": "Sản phẩm",
@@ -521,7 +527,13 @@
     "colApprovedAt": "Ngày duyệt",
     "clickToView": "Xem nội dung",
     "compare": "So sánh",
-    "submit": "Gửi duyệt"
+    "submit": "Gửi duyệt",
+    "upload": "Tải tài liệu",
+    "uploadNewVersion": "Tải bản mới",
+    "sessionScopeLabel": "Phạm vi phiên bản",
+    "sessionScopeCurrent": "Phiên bản hiện tại",
+    "sessionScopeAll": "Tất cả phiên bản",
+    "sessionLabel": "Phiên bản dữ liệu"
   },
   "approvalQueue": {
     "title": "Hàng đợi phê duyệt",
@@ -592,9 +604,20 @@
     "importN": "Nhập {n} dòng",
     "importPreviewError": "Không xem trước được file.",
     "importCommitError": "Không nhập được dữ liệu.",
-    "readOnly": "Chỉ xem — quyền tạo/sửa bảng giá và chiết khấu thuộc System Admin.",
+    "readOnly": "Chỉ xem — quyền tạo/sửa bảng giá và chiết khấu thuộc Product Admin và System Admin.",
     "docxSourcedNote": "Giá và chiết khấu được cập nhật qua phiên bản dữ liệu.",
-    "docxSourcedLink": "Mở trang Nạp phiên bản dữ liệu"
+    "docxSourcedLink": "Mở trang Nạp phiên bản dữ liệu",
+    "addPriceList": "Thêm bảng giá",
+    "addDiscountPolicy": "Thêm chính sách",
+    "approve": "Duyệt",
+    "reject": "Từ chối",
+    "rejectReasonPrompt": "Lý do từ chối (bắt buộc):",
+    "statusDraft": "Bản nháp",
+    "statusPendingApproval": "Chờ duyệt",
+    "statusApproved": "Đã duyệt",
+    "statusRejected": "Bị từ chối",
+    "statusSuperseded": "Đã thay thế",
+    "statusExpired": "Hết hiệu lực"
   },
   "policyApproval": {
     "title": "Phê duyệt chính sách",
@@ -690,7 +713,7 @@
       "pending": "Chờ duyệt",
       "approved": "Đã duyệt",
       "rejected": "Bị từ chối",
-      "current": "Đang sử dụng",
+      "current": "Hiện tại",
       "superseded": "Đã thay thế",
       "unknown": "Không rõ"
     }
@@ -760,7 +783,7 @@
     "kind_other": "khác",
     "status_Superseded": "Phiên bản đã thay thế",
     "status_Approved": "Đang hiệu lực",
-    "status_Current": "Đang hiệu lực",
+    "status_Current": "Hiện tại",
     "status_Draft": "Bản nháp",
     "status_PendingApproval": "Chờ duyệt",
     "status_Rejected": "Bị từ chối",
@@ -769,7 +792,7 @@
     "sessionStatus_Unknown": "Không rõ",
     "sessionStatus_PendingApproval": "Chờ duyệt",
     "sessionStatus_Approved": "Đang hiệu lực",
-    "sessionStatus_Current": "Đang hiệu lực",
+    "sessionStatus_Current": "Hiện tại",
     "sessionStatus_Superseded": "Phiên bản đã thay thế",
     "sessionStatus_Rejected": "Bị từ chối",
     "sessionStatus_Failed": "Lỗi"

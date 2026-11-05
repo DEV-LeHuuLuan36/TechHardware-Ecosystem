@@ -391,6 +391,12 @@ _QTY_UNIT_RE = re.compile(
 )
 _STORAGE_UNIT_RE = re.compile(r"\b(\d{1,4})\s*(GB|TB|MB)\b", re.IGNORECASE)
 _BARE_NUMBER_RE = re.compile(r"(?<![\w.,])(\d{1,4})(?![\w])")
+#: A number followed by one of these words counts something other than
+#: products ("tối đa 3 câu", "2 dòng"), so it is never a quantity.
+_NON_QTY_COUNTER_RE = re.compile(
+    r"^\s*(câu|dòng|dong|từ|chữ|ý|phần|mục|bước|lần|đoạn|trang)\b",
+    re.IGNORECASE,
+)
 
 
 def _strip_accents(text: str) -> str:
@@ -424,13 +430,20 @@ def _storage_in_text(text: str) -> Optional[str]:
 
 def _bare_number_in_text(text: str) -> Optional[int]:
     """A standalone number that is neither a quantity nor a storage unit."""
-    m = _BARE_NUMBER_RE.search(text)
-    if m is None:
-        return None
-    try:
-        return int(m.group(1))
-    except ValueError:
-        return None
+    for m in _BARE_NUMBER_RE.finditer(text or ""):
+        # "tối đa 3 câu" counts sentences, not products, so the number
+        # must not be read as an order quantity.
+        if _NON_QTY_COUNTER_RE.match(text[m.end():]):
+            continue
+        # "mua 20 chiếc" already carries an explicit unit, so the
+        # quantity resolver handles it — a bare read would double-count.
+        if _QTY_UNIT_RE.match(text[m.start():]):
+            continue
+        try:
+            return int(m.group(1))
+        except ValueError:
+            return None
+    return None
 
 
 def _color_in_text(text: str, variants: List[Dict[str, Any]]) -> Optional[str]:

@@ -24,7 +24,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 
 from config.llm import B_EFF, OLLAMA_NUM_CTX, R_RESERVE, describe_budget
@@ -277,6 +277,125 @@ def _exclusion_reason(doc: Dict[str, Any]) -> str:
     if status == "Draft":
         return "Bản nháp chưa gửi duyệt"
     return status or "Không xác định"
+
+
+@router.get("/sessions")
+async def kb_sessions(
+    _user: dict = Depends(require_role(
+        Role.SALES_MANAGER, Role.PRODUCT_ADMIN, Role.SYSTEM_ADMIN
+    )),
+) -> List[Dict[str, Any]]:
+    """List every data session with its headline counts.
+
+    The admin portal uses this to populate the "phiên bản dữ liệu"
+    selector. Older sessions are included so an operator can inspect
+    them; the dashboard defaults to the current one.
+    """
+    db = get_database()
+    rows = await db["docx_sessions"].find({}).sort("session_no", -1).to_list(length=200)
+    out: List[Dict[str, Any]] = []
+    for row in rows:
+        counts = row.get("counts") or {}
+        applied = row.get("applied_counts") or {}
+        out.append({
+            "id": str(row.get("_id")),
+            "session_no": int(row.get("session_no") or 0),
+            "session_name": row.get("session_name") or "",
+            "filename": row.get("filename") or "",
+            "status": row.get("status") or "",
+            "uploaded_by": row.get("uploaded_by") or "",
+            "uploaded_at": _iso(row.get("uploaded_at")),
+            "approved_at": _iso(row.get("approved_at")),
+            "products": int(counts.get("products") or 0),
+            "product_groups": int(counts.get("product_groups") or 0),
+            "guides": int(counts.get("guides") or 0),
+            "policies": int(counts.get("policies") or 0),
+            "others": int(counts.get("others") or 0),
+            "images": int(counts.get("images") or 0),
+            "images_persisted": int(applied.get("images_persisted") or 0),
+        })
+    return out
+
+
+@router.get("/session-stats")
+async def kb_session_stats(
+    session_id: Optional[str] = Query(
+        default=None,
+        description="Session id; empty = the Current session.",
+    ),
+    _user: dict = Depends(require_role(
+        Role.SALES_MANAGER, Role.PRODUCT_ADMIN, Role.SYSTEM_ADMIN
+    )),
+) -> Dict[str, Any]:
+    """Headline counts for ONE data session.
+
+    Without ``session_id`` the current session is used. Products,
+    documents and price lists are counted per session so the dashboard
+    never mixes a new session with the historical ones.
+    """
+    from bson import ObjectId
+
+    db = get_database()
+    session = None
+    if session_id:
+        try:
+            session = await db["docx_sessions"].find_one({"_id": ObjectId(session_id)})
+        except Exception:
+            session = None
+        if session is None:
+            session = await db["docx_sessions"].find_one({"id": session_id})
+    else:
+        session = await db["docx_sessions"].find_one({"status": "Current"})
+
+    if session is None:
+        return {
+            "session": None,
+            "products": 0,
+            "variants": 0,
+            "categories": 0,
+            "documents": 0,
+            "price_lists": 0,
+            "images_in_docx": 0,
+            "images_persisted": 0,
+        }
+
+    sid = str(session.get("_id"))
+    counts = session.get("counts") or {}
+    applied = session.get("applied_counts") or {}
+
+    product_q = {"current_session_id": sid}
+    products = await db["products"].count_documents(product_q)
+    variants = 0
+    async for row in db["products"].aggregate([
+        {"$match": product_q},
+        {"$project": {"n": {"$size": {"$ifNull": ["$variants", []]}}}},
+        {"$group": {"_id": None, "total": {"$sum": "$n"}}},
+    ]):
+        variants = int(row.get("total") or 0)
+
+    category_ids = {
+        p.get("category_id")
+        async for p in db["products"].find(product_q, {"category_id": 1}).limit(2000)
+        if p.get("category_id")
+    }
+    categories = len(category_ids)
+
+    documents = await db["document_versions"].count_documents({
+        "docx_session_id": sid,
+        "status": {"$in": ["Approved", "Current"]},
+    })
+    price_lists = await db["price_lists"].count_documents({"session_id": sid})
+
+    return {
+        "session": _session_to_overview(session),
+        "products": products,
+        "variants": variants,
+        "categories": categories,
+        "documents": documents,
+        "price_lists": price_lists,
+        "images_in_docx": int(counts.get("images") or 0),
+        "images_persisted": int(applied.get("images_persisted") or 0),
+    }
 
 
 @router.get("/capacity")

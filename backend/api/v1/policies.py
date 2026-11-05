@@ -37,8 +37,9 @@ def _policy_approver() -> Any:
 
     Mirrors the DOCX session rule: a reviewer may approve or reject,
     and BR-02 blocks the author from approving their own draft.
+    Sales Manager authors drafts but never approves them.
     """
-    return require_role(Role.PRODUCT_ADMIN, Role.SALES_MANAGER, Role.SYSTEM_ADMIN)
+    return require_role(Role.PRODUCT_ADMIN, Role.SYSTEM_ADMIN)
 
 
 def _parse_dt(value: Optional[str]) -> Optional[datetime]:

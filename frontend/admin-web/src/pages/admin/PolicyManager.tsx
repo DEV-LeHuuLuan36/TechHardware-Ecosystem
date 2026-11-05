@@ -10,9 +10,10 @@ import {
 } from '../../services/api';
 import { useAuth } from '../../context/AuthContext';
 import { useTranslation } from '../../context/I18nContext';
-import { ROLES } from '../../roles';
+import { canDo } from '../../permissions';
 import { Link } from 'react-router-dom';
-import { formatVND } from '../../utils/format';
+import { formatDate, formatVND } from '../../utils/format';
+import { POLICY_STATUS_LABEL_KEY } from '../../utils/status';
 
 const S: Record<string, string> = {
   Draft: 'bg-slate-500/15 text-slate-300 border border-slate-500/30',
@@ -56,7 +57,6 @@ function TierPreview({ tiers }: { tiers: DiscountTier[] }) {
 export const PolicyManager: React.FC = () => {
   const { user: actor } = useAuth();
   const { t } = useTranslation();
-  const isSystemAdmin = actor?.role === ROLES.SYSTEM_ADMIN;
   const [tab, setTab] = useState<'pl' | 'dp'>('pl');
 
   const [priceLists, setPriceLists] = useState<PriceList[]>([]);
@@ -148,6 +148,34 @@ export const PolicyManager: React.FC = () => {
     await load();
   };
 
+  const decidePL = async (id: string, decision: 'approve' | 'reject') => {
+    setError(null);
+    try {
+      const note = decision === 'reject'
+        ? window.prompt(t('policyManager.rejectReasonPrompt', 'Lý do từ chối:'), '')
+        : undefined;
+      if (decision === 'reject' && !note?.trim()) return;
+      await policiesAPI.decidePriceList(id, { decision, note });
+      await load();
+    } catch (e: any) {
+      setError(getErrorMessage(e, t('policyManager.saveError')));
+    }
+  };
+
+  const decideDP = async (id: string, decision: 'approve' | 'reject') => {
+    setError(null);
+    try {
+      const note = decision === 'reject'
+        ? window.prompt(t('policyManager.rejectReasonPrompt', 'Lý do từ chối:'), '')
+        : undefined;
+      if (decision === 'reject' && !note?.trim()) return;
+      await policiesAPI.decideDiscountPolicy(id, { decision, note });
+      await load();
+    } catch (e: any) {
+      setError(getErrorMessage(e, t('policyManager.saveError')));
+    }
+  };
+
 
   const openDP = () => {
     setDpForm({
@@ -221,6 +249,9 @@ export const PolicyManager: React.FC = () => {
 
   const [showImport, setShowImport] = useState<null | 'pl' | 'dp'>(null);
 
+  const canCreate = canDo(actor?.role, 'pricing', 'create');
+  const canApprove = canDo(actor?.role, 'pricing', 'approve');
+
   return (
     <div className="space-y-6">
       {}
@@ -249,6 +280,22 @@ export const PolicyManager: React.FC = () => {
           >
             {t('policyManager.tabDiscount')}
           </button>
+          {canCreate && tab === 'pl' && (
+            <button
+              onClick={openPL}
+              className="px-4 py-2 text-xs font-bold rounded-xl bg-blue-600 hover:bg-blue-500 text-white border border-blue-500 inline-flex items-center gap-1.5"
+            >
+              <Plus className="w-3.5 h-3.5" /> {t('policyManager.addPriceList', 'Thêm bảng giá')}
+            </button>
+          )}
+          {canCreate && tab === 'dp' && (
+            <button
+              onClick={openDP}
+              className="px-4 py-2 text-xs font-bold rounded-xl bg-amber-600 hover:bg-amber-500 text-white border border-amber-500 inline-flex items-center gap-1.5"
+            >
+              <Plus className="w-3.5 h-3.5" /> {t('policyManager.addDiscountPolicy', 'Thêm chính sách')}
+            </button>
+          )}
         </div>
       </div>
 
@@ -285,20 +332,36 @@ export const PolicyManager: React.FC = () => {
                 <td className="p-4 text-slate-400 font-mono">{pl.product_id}</td>
                 <td className="p-4 text-emerald-300 font-mono">{formatVND(pl.list_price)}</td>
                 <td className="p-4 text-slate-400">
-                  {new Date(pl.effective_from).toLocaleDateString()}
-                  {pl.effective_to ? ` — ${new Date(pl.effective_to).toLocaleDateString()}` : ' — ∞'}
+                  {formatDate(pl.effective_from)}
+                  {pl.effective_to ? ` — ${formatDate(pl.effective_to)}` : ' — ∞'}
                 </td>
                 <td className="p-4">
-                  <span className={`text-[10px] font-bold px-2 py-0.5 rounded border ${S[pl.status] || ''}`}>{pl.status}</span>
+                  <span className={`text-[10px] font-bold px-2 py-0.5 rounded border ${S[pl.status] || ''}`}>
+                    {t(POLICY_STATUS_LABEL_KEY[pl.status] || 'policyManager.statusApproved')}
+                  </span>
                 </td>
                 <td className="p-4 text-slate-400">{pl.created_by}</td>
                 <td className="p-4 text-right">
-                  {pl.status === 'Draft' && pl.created_by === actor?.username && (
-                    <button onClick={() => sendPL(pl.id)}
-                      className="flex items-center gap-1 px-2 py-1 text-[10px] bg-amber-500/20 text-amber-300 hover:bg-amber-500/30 border border-amber-500/30 rounded font-bold ml-auto">
-                      <Send className="w-3 h-3" /> {t('policyManager.submit')}
-                    </button>
-                  )}
+                  <div className="flex justify-end items-center gap-1.5">
+                    {pl.status === 'Draft' && pl.created_by === actor?.username && (
+                      <button onClick={() => sendPL(pl.id)}
+                        className="flex items-center gap-1 px-2 py-1 text-[10px] bg-amber-500/20 text-amber-300 hover:bg-amber-500/30 border border-amber-500/30 rounded font-bold">
+                        <Send className="w-3 h-3" /> {t('policyManager.submit')}
+                      </button>
+                    )}
+                    {canApprove && pl.status === 'PendingApproval' && pl.created_by !== actor?.username && (
+                      <>
+                        <button onClick={() => decidePL(pl.id, 'approve')}
+                          className="px-2 py-1 text-[10px] bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/30 border border-emerald-500/30 rounded font-bold">
+                          {t('policyManager.approve', 'Duyệt')}
+                        </button>
+                        <button onClick={() => decidePL(pl.id, 'reject')}
+                          className="px-2 py-1 text-[10px] bg-rose-500/20 text-rose-300 hover:bg-rose-500/30 border border-rose-500/30 rounded font-bold">
+                          {t('policyManager.reject', 'Từ chối')}
+                        </button>
+                      </>
+                    )}
+                  </div>
                 </td>
               </>
             )}
@@ -338,23 +401,39 @@ export const PolicyManager: React.FC = () => {
                 </td>
                 <td className="p-4 text-slate-300 font-mono">{dp.tiers?.length ?? 0}</td>
                 <td className="p-4 text-slate-400">
-                  {new Date(dp.effective_from).toLocaleDateString()}
-                  {dp.effective_to ? ` — ${new Date(dp.effective_to).toLocaleDateString()}` : ' — ∞'}
+                  {formatDate(dp.effective_from)}
+                  {dp.effective_to ? ` — ${formatDate(dp.effective_to)}` : ' — ∞'}
                 </td>
                 <td className="p-4">
-                  <span className={`text-[10px] font-bold px-2 py-0.5 rounded border ${S[dp.status] || ''}`}>{dp.status}</span>
+                  <span className={`text-[10px] font-bold px-2 py-0.5 rounded border ${S[dp.status] || ''}`}>
+                    {t(POLICY_STATUS_LABEL_KEY[dp.status] || 'policyManager.statusApproved')}
+                  </span>
                   {dp.status === 'Rejected' && dp.rejection_note && (
                     <div className="text-[10px] text-rose-300 mt-0.5 italic">"{dp.rejection_note}"</div>
                   )}
                 </td>
                 <td className="p-4 text-slate-400">{dp.created_by}</td>
                 <td className="p-4 text-right">
-                  {dp.status === 'Draft' && dp.created_by === actor?.username && (
-                    <button onClick={() => sendDP(dp.id)}
-                      className="flex items-center gap-1 px-2 py-1 text-[10px] bg-amber-500/20 text-amber-300 hover:bg-amber-500/30 border border-amber-500/30 rounded font-bold ml-auto">
-                      <Send className="w-3 h-3" /> {t('policyManager.submit')}
-                    </button>
-                  )}
+                  <div className="flex justify-end items-center gap-1.5">
+                    {dp.status === 'Draft' && dp.created_by === actor?.username && (
+                      <button onClick={() => sendDP(dp.id)}
+                        className="flex items-center gap-1 px-2 py-1 text-[10px] bg-amber-500/20 text-amber-300 hover:bg-amber-500/30 border border-amber-500/30 rounded font-bold">
+                        <Send className="w-3 h-3" /> {t('policyManager.submit')}
+                      </button>
+                    )}
+                    {canApprove && dp.status === 'PendingApproval' && dp.created_by !== actor?.username && (
+                      <>
+                        <button onClick={() => decideDP(dp.id, 'approve')}
+                          className="px-2 py-1 text-[10px] bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/30 border border-emerald-500/30 rounded font-bold">
+                          {t('policyManager.approve', 'Duyệt')}
+                        </button>
+                        <button onClick={() => decideDP(dp.id, 'reject')}
+                          className="px-2 py-1 text-[10px] bg-rose-500/20 text-rose-300 hover:bg-rose-500/30 border border-rose-500/30 rounded font-bold">
+                          {t('policyManager.reject', 'Từ chối')}
+                        </button>
+                      </>
+                    )}
+                  </div>
                 </td>
               </>
             )}

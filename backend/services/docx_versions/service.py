@@ -787,6 +787,48 @@ class DocxSessionService:
         return await self.repo.get_by_id(session_id)
 
 
+async def _load_session_images(
+    data: CatalogueData, session: Dict[str, Any]
+) -> List[Any]:
+    """Return the image assignments that still carry their bytes.
+
+    The session row only stores image METADATA (sku, extension, mime
+    type) — the binary payload is never written to MongoDB. Approval
+    therefore re-reads the original DOCX from ``file_path`` to obtain
+    the bytes and to bind each picture to its SKU. When the source
+    file is gone the metadata-only list is returned so the rest of the
+    apply still succeeds.
+    """
+    from pathlib import Path
+
+    file_path = session.get("file_path")
+    if not file_path or not Path(file_path).exists():
+        logger.warning(
+            "_load_session_images: source DOCX %r unavailable; "
+            "applying without image bytes",
+            file_path,
+        )
+        return list(data.images or [])
+
+    try:
+        from .reader import ReaderDocCatalogue
+
+        result = ReaderDocCatalogue().read(file_path)
+    except Exception as exc:
+        logger.warning("_load_session_images: re-read failed: %s", exc)
+        return list(data.images or [])
+
+    images = [img for img in (result.data.images or []) if img.image_bytes]
+    if not images:
+        return list(data.images or [])
+
+    # Keep the SKU list of the applied payload authoritative: an image
+    # whose SKU is absent from the catalogue cannot be bound anyway.
+    known = {v.sku for p in data.products for v in p.variants}
+    bound = [img for img in images if img.sku and img.sku in known]
+    return bound or images
+
+
 async def _apply_session(
     data: CatalogueData,
     *,
@@ -812,10 +854,12 @@ async def _apply_session(
     uploaded_by = str(session.get("uploaded_by") or "")
     approved_by = str(actor.get("username") or "docx_session")
 
+    images = await _load_session_images(data, session)
+
     product_result = await apply_products(
         data.products,
         session_id=session_id,
-        images=data.images,
+        images=images,
         uploaded_by=uploaded_by,
         approved_by=approved_by,
     )

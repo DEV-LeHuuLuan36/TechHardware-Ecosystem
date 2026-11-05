@@ -48,7 +48,12 @@ def can_view_session(session: Dict[str, Any], user: Dict[str, Any]) -> bool:
     if has_role(user, Role.SALES_MANAGER):
         return is_session_owner(session, user) or session.get("status") == "Current"
     if has_role(user, Role.PRODUCT_ADMIN):
-        return session.get("status") in REVIEWER_STATUSES
+        # A reviewer sees the queue plus what is live; a session they
+        # uploaded themselves stays visible so they can track it.
+        return (
+            session.get("status") in REVIEWER_STATUSES
+            or is_session_owner(session, user)
+        )
     return False
 
 
@@ -75,7 +80,9 @@ def can_decide_session(user: Dict[str, Any]) -> bool:
 
 def can_submit_session(user: Dict[str, Any]) -> bool:
     """Only submitters may upload a session for review."""
-    return has_role(user, Role.SALES_MANAGER, Role.SYSTEM_ADMIN)
+    return has_role(
+        user, Role.SALES_MANAGER, Role.PRODUCT_ADMIN, Role.SYSTEM_ADMIN
+    )
 
 
 def is_catalogue_managed(record: Dict[str, Any]) -> bool:

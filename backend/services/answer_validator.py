@@ -19,6 +19,7 @@ RULE_NUMERIC_MISMATCH = "numeric_mismatch"
 RULE_HALLUCINATED_PRODUCT = "hallucinated_product"
 RULE_NO_CITATIONS = "no_citations"
 RULE_HALLUCINATED_SPEC = "hallucinated_spec"
+RULE_HALLUCINATED_STOCK = "hallucinated_stock"
 RULE_ARITHMETIC_MISMATCH = "arithmetic_mismatch"
 
 @dataclass
@@ -97,6 +98,7 @@ _INTERNAL_LABEL_PATTERNS: tuple[str, ...] = (
     # A period that a thousands separator follows ("17.990.000đ") is not
     # the end of a sentence, so it never closes the preamble.
     r"^\s*T.i hi.u r.ng b.n .ang y.u c.u[^.\n]*\.(?!\d)\s*",
+    r"^\s*T.i c. th. gi.p b.n tr. l.i c.u h.i c.a kh.ch h.ng[^.\n]*\n?",
     r"^\s*T.i c. th. gi.p b.n tr. l.i[^.\n]*\.(?!\d)\s*",
     r"^\s*T.i c. th. gi.p b.n vi.t[^\n]*\n?",
     r"C.u h.i c.a kh.ch h.ng l.[^\n]*\n?",
@@ -119,24 +121,33 @@ _INTERNAL_LABEL_PATTERNS: tuple[str, ...] = (
     r"\n+\s*L[ưuz]u\s+[ýy]\s*:[^\n]*(?:C[ÂA]U\s+H[ỎO]I|S[ỰU]\s+KI[ỆE]N|[Dd].\s+li[ệe]u)[^\n]*",
     r"^\s*D..i\s+",
     r"^\s*D..i (cho|v.i)[^\n]*c.u h.i[^\n]*\n?",
+    # The model narrates the instruction it was given before answering.
+    r"^\s*C.u\s+tr.\s+l.i\s+c.a\s+b.n\s+c.n\s+tu.n\s+theo[^\n]*\n?",
+    r"^\s*D..i\s+c.a\s+b.n\s*:?[^\n]*\n?",
+    # The model echoes the Rule Engine's own preamble ("Thông tin đã xác
+    # minh từ hệ thống:") — that label must not reach the chat bubble.
+    r"^\s*Th.ng\s+tin\s+[đd][aáã]\s+x[cáa]c\s+minh\s+t.\s+h.\s+th.ng[^\n]*\n?",
 )
 
 
 def _unwrap_wrapping_quotes(text: str) -> str:
-    """Strip one pair of double quotes wrapping the whole answer.
+    """Strip the double quotes the model used to wrap the answer.
 
     The model sometimes returns the customer-facing message as a quoted
     string. The quotes are scaffolding, not part of the answer, so they
-    must not reach the chat bubble.
+    must not reach the chat bubble. The wrap covers the whole answer or
+    only its first sentence, so both shapes are unwrapped.
     """
     stripped = text.strip()
-    if (
-        len(stripped) >= 2
-        and stripped.startswith('"')
-        and stripped.endswith('"')
-        and stripped.count('"') % 2 == 0
-    ):
-        return stripped[1:-1].strip()
+    if len(stripped) >= 2 and stripped.startswith('"'):
+        # Whole-answer wrap: the closing quote ends the last sentence.
+        if stripped.endswith('"') and stripped.count('"') % 2 == 0:
+            return stripped[1:-1].strip()
+        # First-sentence wrap: the closing quote sits right after the
+        # first sentence and is followed by more content.
+        m = re.match(r'^"(?P<body>.+?)"\s+(?P<rest>\S.*)$', stripped, re.DOTALL)
+        if m:
+            return f"{m.group('body').strip()} {m.group('rest').strip()}".strip()
     return text
 
 
@@ -163,6 +174,9 @@ def _scrub_internal_labels(answer: str) -> str:
         candidate = re.sub(pat, "", out, flags=re.IGNORECASE | re.MULTILINE)
         if _money_amounts(candidate) == _money_amounts(out):
             out = candidate
+    # Removing a preamble can expose a quoted answer that was hidden
+    # behind it, so the wrap is unwrapped again before the answer ships.
+    out = _unwrap_wrapping_quotes(out)
     out = re.sub(r"\n{3,}", "\n\n", out)
     return out.strip()
 
@@ -503,6 +517,65 @@ _STOCK_NEG_RE = re.compile(
 )
 _STOCK_POS_RE = re.compile(r"\bdu\b")
 _CLAUSE_SPLIT_RE = re.compile(r"[,;]|nhung|\bma\b", re.IGNORECASE)
+
+#: A clause that asserts a specific stock count. The catalogue leaves
+#: the inventory unconfirmed, so any concrete number here is invented.
+_STOCK_COUNT_RE = re.compile(
+    r"(?<!\d)(\d{1,5})\s*(chi[eêế]c|chiec|m[aá]y|may|c[aá]i|cai|s[aả]n\s*ph[aâẩ]m)\b",
+    re.IGNORECASE,
+)
+#: A clause that promises availability.
+_STOCK_PROMISE_RE = re.compile(
+    r"(con\s+hang|con\s+san|con\s+co\s+san|con\s+lai|"
+    r"so\s+luong\s+hang\s+con|hang\s+con\s+co|"
+    r"ton\s+kho|ton\s+\d{1,5}|"
+    r"con\s+\d{1,5}\s*(chi[eêế]c|chiec|m[aá]y|may)|"
+    r"kha\s+nang\s+(con|du|co)|"
+    r"du\s+(con|hang|giao)|"
+    r"san\s+co|"
+    r"cung\s+(con|du)|"
+    r"co\s+du\s+so\s+luong)",
+    re.IGNORECASE,
+)
+
+
+def _detect_unconfirmed_stock_claim(
+    answer: str,
+    f_block_text: str,
+) -> ValidationFinding | None:
+    """Reject a stock count the catalogue never confirmed.
+
+    A catalogue row without an inventory number says "chưa xác nhận".
+    The model must repeat that, so any concrete stock figure — or a
+    promise to deliver — is an invented claim.
+    """
+    if not answer or not answer.strip():
+        return None
+    f_norm = _strip_diacritics((f_block_text or "").lower())
+    if "chua xac nhan" not in f_norm:
+        return None
+    for sent in re.split(r"(?<=[.;!\n])\s+", answer or ""):
+        clause = sent.strip()
+        if not clause:
+            continue
+        norm = _strip_diacritics(clause.lower())
+        if "chua xac nhan" in norm or "khong xac nhan" in norm:
+            continue
+        if not _STOCK_PROMISE_RE.search(norm):
+            continue
+        if _STOCK_COUNT_RE.search(clause) or _STOCK_POS_RE.search(norm):
+            return ValidationFinding(
+                rule=RULE_HALLUCINATED_STOCK,
+                field="stock",
+                original_value=clause[:120],
+                replaced_with=None,
+                reason=(
+                    "kho chưa xác nhận tồn kho nhưng câu trả lời tự gán "
+                    "số lượng cụ thể hoặc hứa đáp ứng"
+                ),
+                snippet=clause[:120],
+            )
+    return None
 
 
 def _is_stock_sentence(sent: str, stock_qty: int, qtys: list[int]) -> bool:
@@ -1103,12 +1176,54 @@ def _phrase_in_negative_sentence(answer: str, phrase: str) -> bool:
     )
 
 
+#: The model claims the catalogue holds nothing, while the Rule Engine
+#: already produced verified facts for the turn.
+_NO_DATA_DENIAL_RE = re.compile(
+    r"(khong\s+co\s+(thong\s+tin|du\s+lieu|san\s+pham)|"
+    r"chua\s+co\s+(thong\s+tin|du\s+lieu|san\s+pham)|"
+    r"khong\s+tim\s+thay\s+thong\s+tin|"
+    r"khong\s+co\s+(du\s+lieu|thong\s+tin)\s+ve|"
+    r"khong\s+co\s+trong\s+co\s+s[oô]\s+tri\s+th[ứu]c)",
+    re.IGNORECASE,
+)
+
+
+def _detect_false_no_data_denial(
+    answer: str,
+    f_block_text: str,
+) -> ValidationFinding | None:
+    """Reject a denial of data the Rule Engine already verified.
+
+    The F-block carries the facts for this turn, so an answer that
+    claims the catalogue holds nothing contradicts the answer it was
+    given.
+    """
+    if not answer or not answer.strip():
+        return None
+    if not (f_block_text or "").strip():
+        return None
+    norm = _strip_diacritics(answer.lower())
+    m = _NO_DATA_DENIAL_RE.search(norm)
+    if m is None:
+        return None
+    return ValidationFinding(
+        rule=RULE_HALLUCINATED_PRODUCT,
+        field="no_data_denial",
+        original_value=answer[:120],
+        replaced_with=None,
+        reason=(
+            "câu trả lời nói không có dữ liệu trong khi tri thức đã có "
+            "dữ liệu xác minh cho lượt này"
+        ),
+        snippet=answer[:120],
+    )
+
+
 def _detect_hallucinated_products(
     answer: str,
     build: Any,
+    known_skus: Sequence[str] | None = None,
 ) -> list[ValidationFinding]:
-
-
     if not answer:
         return []
     valid = _candidate_model_families(build)
@@ -1124,17 +1239,17 @@ def _detect_hallucinated_products(
 
                                   
     product_phrases = _extract_product_phrases(answer)
-    known_skus = set()
+    sku_set = {str(s).strip().upper() for s in (known_skus or []) if s}
     try:
         for seg in getattr(build, "segments", None) or []:
             sku = seg.get("variant_sku") if isinstance(seg, dict) else getattr(seg, "variant_sku", None)
             if sku:
-                known_skus.add(str(sku).strip().upper())
+                sku_set.add(str(sku).strip().upper())
     except Exception:
         pass
     flagged: list[ValidationFinding] = []
     for phrase in product_phrases:
-        if str(phrase or "").strip().upper() in known_skus:
+        if str(phrase or "").strip().upper() in sku_set:
             continue
         phrase_norm = _strip_diacritics(_normalize_ws(phrase).lower())
         if not phrase_norm:
@@ -2179,6 +2294,9 @@ _REFUSAL_PATTERNS = (
     r"tôi xin lỗi",
     r"xin lỗi[,.]?\s*(nhưng\s*)?(tôi\s*)?không thể giúp",
     r"không thể (giúp|hỗ trợ|trả lời)",
+    r"không thể tư vấn",
+    r"không thể (cung cấp|cung cấp thông tin|cung cấp giá)",
+    r"không (cung cấp|giải đáp được)",
     r"không giúp được",
     r"rất tiếc[,.]?\s*(tôi\s*)?không thể",
     r"as an ai",
@@ -2721,6 +2839,19 @@ def validate_answer(
     f_vnd = s_vnd or f_vnd_text
     f_pct = s_pct or f_pct_text
 
+    denial = _detect_false_no_data_denial(answer, f_block_text)
+    if denial is not None:
+        findings.append(denial)
+        return ValidationOutcome(
+            outcome="FALLBACK",
+            corrected_answer=_format_fblock_as_answer(f_block_text),
+            findings=findings,
+            warnings=[
+                "answer denied data the knowledge base holds; "
+                "Rule Engine facts returned instead"
+            ],
+        )
+
     if (
         pricing_results
         and not s_vnd
@@ -2799,7 +2930,9 @@ def validate_answer(
 
     corrected = _scrub_internal_labels(corrected)
 
-    product_findings = _detect_hallucinated_products(corrected, build)
+    product_findings = _detect_hallucinated_products(
+        corrected, build, known_skus=list(target_variant_skus or []) or None,
+    )
     findings.extend(product_findings)
     if product_findings:
         return ValidationOutcome(
@@ -2818,6 +2951,19 @@ def validate_answer(
         target_variant_skus=list(target_variant_skus or []) or None,
     )
     findings.extend(spec_findings)
+
+    stock_finding = _detect_unconfirmed_stock_claim(corrected, f_block_text)
+    if stock_finding is not None:
+        findings.append(stock_finding)
+        return ValidationOutcome(
+            outcome="FALLBACK",
+            corrected_answer=_format_fblock_as_answer(f_block_text),
+            findings=findings,
+            warnings=[
+                "answer claimed a stock count the catalogue never confirmed; "
+                "Rule Engine facts returned instead"
+            ],
+        )
 
     corrected = _consolidate_sentinel_placeholders(corrected)
 

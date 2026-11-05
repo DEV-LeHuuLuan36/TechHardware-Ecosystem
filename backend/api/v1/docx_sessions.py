@@ -271,7 +271,9 @@ def _docx_has_phan1(path: str) -> bool:
 @router.post("/classify-files")
 async def classify_files(
     files: list[UploadFile] = File(default_factory=list),
-    _actor: dict = Depends(require_role(Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
+    _actor: dict = Depends(require_role(
+        Role.SALES_MANAGER, Role.PRODUCT_ADMIN, Role.SYSTEM_ADMIN
+    )),
 ) -> Dict[str, Any]:
     """Return one label per uploaded file: "session" or "attachment".
 
@@ -322,7 +324,9 @@ async def classify_files(
 async def preview_docx_session(
     file: UploadFile = File(...),
     attached_documents: list[UploadFile] = File(default_factory=list),
-    _actor: dict = Depends(require_role(Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
+    _actor: dict = Depends(require_role(
+        Role.SALES_MANAGER, Role.PRODUCT_ADMIN, Role.SYSTEM_ADMIN
+    )),
 ) -> Dict[str, Any]:
     """Parse the uploaded DOCX and return counts, errors, warnings,
     and a diff vs the current DB snapshot. Does NOT create a session.
@@ -396,7 +400,9 @@ async def submit_docx_session(
     file: UploadFile = File(...),
     session_name: Optional[str] = Form(None),
     attached_documents: list[UploadFile] = File(default_factory=list),
-    actor: dict = Depends(require_role(Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
+    actor: dict = Depends(require_role(
+        Role.SALES_MANAGER, Role.PRODUCT_ADMIN, Role.SYSTEM_ADMIN
+    )),
 ) -> Dict[str, Any]:
     """Upload the DOCX and create a PendingApproval session.
 
@@ -698,7 +704,9 @@ async def reject_docx_session(
 @router.post("/{session_id}/resubmit")
 async def resubmit_docx_session(
     session_id: str,
-    actor: dict = Depends(require_role(Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
+    actor: dict = Depends(require_role(
+        Role.SALES_MANAGER, Role.PRODUCT_ADMIN, Role.SYSTEM_ADMIN
+    )),
 ) -> Dict[str, Any]:
     """Send a rejected session back into the review queue."""
     try:

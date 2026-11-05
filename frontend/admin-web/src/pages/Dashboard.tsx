@@ -10,12 +10,11 @@ import {
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Cell,
 } from 'recharts';
 import {
-  productsAPI,
-  categoriesAPI,
-  documentsAPI,
   dashboardAPI,
   knowledgeBaseAPI,
   getErrorMessage,
+  type KBSessionListItem,
+  type KBSessionStats,
 } from '../services/api';
 import { useTranslation } from '../context/I18nContext';
 
@@ -178,54 +177,88 @@ const AssistantUsageBlock: React.FC = () => {
 
 export const Dashboard: React.FC = () => {
   const { t } = useTranslation();
-  const [stats, setStats] = useState({
-    products: 0,
-    categories: 0,
-    documents: 0,
-    productsInSession: 0,
-  });
+  const [sessions, setSessions] = useState<KBSessionListItem[]>([]);
+  const [selectedSessionId, setSelectedSessionId] = useState<string>('');
+  const [stats, setStats] = useState<KBSessionStats | null>(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    const fetchDashboardData = async () => {
+    const loadSessions = async () => {
       try {
-        const [prodRes, catRes, docRes] = await Promise.all([
-          productsAPI.list({ page_size: 1 }),
-          categoriesAPI.list(),
-          documentsAPI.list(),
-        ]);
-        let inSession = 0;
-        try {
-          const ov = await knowledgeBaseAPI.overview();
-          inSession = ov.data?.products_in_current_session ?? 0;
-        } catch {
-          inSession = 0;
-        }
-
-        setStats({
-          products: prodRes.data.total || 0,
-          categories: catRes.data?.length || 0,
-          documents: docRes.data?.length || 0,
-          productsInSession: inSession,
-        });
+        const res = await knowledgeBaseAPI.sessions();
+        const list = res.data || [];
+        setSessions(list);
+        const current = list.find((s) => s.status === 'Current') || list[0];
+        if (current) setSelectedSessionId(current.id);
       } catch (err) {
-        console.error('Failed to load dashboard metrics', err);
-      } finally {
-        setLoading(false);
+        console.error('Failed to load data sessions', err);
       }
     };
-    fetchDashboardData();
+    loadSessions();
   }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    const loadStats = async () => {
+      setLoading(true);
+      try {
+        const res = await knowledgeBaseAPI.sessionStats(selectedSessionId || null);
+        if (!cancelled) setStats(res.data);
+      } catch (err) {
+        console.error('Failed to load session stats', err);
+        if (!cancelled) setStats(null);
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    };
+    loadStats();
+    return () => { cancelled = true; };
+  }, [selectedSessionId]);
+
+  const selectedSession = sessions.find((s) => s.id === selectedSessionId) || null;
+  const isCurrent = selectedSession?.status === 'Current';
 
   return (
     <div className="space-y-8">
       {}
-      <div>
-        <h1 className="text-2xl font-extrabold text-white tracking-tight">
-          {t('dashboard.title')}
-        </h1>
-        <p className="text-xs text-slate-400 mt-1">{t('dashboard.subtitle')}</p>
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-extrabold text-white tracking-tight">
+            {t('dashboard.title')}
+          </h1>
+          <p className="text-xs text-slate-400 mt-1">{t('dashboard.subtitle')}</p>
+        </div>
+        <label className="flex flex-col gap-1">
+          <span className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
+            {t('dashboard.sessionLabel', 'Phiên bản dữ liệu')}
+          </span>
+          <select
+            value={selectedSessionId}
+            onChange={(e) => setSelectedSessionId(e.target.value)}
+            className="bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-slate-300 focus:outline-none"
+          >
+            {sessions.map((s) => (
+              <option key={s.id} value={s.id}>
+                {t('dashboard.sessionOption', {
+                  no: String(s.session_no),
+                  name: s.session_name || s.filename,
+                })}
+                {s.status === 'Current' ? ` — ${t('dashboard.sessionCurrent', 'Hiện tại')}` : ''}
+              </option>
+            ))}
+          </select>
+        </label>
       </div>
+
+      {selectedSession && (
+        <p className="text-[11px] text-slate-500">
+          {t('dashboard.sessionScopeHint', 'Số liệu dưới đây chỉ tính phiên bản đang chọn.')}
+          {' '}
+          {isCurrent
+            ? t('dashboard.sessionCurrent', 'Hiện tại')
+            : t('dashboard.sessionHistorical', 'Lịch sử')}
+        </p>
+      )}
 
       {}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
@@ -238,11 +271,13 @@ export const Dashboard: React.FC = () => {
               <Cpu className="w-4 h-4" />
             </div>
           </div>
-          <div className="text-2xl font-extrabold text-white">{loading ? '...' : stats.products.toLocaleString('vi-VN')}</div>
+          <div className="text-2xl font-extrabold text-white">
+            {loading || !stats ? '...' : (stats.products || 0).toLocaleString('vi-VN')}
+          </div>
           <p className="text-[11px] text-slate-500">
-            {stats.productsInSession > 0
-              ? `${stats.productsInSession.toLocaleString('vi-VN')} trong phiên Current · ${(stats.products - stats.productsInSession).toLocaleString('vi-VN')} ngoài phiên · Toàn hệ thống mọi phiên bản dữ liệu`
-              : 'Toàn hệ thống · mọi phiên bản dữ liệu'}
+            {stats
+              ? `${(stats.variants || 0).toLocaleString('vi-VN')} biến thể · ${t('dashboard.sessionOnly', 'thuộc phiên đã chọn')}`
+              : '—'}
           </p>
           <Link to="/products" className="text-[11px] text-blue-400 hover:underline flex items-center gap-1 font-semibold">
             {t('dashboard.manageCatalog')} <ArrowUpRight className="w-3 h-3" />
@@ -258,8 +293,12 @@ export const Dashboard: React.FC = () => {
               <Database className="w-4 h-4" />
             </div>
           </div>
-          <div className="text-2xl font-extrabold text-white">{loading ? '...' : stats.categories.toLocaleString('vi-VN')}</div>
-          <p className="text-[11px] text-slate-500">Toàn hệ thống</p>
+          <div className="text-2xl font-extrabold text-white">
+            {loading || !stats ? '...' : (stats.categories || 0).toLocaleString('vi-VN')}
+          </div>
+          <p className="text-[11px] text-slate-500">
+            {t('dashboard.sessionOnly', 'thuộc phiên đã chọn')}
+          </p>
           <Link to="/categories" className="text-[11px] text-cyan-400 hover:underline flex items-center gap-1 font-semibold">
             {t('dashboard.viewCategories')} <ArrowUpRight className="w-3 h-3" />
           </Link>
@@ -274,8 +313,14 @@ export const Dashboard: React.FC = () => {
               <Bot className="w-4 h-4" />
             </div>
           </div>
-          <div className="text-2xl font-extrabold text-white">{loading ? '...' : stats.documents.toLocaleString('vi-VN')}</div>
-          <p className="text-[11px] text-slate-500">Toàn hệ thống · mọi trạng thái duyệt</p>
+          <div className="text-2xl font-extrabold text-white">
+            {loading || !stats ? '...' : (stats.documents || 0).toLocaleString('vi-VN')}
+          </div>
+          <p className="text-[11px] text-slate-500">
+            {stats
+              ? `${(stats.price_lists || 0).toLocaleString('vi-VN')} bảng giá · ${t('dashboard.sessionOnly', 'thuộc phiên đã chọn')}`
+              : '—'}
+          </p>
           <Link to="/documents" className="text-[11px] text-purple-400 hover:underline flex items-center gap-1 font-semibold">
             {t('dashboard.manageDocuments')} <ArrowUpRight className="w-3 h-3" />
           </Link>

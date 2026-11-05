@@ -16,6 +16,7 @@ import { useTranslation } from '../context/I18nContext';
 import { useAuth } from '../context/AuthContext';
 import { canDo } from '../permissions';
 import { Link } from 'react-router-dom';
+import { sessionStatusKey } from '../utils/status';
 
 // Day/hour in Vietnam timezone, 24h clock.
 function fmtDateTime(iso: string | null | undefined): string {
@@ -177,6 +178,7 @@ const KnowledgeBaseOverview: React.FC = () => {
 
 // A. Thanh phiên đang dùng: tên nguồn, phiên, ngày cập nhật, trạng thái.
 const SessionBanner: React.FC<{ overview: KBOverviewResponse | null }> = ({ overview }) => {
+  const { t } = useTranslation();
   if (!overview) return null;
   const current = overview.current_session;
   return (
@@ -195,7 +197,9 @@ const SessionBanner: React.FC<{ overview: KBOverviewResponse | null }> = ({ over
       </div>
       <div>
         <span className="text-slate-500">Trạng thái: </span>
-        <span className="text-slate-200">{current?.status || '—'}</span>
+        <span className="text-slate-200">
+          {t(`docxSessions.status.${sessionStatusKey(current?.status)}`)}
+        </span>
       </div>
       <Link to="/docx-sessions" className="ml-auto text-[11px] text-cyan-300 hover:underline font-semibold">
         Xem phiên dữ liệu

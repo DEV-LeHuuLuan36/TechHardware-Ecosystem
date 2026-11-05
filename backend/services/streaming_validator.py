@@ -190,6 +190,7 @@ def check_unit(unit: str, ctx: StreamCheckContext) -> tuple[str, str, str]:
         _reply_has_zero_money_when_f_has_numbers,
         _collect_f_numbers,
         _collect_structured_pricing,
+        _unwrap_wrapping_quotes,
     )
 
     text = unit or ""
@@ -200,6 +201,9 @@ def check_unit(unit: str, ctx: StreamCheckContext) -> tuple[str, str, str]:
     if _TEMPLATE_ECHO_RE.search(text):
         return "HOLD", text, "template_echo"
 
+    # The model often opens the answer with a quote; the quote must not
+    # reach the chat bubble, so it is stripped before any check runs.
+    text = _unwrap_wrapping_quotes(text)
     scrubbed = text
     for pat in _INTERNAL_LABEL_PATTERNS:
         scrubbed = re.sub(pat, "", scrubbed, flags=re.IGNORECASE | re.MULTILINE)

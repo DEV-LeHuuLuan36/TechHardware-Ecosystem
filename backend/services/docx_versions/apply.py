@@ -281,6 +281,11 @@ async def apply_products(
     db = get_database()
     products_col = db["products"]
 
+    # The DOCX binds one image per VARIANT row, so the image map is
+    # keyed by variant SKU (e.g. "TS-001"). A product row is keyed by
+    # product code (e.g. "M001"), so the lookup below must fall back
+    # to the first variant SKU of the product — otherwise every
+    # thumbnail stays empty and no image is ever persisted.
     images_index = _images_by_sku(images or [])
     persisted_paths: Dict[str, str] = {}
     for sku, items in images_index.items():
@@ -290,11 +295,6 @@ async def apply_products(
                 persisted_paths.setdefault(sku, path)
                 break
     images_persisted = len(persisted_paths)
-    if not products:
-        return {"upserted": 0, "variants": 0}
-
-    db = get_database()
-    products_col = db["products"]
 
     referenced_categories: Dict[str, str] = {}
     for p in products:
@@ -335,7 +335,14 @@ async def apply_products(
                 "variants.variant_sku": {"$in": list(incoming_skus)}
             })
         warranty_type = _warranty_type_from_market(canonical_variant.region)
-        product_thumbnail = persisted_paths.get(canonical_sku)
+        product_thumbnail = persisted_paths.get(canonical_sku) or next(
+            (
+                persisted_paths.get(_safe(v.sku))
+                for v in product.variants
+                if persisted_paths.get(_safe(v.sku))
+            ),
+            None,
+        )
         product_images: List[str] = (
             [product_thumbnail] if product_thumbnail else []
         )
@@ -843,27 +850,39 @@ async def apply_knowledge(
                     }
                 },
             )
-        else:
-            await versions_col.insert_one({
-                "document_id": doc_id,
-                "version_no": 1,
-                "status": "Approved",
-                "title": title,
-                "content_text": content,
-                "token_count": int(token_count or 0),
-                "scope": scope,
-                "kind": kind,
-                "docx_session_id": session_id,
-                "created_at": now,
-                "submitted_at": now,
-                "approved_at": now,
-                "created_by": actor_created_by,
-                "approved_by": actor_approved_by,
-            })
-            await documents_col.update_one(
-                {"_id": _to_oid(doc_id)},
-                {"$set": {"latest_version_no": 1, "latest_status": "Approved"}},
-            )
+            return
+
+        # Each data session contributes ONE revision of the document, so
+        # the revision number must continue the document's own history —
+        # not restart at 1 for every session. Older rows all carried
+        # version_no=1, which made a document spanning six sessions show
+        # six rows labelled "v1".
+        previous = await versions_col.find_one(
+            {"document_id": doc_id},
+            sort=[("version_no", -1), ("created_at", -1)],
+        )
+        version_no = int((previous or {}).get("version_no") or 0) + 1
+
+        await versions_col.insert_one({
+            "document_id": doc_id,
+            "version_no": version_no,
+            "status": "Approved",
+            "title": title,
+            "content_text": content,
+            "token_count": int(token_count or 0),
+            "scope": scope,
+            "kind": kind,
+            "docx_session_id": session_id,
+            "created_at": now,
+            "submitted_at": now,
+            "approved_at": now,
+            "created_by": actor_created_by,
+            "approved_by": actor_approved_by,
+        })
+        await documents_col.update_one(
+            {"_id": _to_oid(doc_id)},
+            {"$set": {"latest_version_no": version_no, "latest_status": "Approved"}},
+        )
 
     empty_warnings: List[str] = []
 

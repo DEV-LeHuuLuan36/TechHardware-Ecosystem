@@ -96,7 +96,13 @@
     "assistantTotalQueries": "Total queries",
     "assistantActiveUsers": "Active users",
     "assistantAvgPerDay": "Average per day with data",
-    "assistantDaysWithData": "Days with data"
+    "assistantDaysWithData": "Days with data",
+    "sessionLabel": "Data session",
+    "sessionOption": "Session #{{no}} — {{name}}",
+    "sessionCurrent": "Current",
+    "sessionHistorical": "History",
+    "sessionOnly": "in the selected session",
+    "sessionScopeHint": "The metrics below count the selected session only."
   },
   "products": {
     "title": "Products",
@@ -521,7 +527,13 @@
     "colApprovedAt": "Approved at",
     "clickToView": "View content",
     "compare": "Compare",
-    "submit": "Submit"
+    "submit": "Submit",
+    "upload": "Upload document",
+    "uploadNewVersion": "Upload new version",
+    "sessionScopeLabel": "Session scope",
+    "sessionScopeCurrent": "Current session",
+    "sessionScopeAll": "All sessions",
+    "sessionLabel": "Data session"
   },
   "approvalQueue": {
     "title": "Approval Queue",
@@ -592,9 +604,20 @@
     "importN": "Import {n} row(s)",
     "importPreviewError": "Could not preview the file.",
     "importCommitError": "Could not commit the import.",
-    "readOnly": "Read-only. Only System Admin can create or edit price lists and discount policies.",
+    "readOnly": "Read-only. Product Admin and System Admin can create or edit price lists and discount policies.",
     "docxSourcedNote": "Prices and discounts are sourced from DOCX sessions.",
-    "docxSourcedLink": "Open the DOCX sessions page"
+    "docxSourcedLink": "Open the DOCX sessions page",
+    "addPriceList": "Add price list",
+    "addDiscountPolicy": "Add discount policy",
+    "approve": "Approve",
+    "reject": "Reject",
+    "rejectReasonPrompt": "Rejection reason (required):",
+    "statusDraft": "Draft",
+    "statusPendingApproval": "Pending approval",
+    "statusApproved": "Approved",
+    "statusRejected": "Rejected",
+    "statusSuperseded": "Superseded",
+    "statusExpired": "Expired"
   },
   "policyApproval": {
     "title": "Policy approval",
@@ -690,7 +713,7 @@
       "pending": "Pending review",
       "approved": "Approved",
       "rejected": "Rejected",
-      "current": "In use",
+      "current": "Current",
       "superseded": "Superseded",
       "unknown": "Unknown"
     }
@@ -760,7 +783,7 @@
     "kind_other": "other",
     "status_Superseded": "Superseded",
     "status_Approved": "Active",
-    "status_Current": "Active",
+    "status_Current": "Current",
     "status_Draft": "Draft",
     "status_PendingApproval": "Pending approval",
     "status_Rejected": "Rejected",
@@ -769,7 +792,7 @@
     "sessionStatus_Unknown": "Unknown",
     "sessionStatus_PendingApproval": "Pending approval",
     "sessionStatus_Approved": "Active",
-    "sessionStatus_Current": "Active",
+    "sessionStatus_Current": "Current",
     "sessionStatus_Superseded": "Superseded",
     "sessionStatus_Rejected": "Rejected",
     "sessionStatus_Failed": "Failed"
