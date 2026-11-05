@@ -109,6 +109,13 @@ dài từ `re.findall(r"\b[A-Za-z0-9]{4,}\b")` nằm **bên trong** khoảng đ�
 `"tai nghe"` bị tách thêm mảnh `"nghe"`, mảnh này rồi lại được dùng để dò tên
 sản phẩm.
 
+### 1.13 Cụm sản phẩm khớp đuôi tên không làm hỏng lượt trả lời
+
+`services/answer_validator.py` — `_phrase_covered_by_title()` đọc `rest[0]` để
+xem từ đứng sau cụm có phải qualifier (`Pro`, `Max`) hay không. Khi cụm khớp
+**đuôi** của tên catalogue thì phần còn lại rỗng nên `rest[0]` ném `IndexError`,
+lượt trả lời thành lỗi 500. Nay kiểm tra phần còn lại trước khi đọc.
+
 ---
 
 ## 2. Không bịa dữ liệu thiếu (Part C)
@@ -168,8 +175,8 @@ có chiều dung lượng nên không bị hỏi "bao nhiêu GB".
 MongoDB; nạp catalogue trực tiếp từ DOCX.
 
 ```
-python -m pytest tests/test_100sku_dialogue_regression.py -q   → 450 passed
-python -m pytest tests/ -q                                     → 710 passed
+python -m pytest tests/test_100sku_dialogue_regression.py -q   → 452 passed
+python -m pytest tests/ -q                                     → 712 passed
 ```
 
 Phạm vi: 100 SKU resolve đúng dòng của mình · 6 nhóm nhiều biến thể · chuyển
@@ -249,7 +256,7 @@ chuyển chủ đề, RAM/storage/màu của sản phẩm cũ không còn rò sa
 | `backend/services/context_assembly/collector.py` | lọc ứng viên không liên quan trước khi dựng R-block, tra danh mục theo từ khóa |
 | `backend/services/product_search.py` | `filter_relevant_candidates()`, loại filler nhiều từ |
 | `backend/api/v1/assistant.py` | nhánh `_stock_only`, gỡ câu KM hardcode, `_pin_conflicts_with_keywords()`, xoá `confirmed_ram` khi đổi chủ đề |
-| `backend/services/answer_validator.py` | `_unwrap_wrapping_quotes()`, sửa regex scrub, nới kiểm tra hallucination |
+| `backend/services/answer_validator.py` | `_unwrap_wrapping_quotes()`, sửa regex scrub, nới kiểm tra hallucination, chống `IndexError` khi cụm khớp đuôi tên |
 | `backend/services/content_consult.py` | `_unwrap_quoted_script()` bỏ quote bao cả kịch bản |
 | `backend/services/docx_versions/apply.py` | tồn kho trống → `None` |
 | `backend/services/docx_versions/reader.py` | đọc RAM / cửa sổ ngày KM |
@@ -308,8 +315,8 @@ phẩm nào và để validator giới hạn F-block theo đúng một sản ph�
 
 ```powershell
 cd D:\DoAn\TechHardware-Ecosystem\backend
-python -m pytest tests/test_100sku_dialogue_regression.py -q   # offline, 450 case
-python -m pytest tests/ -q                                     # offline, 710 case
+python -m pytest tests/test_100sku_dialogue_regression.py -q   # offline, 452 case
+python -m pytest tests/ -q                                     # offline, 712 case
 ```
 
 Bộ test đọc DOCX theo đường dẫn tuyệt đối
