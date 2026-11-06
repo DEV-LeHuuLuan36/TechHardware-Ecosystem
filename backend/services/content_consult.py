@@ -12,6 +12,8 @@ from typing import Any
 from services.llm_gateway import LLMRequest, llm_gateway
 from services.answer_validator import (
     RULE_HALLUCINATED_SPEC,
+    _fallback_answer,
+    _VND_RE,
     validate_answer,
 )
 from services.quote_content import (
@@ -106,6 +108,10 @@ Nội dung — chỉ trả lời đúng những gì khách hỏi:
 - Trả lời đủ các ý trong yêu cầu của khách.
 - Với câu hỏi về GIÁ: ghi giá đang áp dụng và nói rõ đó là giá
   khuyến mãi hay giá niêm yết, theo [SỰ KIỆN ĐÃ XÁC MINH].
+- Với câu hỏi về SỐ LƯỢNG hoặc TỔNG TIỀN: nêu rõ số lượng và tổng
+  tiền đúng như [SỰ KIỆN ĐÃ XÁC MINH] ("Thành tiền N sp: ..."). Khi
+  yêu cầu có nhắc tới tổng, câu trả lời PHẢI có dòng tổng tiền — thiếu
+  dòng tổng là trả lời chưa đủ.
 - Với câu hỏi về BẢO HÀNH: ghi số tháng và loại bảo hành theo
   [SỰ KIỆN ĐÃ XÁC MINH].
 - TUYỆT ĐỐI KHÔNG tự thêm thông số kỹ thuật (chip, camera, pin,
@@ -364,6 +370,31 @@ def _fold_vi(text: str) -> str:
     return folded.replace("đ", "d").replace("Đ", "D").lower()
 
 
+_QTY_UNIT_RE = re.compile(
+    r"(\d{1,5})\s*(chi[eế]c|c[aá]i|b[oộ]|m[aá]y|sp|con)\b",
+    re.IGNORECASE,
+)
+
+
+def _extract_qty(text: str) -> int | None:
+    """Return the order quantity stated in the text, if any.
+
+    Only a number with a unit word counts ("20 chiếc"). A bare number
+    is ignored so a sentence budget ("tối đa 3 câu") and a storage
+    capacity ("256GB") are never read as an order size.
+    """
+    folded = _fold_vi(text or "")
+    m = _QTY_UNIT_RE.search(folded)
+    if not m:
+        return None
+    try:
+        qty = int(m.group(1))
+    except ValueError:
+        return None
+    return qty if qty >= 1 else None
+
+
+
 def _is_refusal(text: str) -> bool:
     """True when the draft refuses the task instead of doing it.
 
@@ -526,7 +557,10 @@ _META_SENTENCE_RE = re.compile(
     r"|^(?:lời\s*nhắn\s*trả\s*lời\s*khách\s*hàng|câu\s+trả\s+lời(?:\s*khách\s*hàng)?)\s*[:\-]?$"
     r"|^tôi\s+xin\s+lỗi\s+vì\s+chưa\s+hiểu\s+rõ"
     r"|^(?:bạn\s+cần\s+tôi|bạn\s+muốn\s+tôi|tôi\s+sẽ\s+trả\s+lời"
-    r"|tôi\s+trả\s+lời\s+câu\s+hỏi\s+của\s+khách)"
+    r"|tôi\s+trả\s+lời\s+câu\s+hỏi\s+của\s+khách"
+    r"|tôi\s+xin\s+trả\s+lời\s+như\s+sau"
+    r"|tôi\s+sẽ\s+trả\s+lời\s+như\s+sau"
+    r"|như\s+sau\s*là\s*:)"
     r"[^.?!]*[.?!]"
     r"|^[^.?!]*\[(?:sự\s+kiện\s+đã\s+xác\s+minh|ngữ\s+cảnh\s+đã\s+duyệt)"
     r"[^]]*\][^.?!]*[.?!]?$",
@@ -551,6 +585,28 @@ _FORBIDDEN_PROCEDURE_RE = re.compile(
 def _is_closing_request(sentence: str) -> bool:
     """True when a sentence asks the customer for something."""
     return sentence.rstrip().endswith("?") or bool(_CLOSING_REQUEST_RE.search(sentence))
+
+
+#: "Bạn đã đặt mua 10 chiếc" — the draft must not claim the customer
+#: placed an order; nothing in the knowledge base confirms an order.
+_FALSE_ORDER_CLAIM_RE = re.compile(
+    r"(?:bạn|anh/chị|quý\s+khách|khách)\s+đã\s+(?:đặt\s+mua|đặt\s+đơn|mua\s+rồi|"
+    r"đặt\s+hàng|chốt\s+đơn|chốt\s+đơn\s+rồi|hoàn\s+tất\s+đặt\s+mua)"
+    r"|(?:đơn\s+hàng|đơn\s+của\s+bạn|đơn\s+đã\s+được\s+tạo)\s+đã\s+"
+    r"(?:được\s+)?(?:gửi|tạo|chốt|hoàn\s+tất)",
+    re.IGNORECASE,
+)
+
+
+def _strip_false_order_claims(text: str) -> str:
+    """Remove sentences that claim an order the system never took."""
+    if not text or not _FALSE_ORDER_CLAIM_RE.search(text):
+        return text
+    parts = re.split(r"(?<=[.!?…])\s+", text)
+    kept = [p for p in parts if not _FALSE_ORDER_CLAIM_RE.search(p)]
+    if not kept:
+        return text
+    return " ".join(kept)
 
 
 def _as_question(sentence: str) -> str:
@@ -596,6 +652,101 @@ _DEFECT_MENTION_RE = re.compile(
 
 def _mentions_defect(folded_query: str) -> bool:
     return bool(_DEFECT_MENTION_RE.search(folded_query or ""))
+
+
+#: "Theo chính sách đổi trả của cửa hàng, ..."
+_EXCHANGE_CLAIM_RE = re.compile(
+    r"chinh\s*sach\s+doi\s*tra\s+cua\s+cua\s*hang"
+    r"|theo\s+chinh\s*sach\s+doi\s*tra"
+    r"|duoc\s+doi\s+san\s*pham\s+moi"
+    r"|doi\s+mau\s*moi\s+cung\s+mau",
+    re.IGNORECASE,
+)
+
+
+def _off_topic_draft(draft: str, *, source_query: str) -> str | None:
+    """Name the reason a draft answered a different topic, or None.
+
+    The exchange-policy clause is the one topic the model reaches for on
+    its own: a price question can come back as a return-policy answer.
+    When the request did not ask about it, the draft is off topic and
+    the Rule Engine facts are used instead.
+    """
+    text = (draft or "").strip()
+    if not text:
+        return None
+    if _asks_about_exchange(source_query):
+        return None
+    # The patterns are unaccented, so the draft is folded before matching.
+    if not _EXCHANGE_CLAIM_RE.search(_fold_vi(text)):
+        return None
+    return (
+        "draft answered the exchange policy while the request asked for "
+        "a quote; Rule Engine facts returned instead"
+    )
+
+
+#: "Tồn kho: chưa xác nhận." — the caveat the catalogue demands.
+_STOCK_UNCONFIRMED_RE = re.compile(
+    r"ch[ưu]a\s*x[aá]c\s*nh[aậ]n|kh[aô]ng\s*x[aá]c\s*nh[aậ]n|"
+    r"t[oồ]n\s*kho\s*ch[ưu]a|t[oồ]n\s*kho\s*kh[aâ]ng\s*x[aá]c\s*nh[aậ]n",
+    re.IGNORECASE,
+)
+
+
+def _strip_off_topic_paragraphs(
+    paragraphs: list[str], *, source_query: str,
+) -> list[str]:
+    """Drop the parts that answer a topic the request did not ask about.
+
+    A price request can come back with an exchange-policy paragraph
+    appended, or with the policy sentence glued onto the price
+    paragraph. The off-topic sentence carries no requested information
+    and reads as an unsolicited lecture, so it goes; the price stays.
+    """
+    if _asks_about_exchange(source_query):
+        return paragraphs
+    kept: list[str] = []
+    for para in paragraphs:
+        if not _EXCHANGE_CLAIM_RE.search(_fold_vi(para)):
+            kept.append(para)
+            continue
+        sentences = _split_sentences(para)
+        remaining = [
+            s for s in sentences
+            if not _EXCHANGE_CLAIM_RE.search(_fold_vi(s))
+        ]
+        if remaining:
+            kept.append(" ".join(remaining).strip())
+    return [p for p in kept if p]
+
+
+def _split_sentences(text: str) -> list[str]:
+    """Split a paragraph into sentences, keeping the punctuation."""
+    parts = re.split(r"(?<=[.!?])\s+", (text or "").strip())
+    return [p.strip() for p in parts if p.strip()]
+
+
+def _ensure_stock_caveat(paragraphs: list[str], *, context: str) -> list[str]:
+    """Keep the unconfirmed-stock caveat the catalogue requires.
+
+    A bulk quote is priced by the Rule Engine, but the catalogue leaves
+    the stock count unconfirmed. A draft that drops the caveat reads as
+    a promise of availability, so the caveat is restored from the
+    verified context when the draft left it out.
+    """
+    if not context:
+        return paragraphs
+    if not re.search(r"ch[ưu]a\s*x[aá]c\s*nh[aậ]n", context, re.IGNORECASE):
+        return paragraphs
+    joined = "\n".join(paragraphs)
+    if _STOCK_UNCONFIRMED_RE.search(joined):
+        return paragraphs
+    caveat = "Tồn kho: chưa xác nhận."
+    if paragraphs:
+        return [*paragraphs, caveat]
+    return [caveat]
+
 
 _NEED_BOTH_SENTENCE = (
     "Em cần ngày mua và biểu hiện lỗi để kiểm tra điều kiện này ạ."
@@ -696,6 +847,7 @@ _CONTENT_MARKERS: tuple[str, ...] = (
 _ANSWER_MARKERS: tuple[str, ...] = (
     "giá", "bảo hành", "khuyến mãi", "niêm yết", "tháng",
     "tồn kho", "còn hàng", "còn máy", "sẵn hàng",
+    "đơn giá", "tổng tiền", "thành tiền", "chiết khấu",
 )
 
 
@@ -792,6 +944,30 @@ def _customer_asked_procedure(source_query: str) -> bool:
     return bool(_ASKED_PROCEDURE_RE.search(source_query or ""))
 
 
+#: "Cảm ơn bạn đã yêu cầu tôi viết lại trang trọng hơn." — the model
+#: acknowledges the revision instruction instead of writing the reply.
+_INSTRUCTION_ECHO_RE = re.compile(
+    r"^(?:c[ảa]m\s+ơn\s+b[ạa]n|em\s+c[ảa]m\s+ơn|c[ảa]m\s+ơn\s+(?:anh|ch[ịi])"
+    r"|t[ôo]i\s+đ[ãa]\s+vi[ếe]t\s+l[ạa]i|em\s+đ[ãa]\s+vi[ếe]t\s+l[ạa]i)"
+    r"[^\n]*\b(?:y[êe]u\s+c[ầa]u|vi[ếe]t\s+l[ạa]i|r[uú]t\s+g[ọo]n|"
+    r"trang\s+tr[ọo]ng|gi[ữu]\s+nguy[êe]n|ng[ắa]n\s+g[ọo]n)",
+    re.IGNORECASE,
+)
+
+
+def _strip_instruction_echo(paragraphs: list[str]) -> list[str]:
+    """Drop a paragraph that only acknowledges the revision instruction.
+
+    "Cảm ơn bạn đã yêu cầu tôi viết lại trang trọng hơn" restates the
+    instruction to the Sales, not to the customer, so it goes.
+    """
+    if len(paragraphs) < 2:
+        return paragraphs
+    if _INSTRUCTION_ECHO_RE.match(paragraphs[0].strip()):
+        return paragraphs[1:]
+    return paragraphs
+
+
 def _strip_refusal_preamble(paragraphs: list[str]) -> list[str]:
     """Remove a leading "I cannot do this, but…" paragraph.
 
@@ -872,9 +1048,16 @@ def _normalize_customer_reply(
     ]
     paragraphs = _dedupe_paragraphs(paragraphs)
     paragraphs = _strip_refusal_preamble(paragraphs)
+    paragraphs = _strip_instruction_echo(paragraphs)
     paragraphs = _unwrap_quoted_script(paragraphs)
     paragraphs = _drop_leading_greeting(paragraphs)
     paragraphs = _drop_trailing_greeting(paragraphs)
+    paragraphs = [
+        _strip_false_order_claims(p) for p in paragraphs
+    ]
+    paragraphs = _strip_off_topic_paragraphs(
+        paragraphs, source_query=source_query,
+    )
 
     cap = _requested_sentence_cap(source_query)
     if cap:
@@ -886,6 +1069,7 @@ def _normalize_customer_reply(
         )
 
     if context:
+        paragraphs = _ensure_stock_caveat(paragraphs, context=context)
         paragraphs = _ensure_policy_condition(
             paragraphs, context, source_query,
         )
@@ -944,6 +1128,7 @@ async def generate_content(
     quote_figures: dict[str, Any] | None = None,
     previous_content: str | None = None,
     conversation_id: str | None = None,
+    qty: int = 1,
 ) -> dict[str, Any]:
     """Generate one content draft.
 
@@ -956,6 +1141,10 @@ async def generate_content(
     ``conversation_id`` ties the draft to the chat it belongs to so a
     reload can replay it in the right order. A draft generated without
     one stays unlinked and is never guessed onto a conversation later.
+
+    ``qty`` is the order quantity the draft quotes. A revision turn
+    ("khách đổi thành 20 chiếc") states it in the request, so the
+    Rule Engine must price that quantity instead of a single unit.
     """
     if content_type == "quote_email" and _quote_figures_complete(quote_figures):
         return await _generate_quote_email(
@@ -974,6 +1163,8 @@ async def generate_content(
         source_query=source_query,
         context_build_id=context_build_id,
         selected_product_ids=selected_product_ids,
+        qty=qty,
+        prior_product_id=target_product_id,
     )
 
                                                                          
@@ -1019,6 +1210,16 @@ async def generate_content(
     prior = (previous_content or "").strip()
     if prior and content_type in _REVISION_TYPES:
         tone_rules = _tone_edit_guidance(tone)
+        qty_note = ""
+        new_qty = _extract_qty(source_query)
+        if new_qty and new_qty >= 1:
+            qty_note = (
+                f"\n- YÊU CẦU CHỈNH SỬA NÀY ĐỔI SỐ LƯỢNG: bài sau chỉnh phải "
+                f"dùng {new_qty} chiếc. Số lượng, đơn giá và TỔNG TIỀN phải "
+                f"theo đúng số lượng {new_qty} chiếc trong [SỰ KIỆN ĐÃ XÁC "
+                f"MINH]; tuyệt đối không giữ lại số lượng hay tổng tiền của "
+                f"bài cũ.\n"
+            )
         prompt += (
             "\n\n[BÀI ĐÃ VIẾT — CẦN CHỈNH SỬA]\n"
             f"{prior}\n\n"
@@ -1034,6 +1235,7 @@ async def generate_content(
             "- Nếu yêu cầu chỉnh sửa có nói độ dài hoặc số câu, bài sau chỉnh "
             "phải bám theo đúng độ dài/số câu đó. Giới hạn số câu tính cho "
             "TOÀN BỘ bài, kể cả lời chào và câu kết.\n"
+            f"{qty_note}"
             f"- Giọng văn bắt buộc của bài sau chỉnh: {tone_label}. Giọng của "
             "bài cũ chỉ giữ khi yêu cầu chỉnh sửa không đổi giọng.\n"
             f"{tone_rules}\n"
@@ -1131,8 +1333,12 @@ async def generate_content(
             f_block_text=f_block_text,
             citations=citations,
             llm_outcome="OK",
+            pricing_results=list(
+                getattr(build, "F_pricing_results", []) or []
+            ),
             target_product_ids=merged_target_ids or None,
             target_variant_skus=pinned_variants or None,
+            query=source_query,
         )
         if val.corrected_answer:
             corrected_answer = val.corrected_answer
@@ -1165,6 +1371,39 @@ async def generate_content(
                 target_ids_for_dispatcher=merged_target_ids,
                 target_variant_skus=pinned_variants or None,
             )
+
+        off_topic = _off_topic_draft(
+            corrected_answer, source_query=source_query,
+        )
+        if off_topic:
+            validation_warnings = list(validation_warnings) + [off_topic]
+            # The off-topic paragraphs go, but the price paragraphs stay:
+            # a blank answer would leave the Sales with nothing to send.
+            _kept = _strip_off_topic_paragraphs(
+                [p.strip() for p in re.split(r"\n{2,}", corrected_answer) if p.strip()],
+                source_query=source_query,
+            )
+            # A leftover that carries no price cannot answer a quote
+            # request, so the verified facts take its place.
+            if _kept and not _VND_RE.search("\n".join(_kept)):
+                _kept = []
+            if _kept:
+                corrected_answer = "\n\n".join(_kept)
+                logger.warning(
+                    "customer_reply draft answered another topic; "
+                    "off-topic paragraphs removed. %s",
+                    off_topic,
+                )
+            else:
+                outcome = "FALLBACK"
+                # The Rule Engine facts are the deliverable: a blank
+                # answer would leave the Sales with nothing to send.
+                corrected_answer = _fallback_answer(f_block_text)
+                logger.warning(
+                    "customer_reply draft answered another topic; forced "
+                    "FALLBACK. %s",
+                    off_topic,
+                )
     else:
         validation_warnings = [f"llm_unavailable:{llm_result.error_class or 'unknown'}"]
         logger.warning(
@@ -1242,6 +1481,9 @@ async def _load_or_build_context(
     source_query: str,
     context_build_id: str | None,
     selected_product_ids: list[str] | None,
+    *,
+    qty: int = 1,
+    prior_product_id: str | None = None,
 ):
     """Load a stored ContextBuild or build a fresh one."""
     if context_build_id:
@@ -1249,13 +1491,22 @@ async def _load_or_build_context(
         row = await messages_repo.get_by_id(context_build_id)
         if row:
             from services.context_assembly.orchestrator import ContextBuild
-                                                         
+
             pass
-    return await _build_fresh_context(source_query, selected_product_ids)
+    return await _build_fresh_context(
+        source_query,
+        selected_product_ids,
+        qty=qty,
+        prior_product_id=prior_product_id,
+    )
+
 
 async def _build_fresh_context(
     source_query: str,
     selected_product_ids: list[str] | None,
+    *,
+    qty: int = 1,
+    prior_product_id: str | None = None,
 ):
     """Build a fresh CAA context from the source query.
 
@@ -1265,28 +1516,40 @@ async def _build_fresh_context(
     in the R-block even when the session filter would otherwise exclude
     it (e.g. the product was added to the DB after the current DOCX
     session was approved).
+
+    A revision turn ("viết lại ngắn gọn", "khách đổi thành 20 chiếc")
+    names no product, so the collector finds no R-block and the F-block
+    comes back empty — the LLM then has no verified fact to quote and
+    the draft degrades into a refusal. ``prior_product_id`` carries the
+    product the previous draft was about, so the revision is priced and
+    described against the same catalogue row.
     """
     from services.context_assembly import ContextBuildOptions, build_context
     from services.context_assembly.orchestrator import SnapshotNotBuilt
 
     product_keywords: list[str] | None = None
-    if selected_product_ids:
+    pin_ids = [p for p in (selected_product_ids or []) if p]
+    if prior_product_id and prior_product_id not in pin_ids:
+        pin_ids.append(prior_product_id)
+    if pin_ids:
         from repositories.products import product_repo
-        pids = [p for p in selected_product_ids if p]
-        if pids:
-            rows = await product_repo.get_by_ids(pids)
-            product_keywords = [
-                str(r.get("name") or "")
-                for r in rows
-                if r.get("name")
-            ]
+        rows = await product_repo.get_by_ids(pin_ids)
+        product_keywords = [
+            str(r.get("name") or "")
+            for r in rows
+            if r.get("name")
+        ]
 
+    # The product is pinned by id, not looked up by name: the catalogue
+    # may spell the line differently from the way the user typed it, and
+    # a keyword search would then rank other rows above the right one.
     try:
         build = await build_context(
             ContextBuildOptions(
                 query=source_query,
-                qty=1,
+                qty=qty,
                 product_keywords=product_keywords,
+                pinned_product_ids=pin_ids or None,
             )
         )
         return build

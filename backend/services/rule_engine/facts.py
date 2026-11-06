@@ -247,7 +247,47 @@ def _render_stock_section(
             facts_out.extend(
                 _render_issue_facts(issue, version_no=_product_version(prod))
             )
+            continue
+        # The catalogue carries no inventory number, so the fact block
+        # must say so — otherwise the model fills the gap with an
+        # invented stock count.
+        if _stock_is_unknown(prod, variant_sku=variant_sku):
+            facts_out.append(
+                Fact.make(
+                    "Tồn kho: chưa xác nhận.",
+                    source_kind="product",
+                    source_id=str(prod.get("id") or prod.get("_id") or ""),
+                    source_version_no=_product_version(prod),
+                )
+            )
     return facts_out
+
+
+def _stock_is_unknown(product: Dict[str, Any], *, variant_sku: Optional[str]) -> bool:
+    """True when the catalogue has no inventory number for this row.
+
+    A missing ``stock_qty`` is not zero: the source document simply did
+    not publish one, so the fact block must report "chưa xác nhận"
+    rather than let the model guess a count.
+    """
+    target: Dict[str, Any] = product
+    if variant_sku:
+        for v in product.get("variants") or []:
+            if isinstance(v, dict) and v.get("variant_sku") == variant_sku:
+                target = v
+                break
+    stock = target.get("stock_qty")
+    if stock is None and target is product:
+        for v in product.get("variants") or []:
+            if isinstance(v, dict) and v.get("stock_qty") is not None:
+                return False
+    if stock is None:
+        return True
+    try:
+        int(stock)
+    except (TypeError, ValueError):
+        return True
+    return False
 
 
 async def _render_pricing_section(

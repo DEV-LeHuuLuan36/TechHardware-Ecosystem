@@ -184,8 +184,10 @@ def check_unit(unit: str, ctx: StreamCheckContext) -> tuple[str, str, str]:
     """
     from services.answer_validator import (
         _INTERNAL_LABEL_PATTERNS,
+        _balance_quotes,
         _detect_hallucinated_products,
         _detect_hallucinated_specs,
+        _echo_matches_query,
         _normalize_answer_numeric_consistency,
         _reply_has_zero_money_when_f_has_numbers,
         _collect_f_numbers,
@@ -204,6 +206,18 @@ def check_unit(unit: str, ctx: StreamCheckContext) -> tuple[str, str, str]:
     # The model often opens the answer with a quote; the quote must not
     # reach the chat bubble, so it is stripped before any check runs.
     text = _unwrap_wrapping_quotes(text)
+    # The model sometimes opens by repeating the question. The echo is
+    # held back so the full validator answer replaces it instead of
+    # shipping a prefix that no longer matches.
+    _query = str(getattr(ctx.build, "query", "") or "")
+    if _query:
+        _first_line = text.strip().split("\n")[0].strip()
+        if (
+            "?" in _first_line
+            and _echo_matches_query(_first_line, _query)
+        ):
+            return "HOLD", text, "echoed_question"
+    text = _balance_quotes(text)
     scrubbed = text
     for pat in _INTERNAL_LABEL_PATTERNS:
         scrubbed = re.sub(pat, "", scrubbed, flags=re.IGNORECASE | re.MULTILINE)

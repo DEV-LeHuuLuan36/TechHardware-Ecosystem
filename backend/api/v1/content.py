@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import logging
 import re
 import time
 from typing import Any
@@ -18,6 +19,7 @@ from schemas import (
     ContentPatchResponse,
 )
 from services.content_consult import _REVISION_TYPES, generate_content
+from services.assistant_turn.intents import strip_diacritics
 from services.conversation_state import (
     ConversationState,
     ensure_owned,
@@ -25,6 +27,8 @@ from services.conversation_state import (
     upsert_state,
 )
 from core.security import get_current_user
+
+logger = logging.getLogger(__name__)
 
 _MARKETING_TYPES = {"marketing_post", "marketing_description"}
 
@@ -183,6 +187,31 @@ async def _infer_quote_figures(
     }
 
 
+def _is_revision_request(source_query: str) -> bool:
+    """True when the request edits a draft instead of naming a product.
+
+    "Viết lại trang trọng hơn" carries no product name, and matching its
+    instruction words against the catalogue would pin a random row. The
+    text is folded to ASCII first: the patterns below are unaccented, so
+    an accented request ("Viết lại", "Rút gọn") would never match.
+    """
+    text = (source_query or "").strip()
+    if not text:
+        return False
+    folded = " ".join(
+        strip_diacritics(text).lower().split()
+    )
+    return bool(
+        re.search(
+            r"(viet\s*lai|rut\s*gon|lam\s*lai|chinh\s*sua|vie\s*lai|"
+            r"goi\s*y\s*ngan|ngan\s*gon\s*hon|trang\s*trong\s*hon|"
+            r"gia\s*tieng\s*hon|thay\s*the\s*tu|do\s*lai\s*doan\s*nay|"
+            r"cap\s*nhat\s+tin\s*nh|doi\s*thanh\s*\d+\s*chiec)",
+            folded,
+        )
+    )
+
+
 def _revision_source(previous_content: str) -> str:
     """Pick the product-name phrase out of a previously generated draft.
 
@@ -269,6 +298,17 @@ async def create_consult(
     """Generate one AI draft for the requested content type."""
     t_start = time.perf_counter()
 
+    conversation_id = (payload.conversation_id or "").strip()
+    if not conversation_id:
+        conversation_id = new_conversation_id()
+    state = await ensure_owned(conversation_id, user)
+    if state is None:
+        state = ConversationState()
+        state.conversation_id = conversation_id
+        state.user_id = str(user.get("id") or user.get("_id") or "")
+        state.username = user.get("username", "")
+        await upsert_state(state)
+
     resolved_target: str | None = None
     legacy_selected: list[str] | None = None
 
@@ -305,37 +345,59 @@ async def create_consult(
         if inferred in _INFERABLE_TYPES:
             content_type = inferred
 
+    # The product of the turn. A revision request ("viết lại ngắn gọn")
+    # names no product, and its instruction words would be matched
+    # against the catalogue, so a revision takes the product from the
+    # draft it edits or from the conversation state. The conversation
+    # state is consulted FIRST: it is the handle the previous turn
+    # stored, while the draft being edited may name the product loosely
+    # ("iPhone 18 Pro Max" for a phone case) and pin the wrong row.
+    if not resolved_target and state.active_product_id:
+        resolved_target = str(state.active_product_id)
+        legacy_selected = [resolved_target]
+
     if content_type in _REVISION_TYPES and not resolved_target and payload.previous_content:
-        from services.product_mention import resolve_product_mention
+        from services.product_mention import resolve_session_product
 
-        prior = await resolve_product_mention(
-            product_repo,
-            _revision_source(payload.previous_content),
-            context_build_id=payload.context_build_id,
+        # The revision request itself rarely names a product ("viết lại
+        # ngắn gọn"), and the instruction words it does contain would
+        # otherwise be matched against the catalogue. The draft being
+        # edited is the reliable source, so it is resolved instead.
+        prior = await resolve_session_product(
+            product_repo, _revision_source(payload.previous_content),
         )
-        if prior.status == "resolved" and prior.product_id:
-            resolved_target = str(prior.product_id)
+        if prior:
+            resolved_target = prior
             legacy_selected = [resolved_target]
 
-    if content_type == "customer_reply" and not resolved_target:
-        from services.product_mention import (
-            resolve_named_product,
-            resolve_product_mention,
-        )
+    if content_type in _INFERABLE_TYPES and not resolved_target:
+        from services.product_mention import resolve_session_product
 
-        named = await resolve_named_product(product_repo, source_query)
-        if named and named.status == "resolved" and named.product_id:
-            resolved_target = str(named.product_id)
-            legacy_selected = [resolved_target]
-        else:
-            mention = await resolve_product_mention(
-                product_repo,
-                source_query,
-                context_build_id=payload.context_build_id,
+        # A revision request ("viết lại ngắn gọn") names no product, and
+        # its instruction words would be matched against the catalogue.
+        # Only a request that actually names a product is resolved from
+        # its own text; a revision takes the product from the draft it
+        # edits or from the conversation state. The rule applies to every
+        # inferable type: a bulk quote names its product too, and a quote
+        # without a product cannot be priced.
+        if not _is_revision_request(source_query):
+            session_product = await resolve_session_product(
+                product_repo, source_query,
             )
-            if mention.status == "resolved" and mention.product_id:
-                resolved_target = str(mention.product_id)
+            if session_product:
+                resolved_target = session_product
                 legacy_selected = [resolved_target]
+
+    # The Rule Engine prices against the approved snapshot, so the draft
+    # must quote the row the CURRENT session holds — a product that only
+    # exists outside it has no verifiable price and no F-block.
+    if resolved_target:
+        from services.product_mention import prefer_current_session
+
+        session_target = await prefer_current_session(product_repo, resolved_target)
+        if session_target and session_target != resolved_target:
+            resolved_target = session_target
+            legacy_selected = [resolved_target]
 
     if content_type in _MARKETING_TYPES and not resolved_target:
         from services.product_mention import resolve_product_mention
@@ -584,16 +646,33 @@ async def create_consult(
         elif quote_figures is None:
             quote_figures = raw
 
-    conversation_id = (payload.conversation_id or "").strip()
-    if not conversation_id:
-        conversation_id = new_conversation_id()
-    state = await ensure_owned(conversation_id, user)
-    if state is None:
-        state = ConversationState()
-        state.conversation_id = conversation_id
-        state.user_id = str(user.get("id") or user.get("_id") or "")
-        state.username = user.get("username", "")
+    # The quantity the draft quotes. A revision turn states it in the
+    # request ("khách đổi thành 20 chiếc"), and the Rule Engine must
+    # price that quantity instead of a single unit. The saved state
+    # only applies when the request itself is silent, so a new order
+    # never inherits the previous turn's quantity.
+    draft_qty = _extract_qty(source_query)
+    if draft_qty is None and payload.previous_content:
+        draft_qty = _extract_qty(payload.previous_content)
+    if draft_qty is None and state.confirmed_qty:
+        draft_qty = int(state.confirmed_qty)
+
+    # The product this chat is about. A revision turn rarely names it,
+    # so it is remembered here for the next turn to pick up.
+    if resolved_target:
+        state.active_product_id = str(resolved_target)
+        try:
+            from repositories.products import product_repo as _product_repo
+            _row = await _product_repo.get_by_id(resolved_target)
+            state.active_product_name = str((_row or {}).get("name") or "") or None
+        except Exception:
+            pass
+    if draft_qty:
+        state.confirmed_qty = int(draft_qty)
+    try:
         await upsert_state(state)
+    except Exception:
+        logger.exception("content.state_save_failed for conversation %s", conversation_id)
 
     result = await generate_content(
         user=user,
@@ -607,6 +686,7 @@ async def create_consult(
         quote_figures=quote_figures,
         previous_content=payload.previous_content,
         conversation_id=conversation_id,
+        qty=draft_qty or 1,
     )
     return ContentConsultResponse(**result)
 

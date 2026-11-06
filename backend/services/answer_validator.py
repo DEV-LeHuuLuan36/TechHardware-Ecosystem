@@ -79,6 +79,9 @@ _INTERNAL_LABEL_PATTERNS: tuple[str, ...] = (
     r"\bCH[ÍI]NH\s+S[ÁA]CH\s*(?:ĐANG\s+HI[ỆE]U\s+L[ỰU]C\s*)?\(P\)",
     r"\bR-block\b",
     r"C[âa]u\s+h[ỏo]i\s+c[ủu]a\s+b[ạa]n\s+l[àa]\s*[:\-–]?\s*",
+    # The model echoes the user's question back as a header. The whole
+    # echoed line goes — the question is already on screen above.
+    r"^\s*C[âa]u\s+h[ỏo]i\s+c[ủu]a\s+b[ạa]n\s*[:\-–]?[^\n]*\n?",
     r"Đ[ểe]\s+tr[ảa]\s+l[ờo]i\s+c[âa]u\s+h[ỏo]i\s+n[àa]y\s*[,.]?\s*",
     r"T[ừu]\s+kh[oó]a\s+n[àa]y\s+c[óo]\s+th[ểe]\s+[áa]m\s+ch[ỉi]\s*",
     r"T[ôo]i\s+s[ẽe]\s+tr[ảa]\s+l[ờo]i\s+nh[ưu]\s+sau\s*[:\-–]?\s*",
@@ -127,7 +130,135 @@ _INTERNAL_LABEL_PATTERNS: tuple[str, ...] = (
     # The model echoes the Rule Engine's own preamble ("Thông tin đã xác
     # minh từ hệ thống:") — that label must not reach the chat bubble.
     r"^\s*Th.ng\s+tin\s+[đd][aáã]\s+x[cáa]c\s+minh\s+t.\s+h.\s+th.ng[^\n]*\n?",
+    # The model narrates what it just did ("Tôi đã trả lời trực tiếp và
+    # không lặp lại câu hỏi của bạn."). That is scaffolding, not an
+    # answer, so the whole narration sentence goes.
+    r"^\s*T[ôo]i\s+[đd][ãa]\s+tr[ảa]\s+l[ờo]i[^.\n]*[.?!]\s*",
+    r"^\s*T[ôo]i\s+c[ũu]ng\s+[đd][ãa]\s+s[ửu]\s+d[ụu]ng[^.\n]*[.?!]\s*",
+    r"^\s*T[ôo]i\s+[đd][ãa]\s+tr[ảa]\s+l[ờo]i\s+c[âa]u\s+h[ỏo]i\s+c[ủu]a\s+b[ạa]n[^.\n]*[.?!]\s*",
+    # The model narrates the tone or constraint it was given ("Lưu ý:
+    # Tôi đã sử dụng ngôn ngữ thân mật ... trong RÀNG BUỘC.").
+    # That is scaffolding, not an answer, so the sentence goes.
+    r"^\s*L.u\s+[ýy]\s*:\s*[^\n]*R[ÀA]NG\s+BU[ỘỘ]C[^\n]*\n?",
+    r"L.u\s+[ýy]\s*:\s*[^\n]*R[ÀA]NG\s+BU[ỘỘ]C[^\n]*",
+    # The model cites the Rule Engine block by name instead of using it.
+    r"[Tt]heo\s+\[SỰ KIỆN ĐÃ XÁC MINH[^\]]*\]\s*,?\s*",
+    r"\[SỰ KIỆN ĐÃ XÁC MINH[^\]]*\]",
 )
+
+#: A residue of a preamble the label patterns only partly matched
+#: ("của tôi:"). It must read like a lead-in, not like content.
+_PREAMBLE_FRAGMENT_RE = re.compile(
+    r"(c[ủu]a\s+t[ôo]i|tr[ảa]\s+l[ờo]i|nh[ưu]\s+sau|[áa]n\s+sau|"
+    r"theo\s+y[êe]u\s+c[ầa]u|[àa]n\s+sau)",
+    re.IGNORECASE,
+)
+
+
+#: A greeting before the echoed question ("Em xin hỏi anh/chị, iPhone
+#: 18 Pro ..."). The greeting carries no content, so it is removed
+#: before the echo is compared with the query.
+_GREETING_PREFIX_RE = re.compile(
+    r"^\s*(?:ch[àa]o\s+(?:b[ạa]n|anh(?:\s*/\s*ch[ịi])?|qu[ýy]\s+kh[áa]ch)|"
+    r"em\s+xin\s+h[ỏi]|xin\s+ch[àa]o|cho\s+em\s+h[ỏi]|"
+    r"anh(?:\s*/\s*ch[ịi])\s+vui\s+l[òo]ng|em\s+h[ỏi]|"
+    r"tr[ướu]ng\s+tr[âa]n)[^,?]*,\s*",
+    re.IGNORECASE,
+)
+
+
+def _strip_greeting_prefix(text: str) -> str:
+    """Remove a leading greeting clause from a candidate echo."""
+    return _GREETING_PREFIX_RE.sub("", text or "", count=1).strip()
+
+
+#: The model sometimes restates the question in the greeting line
+#: ("Chào bạn, iPhone 18 Pro 256GB Đen hiện giá bao nhiêu?"). The line
+#: carries no business content — the answer follows it — so it is
+#: dropped when it echoes the query.
+def _echo_matches_query(head: str, query: str) -> bool:
+    """True when a line restates the customer's own question.
+
+    The comparison is on the letter-only form so accents, punctuation
+    and casing do not matter. A question the assistant asks the
+    customer is NOT an echo, and must survive.
+    """
+    if not query:
+        return False
+    norm = lambda s: re.sub(r"[^a-z0-9]+", "", _strip_diacritics(s.lower()))
+    query_norm = norm(query)
+    if not query_norm:
+        return False
+    for candidate in (head, _strip_greeting_prefix(head)):
+        if not candidate:
+            continue
+        head_norm = norm(candidate)
+        if not head_norm:
+            continue
+        if query_norm in head_norm or head_norm in query_norm:
+            return True
+    return False
+
+
+def _strip_echoed_question(text: str, query: str = "") -> str:
+    """Drop a leading restatement of the customer's question.
+
+    The model opens some answers by repeating the question ("Chào bạn,
+    iPhone 18 Pro 256GB Đen hiện giá bao nhiêu?"). The question is
+    already on screen above the bubble, so the echo adds nothing and
+    the business answer that follows must not be pushed down by it.
+
+    The echo may be the whole first line or only its opening part, with
+    the answer continuing on the same line. Only an echo is removed and
+    only when the remainder still carries content.
+    """
+    stripped = text.strip()
+    if not stripped:
+        return text
+    lines = stripped.split("\n")
+    head = lines[0].strip()
+    if not head or "?" not in head:
+        return text
+    tail_lines = "\n".join(lines[1:]).strip()
+    qmark = head.find("?")
+    prefix = head[: qmark + 1].strip()
+    inline_tail = head[qmark + 1:].strip()
+    if not _echo_matches_query(prefix, query):
+        if not _echo_matches_query(head, query):
+            return text
+        prefix, inline_tail = head, ""
+    # A quote right after the echoed question opens the answer the model
+    # wrapped, so it goes with the echo.
+    inline_tail = inline_tail.lstrip('"').strip()
+    remainder = "\n\n".join(
+        part for part in (inline_tail, tail_lines) if part
+    ).strip()
+    if len(remainder) < 20:
+        return text
+    return remainder
+
+
+def _balance_quotes(text: str) -> str:
+    """Remove unbalanced double quotes left over from a partial wrap.
+
+    The model sometimes quotes each paragraph separately, so the outer
+    pair is unwrapped while the inner ones stay. An unbalanced quote
+    must not reach the chat bubble: it reads as a broken sentence and
+    trips the "answer wrapped in quotes" check.
+    """
+    stripped = text.strip()
+    if not stripped or '"' not in stripped:
+        return text
+    if stripped.count('"') % 2 == 0:
+        return text
+    out = stripped
+    if out.startswith('"'):
+        out = out[1:].strip()
+    elif out.endswith('"'):
+        out = out[:-1].strip()
+    # Still unbalanced: drop every remaining stray quote so the answer
+    # reads as plain text.
+    return out.replace('"', "")
 
 
 def _unwrap_wrapping_quotes(text: str) -> str:
@@ -151,7 +282,29 @@ def _unwrap_wrapping_quotes(text: str) -> str:
     return text
 
 
-def _scrub_internal_labels(answer: str) -> str:
+def _strip_leading_preamble_fragment(text: str) -> str:
+    """Drop a short lead-in line the label patterns left behind.
+
+    A preamble ("... của tôi:") is only partly matched, so a residue
+    stays in front of the answer. A first line that reads like a
+    lead-in — short, ending on a colon, no money amount — is such a
+    residue and goes with it.
+    """
+    stripped = text.strip()
+    if "\n" not in stripped:
+        return text
+    head, tail = stripped.split("\n", 1)
+    head = head.strip()
+    if not head.endswith(":") or len(head) > 80:
+        return text
+    if not tail.strip() or _money_amounts(head):
+        return text
+    if not _PREAMBLE_FRAGMENT_RE.search(head):
+        return text
+    return tail.strip()
+
+
+def _scrub_internal_labels(answer: str, query: str = "") -> str:
     """Strip internal labels and scaffolding from the LLM answer.
 
     The model occasionally echoes back the section markers we put
@@ -166,17 +319,27 @@ def _scrub_internal_labels(answer: str) -> str:
     thousands separator inside a price ("17.990.000đ"). A scrub that
     would drop a money amount is therefore rejected, so no label can
     cut a price in half.
+
+    ``query`` is the question the customer asked. It is used to tell an
+    echoed question apart from a question the assistant asks the
+    customer; only the echo is dropped.
     """
     if not answer:
         return answer
     out = _unwrap_wrapping_quotes(answer)
+    out = _strip_echoed_question(out, query)
     for pat in _INTERNAL_LABEL_PATTERNS:
         candidate = re.sub(pat, "", out, flags=re.IGNORECASE | re.MULTILINE)
         if _money_amounts(candidate) == _money_amounts(out):
             out = candidate
+    # Removing a preamble can expose the echoed question, so the echo
+    # is stripped again before the answer ships.
+    out = _strip_echoed_question(out, query)
     # Removing a preamble can expose a quoted answer that was hidden
     # behind it, so the wrap is unwrapped again before the answer ships.
+    out = _strip_leading_preamble_fragment(out)
     out = _unwrap_wrapping_quotes(out)
+    out = _balance_quotes(out)
     out = re.sub(r"\n{3,}", "\n\n", out)
     return out.strip()
 
@@ -530,6 +693,8 @@ _STOCK_PROMISE_RE = re.compile(
     r"so\s+luong\s+hang\s+con|hang\s+con\s+co|"
     r"ton\s+kho|ton\s+\d{1,5}|"
     r"con\s+\d{1,5}\s*(chi[eêế]c|chiec|m[aá]y|may)|"
+    r"hien\s+co\s+\d{1,5}|"
+    r"\bco\s+\d{1,5}\s*(chi[eêế]c|chiec|m[aá]y|may|c[aá]i|cai)|"
     r"kha\s+nang\s+(con|du|co)|"
     r"du\s+(con|hang|giao)|"
     r"san\s+co|"
@@ -2657,11 +2822,17 @@ def _collect_fblock_lines(f_block_text: str) -> list[str]:
 
 
 def _format_fblock_as_answer(f_block_text: str) -> str:
-    """Render verified F-block facts as a plain Vietnamese answer."""
+    """Render verified F-block facts as plain Vietnamese sentences.
+
+    The raw fact lines are Rule Engine metadata ("Bảo hành \"X\":
+    12 tháng chính hãnh."). Shipping them verbatim reads like a system
+    dump, so each known shape is rewritten into a customer-facing
+    sentence. A line with no known shape is kept verbatim — the facts
+    still have to reach the user.
+    """
     if not f_block_text:
         return (
-            "Hiện tại hệ thống AI chưa thể trả lời câu hỏi này "
-            "(Ollama offline hoặc quá timeout). "
+            "Hiện tại kho tri thức chưa có dữ liệu xác minh cho câu hỏi này. "
             "Sales vui lòng tra cứu trực tiếp trong kho tri thức."
         )
 
@@ -2677,9 +2848,237 @@ def _format_fblock_as_answer(f_block_text: str) -> str:
             "Sales vui lòng kiểm tra trực tiếp trong kho tri thức."
         )
 
-    lines = ["Thông tin đã xác minh từ hệ thống:", ""]
-    lines.extend(f"- {ln}" for ln in kept)
-    return "\n".join(lines)
+    sentences = [s for s in (_fact_line_to_sentence(ln) for ln in kept) if s]
+    return "\n\n".join(sentences)
+
+
+#: "Bảo hành "iPhone 18 Pro 256GB": 12 tháng chính hãng."
+_FACT_WARRANTY_RE = re.compile(
+    r'^Bảo\s+hành\s+"(?P<name>[^"]+)"\s*:\s*(?P<value>.+?)\.?$'
+)
+#: "Giá niêm yết "iPhone 18 Pro 256GB" (TS-001/256GB/Đen): 38.990.000đ/sp"
+#: "Giá "iPhone 18 Pro 256GB" TS-001 / 256GB / Đen: 38.990.000đ/sp"
+#: The Rule Engine writes the label in two shapes — with a price type
+#: ("niêm yết", "khuyến mãi") and with a bare "Giá" followed by the
+#: variant attributes. Both must be read as one price line, or a quote
+#: loses its unit price and only the total survives.
+_FACT_PRICE_RE = re.compile(
+    r'^(?P<label>Giá\s+niêm\s+yết|Giá\s+khuyến\s+mãi(?:\s+đang\s+áp\s+dụng)?|Giá)'
+    r'\s+"(?P<name>[^"]+)"'
+    r'(?P<variant>[^:]*?)'
+    r'\s*:\s*(?P<value>.+?)\.?$'
+)
+#: "Giá sau chiết khấu: 38.990.000đ/sp"
+_FACT_UNIT_AFTER_RE = re.compile(
+    r"^Giá\s+sau\s+chiết\s+khấu\s*:\s*(?P<value>.+?)\.?$"
+)
+#: "Chiết khấu 9% (áp dụng cho đơn từ 10 chiếc trở lên)"
+_FACT_DISCOUNT_RE = re.compile(
+    r"^Chiết\s+khấu\s+(?P<pct>[\d.,]+)%\s*(?:\((?P<scope>[^)]*)\))?\.?$"
+)
+#: "Tồn kho: chưa xác nhận." / "Tồn kho: 12 chiếc."
+_FACT_STOCK_RE = re.compile(r"^Tồn\s+kho\s*:\s*(?P<value>.+?)\.?$")
+#: "Thành tiền 20 sp: 779.800.000đ"
+_FACT_TOTAL_RE = re.compile(
+    r"^Thành\s+tiền\s+(?P<qty>\d+)\s*sp\s*:\s*(?P<value>.+?)\.?$"
+)
+
+
+def _fact_line_to_sentence(line: str) -> str:
+    """Rewrite one F-block fact line as a customer-facing sentence."""
+    text = (line or "").strip()
+    if not text:
+        return ""
+
+    m = _FACT_WARRANTY_RE.match(text)
+    if m:
+        name = m.group("name").strip()
+        value = m.group("value").strip().rstrip(".")
+        return f"Bảo hành của {name} là {value}."
+
+    m = _FACT_PRICE_RE.match(text)
+    if m:
+        return f"{_price_phrase(m)}."
+
+    m = _FACT_UNIT_AFTER_RE.match(text)
+    if m:
+        return f"Đơn giá sau chiết khấu là {m.group('value').strip().rstrip('.')}."
+
+    m = _FACT_DISCOUNT_RE.match(text)
+    if m:
+        pct = m.group("pct").strip()
+        scope = (m.group("scope") or "").strip().rstrip(".")
+        base = f"Chiết khấu {pct}%"
+        return f"{base} ({scope})." if scope else f"{base}."
+
+    m = _FACT_STOCK_RE.match(text)
+    if m:
+        return f"Tồn kho: {m.group('value').strip().rstrip('.')}."
+
+    m = _FACT_TOTAL_RE.match(text)
+    if m:
+        qty = m.group("qty").strip()
+        value = m.group("value").strip().rstrip(".")
+        return f"Tổng tiền {qty} chiếc: {value}."
+
+    return text
+
+
+def _price_label(label: str) -> str:
+    """Normalize a price-line label to customer wording.
+
+    The Rule Engine writes "Giá niêm yết" or "Giá khuyến mãi" when it
+    knows the price type, and a bare "Giá" when it lists a catalogue
+    row. A bare label reads like a label, so it becomes the neutral
+    "giá".
+    """
+    text = (label or "").strip()
+    if not text or text.lower() == "giá":
+        return "giá"
+    return text
+
+
+def _price_variant(raw: str) -> str:
+    """Read the variant attributes of a price line.
+
+    The Rule Engine writes them either as "(TS-001/256GB/Đen)" or as
+    "TS-001 / 256GB / Đen"; both name the same variant.
+    """
+    text = (raw or "").strip().strip("()").strip()
+    return re.sub(r"\s*/\s*", "/", text)
+
+
+def _price_phrase(match: re.Match[str]) -> str:
+    """Render a matched price line as "giá của <product> (<variant>) là <sum>".
+
+    The label is capitalized because the phrase opens a sentence.
+    """
+    name = match.group("name").strip()
+    label = _price_label(match.group("label").strip())
+    variant = _price_variant(match.group("variant"))
+    value = match.group("value").strip().rstrip(".")
+    suffix = f" ({variant})" if variant else ""
+    return f"{label[0].upper()}{label[1:]} của {name}{suffix} là {value}"
+
+
+def _money_value(value: str) -> int:
+    """Parse a money string ("38.990.000đ/sp") into its number."""
+    m = _VND_RE.search(value or "")
+    if not m:
+        return 0
+    return _to_vnd_number(m.group(1)) or 0
+
+
+def _match_price_and_total(
+    prices: list[tuple[str, int]],
+    totals: list[tuple[str, int, int]],
+) -> tuple[str, str]:
+    """Pick the unit price and the total that belong together.
+
+    A catalogue row can hold several variants, so the F-block may list
+    several unit prices and several totals. The quote must name ONE
+    variant, and its total must be that variant's: ``unit × qty``.
+    The pair whose arithmetic holds wins; the first pair is the
+    fallback when no price carries a usable number.
+    """
+    for total_text, qty, total_value in totals:
+        for price_text, unit_value in prices:
+            if not qty or not unit_value or not total_value:
+                continue
+            if unit_value * qty == total_value:
+                return price_text, total_text
+    price_text = prices[0][0] if prices else ""
+    return price_text, totals[0][0]
+
+
+def compose_quote_facts(f_block_text: str) -> str:
+    """Build a customer quote from the verified F-block facts.
+
+    A quote request names what the customer asked for — the unit
+    price, the discount, the quantity and the total. The model drops
+    one of them often enough that the deterministic composer is used
+    for every FALLBACK quote: the Rule Engine numbers are rendered
+    here, so the quantity and the total can never go missing.
+
+    The figures are bound into ONE sentence so a two-sentence budget
+    ("rút gọn còn 2 câu") still keeps the quantity, the unit price and
+    the total; the stock note and the warranty follow as their own
+    sentences.
+
+    A catalogue row may hold several variants, so the F-block can list
+    several unit prices and several totals. The quote must name ONE
+    variant, and the pair it names must be arithmetically consistent:
+    the total is chosen together with the unit price that produces it.
+    """
+    lines = _collect_fblock_lines(f_block_text)
+    if not lines:
+        return ""
+
+    prices: list[tuple[str, int]] = []
+    unit_after = ""
+    discount = ""
+    totals: list[tuple[str, int, int]] = []
+    stock = ""
+    warranty = ""
+    for ln in lines:
+        m = _FACT_PRICE_RE.match(ln)
+        if m:
+            prices.append((
+                _price_phrase(m),
+                _money_value(m.group("value")),
+            ))
+            continue
+        m = _FACT_UNIT_AFTER_RE.match(ln)
+        if m and not unit_after:
+            unit_after = (
+                "đơn giá sau chiết khấu là "
+                f"{m.group('value').strip().rstrip('.')}"
+            )
+            continue
+        m = _FACT_DISCOUNT_RE.match(ln)
+        if m and not discount:
+            pct = m.group("pct").strip()
+            scope = (m.group("scope") or "").strip().rstrip(".")
+            discount = f"chiết khấu {pct}%" + (f" ({scope})" if scope else "")
+            continue
+        m = _FACT_TOTAL_RE.match(ln)
+        if m:
+            qty = m.group("qty").strip()
+            value = m.group("value").strip().rstrip(".")
+            totals.append((
+                f"tổng tiền {qty} chiếc: {value}",
+                int(qty) if qty.isdigit() else 0,
+                _money_value(value),
+            ))
+            continue
+        m = _FACT_STOCK_RE.match(ln)
+        if m and not stock:
+            stock = f"Tồn kho: {m.group('value').strip().rstrip('.')}."
+            continue
+        m = _FACT_WARRANTY_RE.match(ln)
+        if m and not warranty:
+            name = m.group("name").strip()
+            value = m.group("value").strip().rstrip(".")
+            warranty = f"Bảo hành của {name} là {value}."
+
+    if not totals:
+        return ""
+
+    price, total = _match_price_and_total(prices, totals)
+    if not total:
+        return ""
+
+    figures = [s for s in (price, discount, unit_after) if s]
+    figures.append(total)
+    quote = ", ".join(figures) + "."
+    quote = quote[0].upper() + quote[1:]
+
+    sentences = [quote]
+    if stock:
+        sentences.append(stock)
+    if warranty:
+        sentences.append(warranty)
+    return "\n\n".join(sentences)
 
 
 _FBLOCK_QUOTED_NAME_RE = re.compile(r'"([^"]+)"')
@@ -2733,9 +3132,8 @@ def _scope_fblock_to_product(
             kept.append(ln)
     if not kept:
         return ""
-    lines = ["Thông tin đã xác minh từ hệ thống:", ""]
-    lines.extend(f"- {ln}" for ln in kept)
-    return "\n".join(lines)
+    sentences = [s for s in (_fact_line_to_sentence(ln) for ln in kept) if s]
+    return "\n\n".join(sentences)
 
 
 def _segment_field(seg: Any, name: str) -> Any:
@@ -2813,6 +3211,19 @@ def _detect_no_citation_warning(
     )
 
 
+def _fallback_answer(f_block_text: str) -> str:
+    """Return the customer answer for a FALLBACK turn.
+
+    A bulk quote is rendered by ``compose_quote_facts`` so the quantity
+    and the total always reach the customer; every other fact set keeps
+    the generic rendering.
+    """
+    quote = compose_quote_facts(f_block_text)
+    if quote:
+        return quote
+    return _format_fblock_as_answer(f_block_text)
+
+
 def validate_answer(
     *,
     answer: str,
@@ -2823,8 +3234,13 @@ def validate_answer(
     pricing_results: Sequence[Any] | None = None,
     target_product_ids: Sequence[str] | None = None,
     target_variant_skus: Sequence[str] | None = None,
+    query: str = "",
 ) -> ValidationOutcome:
-    """Run all rule groups against the answer and return the outcome."""
+    """Run all rule groups against the answer and return the outcome.
+
+    ``query`` is the customer's own question. It lets the scrub tell an
+    echoed question apart from a question the assistant asks.
+    """
 
     if not answer or llm_outcome in ("FALLBACK", "NO_DATA"):
         return ValidationOutcome(
@@ -2844,7 +3260,7 @@ def validate_answer(
         findings.append(denial)
         return ValidationOutcome(
             outcome="FALLBACK",
-            corrected_answer=_format_fblock_as_answer(f_block_text),
+            corrected_answer=_fallback_answer(f_block_text),
             findings=findings,
             warnings=[
                 "answer denied data the knowledge base holds; "
@@ -2867,7 +3283,7 @@ def validate_answer(
         )
         return ValidationOutcome(
             outcome="FALLBACK",
-            corrected_answer=_format_fblock_as_answer(f_block_text),
+            corrected_answer=_fallback_answer(f_block_text),
             findings=findings,
             warnings=[
                 "structured pricing data had no canonical numbers "
@@ -2891,7 +3307,7 @@ def validate_answer(
         findings.extend(f_math)
         return ValidationOutcome(
             outcome="FALLBACK",
-            corrected_answer=_format_fblock_as_answer(f_block_text),
+            corrected_answer=_fallback_answer(f_block_text),
             findings=findings,
             warnings=[
                 "arithmetic_expression_mismatch; Rule Engine facts returned verbatim"
@@ -2909,7 +3325,7 @@ def validate_answer(
         ))
         return ValidationOutcome(
             outcome="FALLBACK",
-            corrected_answer=_format_fblock_as_answer(f_block_text),
+            corrected_answer=_fallback_answer(f_block_text),
             findings=findings,
             warnings=["llm_refusal_detected; Rule Engine facts returned verbatim"],
         )
@@ -2920,7 +3336,7 @@ def validate_answer(
     ):
         return ValidationOutcome(
             outcome="FALLBACK",
-            corrected_answer=_format_fblock_as_answer(f_block_text),
+            corrected_answer=_fallback_answer(f_block_text),
             findings=findings,
             warnings=[
                 "unresolvable money role or missing amount; "
@@ -2928,7 +3344,7 @@ def validate_answer(
             ],
         )
 
-    corrected = _scrub_internal_labels(corrected)
+    corrected = _scrub_internal_labels(corrected, query)
 
     product_findings = _detect_hallucinated_products(
         corrected, build, known_skus=list(target_variant_skus or []) or None,
@@ -2937,7 +3353,7 @@ def validate_answer(
     if product_findings:
         return ValidationOutcome(
             outcome="FALLBACK",
-            corrected_answer=_format_fblock_as_answer(f_block_text),
+            corrected_answer=_fallback_answer(f_block_text),
             findings=findings,
             warnings=[
                 "answer named a product outside the verified set; "
@@ -2957,7 +3373,7 @@ def validate_answer(
         findings.append(stock_finding)
         return ValidationOutcome(
             outcome="FALLBACK",
-            corrected_answer=_format_fblock_as_answer(f_block_text),
+            corrected_answer=_fallback_answer(f_block_text),
             findings=findings,
             warnings=[
                 "answer claimed a stock count the catalogue never confirmed; "
@@ -3011,7 +3427,7 @@ def validate_answer(
     if _reply_has_zero_money_when_f_has_numbers(corrected, f_vnd):
         return ValidationOutcome(
             outcome="FALLBACK",
-            corrected_answer=_format_fblock_as_answer(f_block_text),
+            corrected_answer=_fallback_answer(f_block_text),
             findings=findings,
             warnings=[
                 "validator replaced prices with 0; "
@@ -3023,7 +3439,7 @@ def validate_answer(
     if "giá sản phẩm chưa hợp lệ" in f_block_text:
         return ValidationOutcome(
             outcome="FALLBACK",
-            corrected_answer=_format_fblock_as_answer(f_block_text),
+            corrected_answer=_fallback_answer(f_block_text),
             findings=findings,
             warnings=[
                 "giá sản phẩm chưa hợp lệ — "

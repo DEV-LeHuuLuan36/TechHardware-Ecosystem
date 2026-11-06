@@ -51,7 +51,7 @@ import logging
 import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from core.database import get_database
 from services.assistant_turn.variant_resolution import split_storage_label
@@ -1215,17 +1215,35 @@ async def phone_brand_listing() -> DeterministicAnswer:
 
 async def consult_clarifying_question(
     brand: Optional[str] = None,
+    need_tags: Optional[Sequence[str]] = None,
 ) -> DeterministicAnswer:
     """Ask the missing criteria before recommending a phone.
 
     "OPPO dòng nào ok nhất" carries no usable criterion, so we ask
     instead of guessing the most expensive model. The brand stays in the
     conversation context for the next turn.
+
+    A need the customer already stated is not asked again. The question
+    names what is still missing — usually the budget — so the customer
+    only has to supply one thing.
     """
+    tags = {str(t or "").strip().lower() for t in (need_tags or []) if t}
     scope = f" {brand}" if brand else ""
+    need_part = ""
+    if "camera" in tags:
+        need_part = (
+            " Anh/chị cần chụp ảnh chủ yếu loại nào "
+            "(chụp đêm, chân dung hay zoom xa)?"
+        )
+    elif "game" in tags:
+        need_part = (
+            " Anh/chị chơi game nào chủ yếu, và mức đồ họa mong muốn ra sao?"
+        )
+    elif "pin" in tags:
+        need_part = " Anh/chị cần dùng máy liên tục bao lâu mỗi lần sạc ạ?"
     answer = (
         f"Để em chọn đúng máy {scope.strip()} phù hợp, anh/chị cho em biết: "
-        "ưu tiên chụp ảnh, chơi game hay pin, và ngân sách khoảng bao nhiêu?"
+        f"ngân sách khoảng bao nhiêu ạ?{need_part}"
     )
     return DeterministicAnswer(
         answer=answer,

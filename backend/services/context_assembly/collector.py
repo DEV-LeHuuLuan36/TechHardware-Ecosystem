@@ -514,6 +514,30 @@ class _CountTokensFn:
         raise NotImplementedError
 
 
+async def _load_pinned_products(
+    product_ids: List[str],
+    current_session_id: Optional[str],
+) -> List[Dict[str, Any]]:
+    """Load the catalogue rows the caller pinned by id.
+
+    A pinned row is taken as it is: it was resolved from the user's own
+    wording, so the keyword search must not second-guess it.
+    """
+    wanted = [p for p in (product_ids or []) if p]
+    if not wanted:
+        return []
+    try:
+        rows = await product_repo.get_by_ids(wanted)
+    except Exception:
+        return []
+    out: List[Dict[str, Any]] = []
+    for row in rows or []:
+        if not isinstance(row, dict):
+            continue
+        out.append(row)
+    return out
+
+
 async def collect(
     *,
     snapshot: Dict[str, Any],
@@ -521,8 +545,15 @@ async def collect(
     count_tokens,
     product_keywords_hint: Optional[List[str]] = None,
     current_session_id: Optional[str] = None,
+    pinned_product_ids: Optional[List[str]] = None,
 ) -> CollectionPlan:
-    """Pull D, P, R, and F data from the database for the given entities."""
+    """Pull D, P, R, and F data from the database for the given entities.
+
+    ``pinned_product_ids`` names products the caller already resolved.
+    They are added to the R-block as they are: the collector's keyword
+    search would otherwise rank several catalogue rows above the one the
+    user actually asked about.
+    """
 
     plan = CollectionPlan(
         entities=entities,
@@ -882,6 +913,26 @@ async def collect(
             session_filter=("current" if current_session_id else None),
             session_id=current_session_id,
         )
+
+    if pinned_product_ids:
+        pinned = await _load_pinned_products(
+            pinned_product_ids, current_session_id,
+        )
+        known = {str(p.get("id") or p.get("_id") or "") for p in products}
+        added = False
+        for prod in pinned:
+            pid = str(prod.get("id") or prod.get("_id") or "")
+            if pid and pid not in known:
+                known.add(pid)
+                products.insert(0, prod)
+                added = True
+        if added:
+            # The pinned rows carry their own prices, so the price index
+            # must cover them too.
+            price_rows = await load_effective_price_rows(
+                session_id=current_session_id,
+                products=products,
+            )
 
     for prod in products:
         rec = _render_product_record(prod, price_rows)

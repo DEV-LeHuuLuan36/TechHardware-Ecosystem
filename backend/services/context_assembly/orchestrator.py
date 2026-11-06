@@ -36,6 +36,7 @@ class ContextBuildOptions:
     query: str
     qty: int = 1
     product_keywords: Optional[List[str]] = None
+    pinned_product_ids: Optional[List[str]] = None
     B_eff_override: Optional[int] = None
     force_mode: Optional[str] = None
     persist: bool = True
@@ -144,6 +145,13 @@ async def build_context(options: ContextBuildOptions) -> ContextBuild:
     entities: Entities = extract(options.query)
     if options.is_followup_budget:
         entities.is_followup_budget = True
+    # A caller that already knows the quantity (a bulk-quote tool, a
+    # revision turn) states it outside the query text, so the extracted
+    # value would silently fall back to 1 and the Rule Engine would
+    # price a single unit.
+    if options.qty and options.qty >= 1 and not entities.qty_explicit:
+        entities.qty = int(options.qty)
+        entities.qty_explicit = True
     if options.budget_min_override is not None and entities.budget_min is None:
         entities.budget_min = options.budget_min_override
     if options.budget_max_override is not None and entities.budget_max is None:
@@ -191,6 +199,7 @@ async def build_context(options: ContextBuildOptions) -> ContextBuild:
         count_tokens=LocalLlamaTokenizer.count,
         product_keywords_hint=options.product_keywords,
         current_session_id=effective_session_id,
+        pinned_product_ids=options.pinned_product_ids,
     )
 
     if not plan_in.has_signal and not plan_in.F:

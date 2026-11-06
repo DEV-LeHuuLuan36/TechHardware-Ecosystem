@@ -1111,6 +1111,7 @@ async def _synthesize_bulk_quote(
         llm_outcome="OK",
         pricing_results=[_pricing_result_to_dict(priced)],
         target_variant_skus=[str(variant.get("variant_sku") or "")],
+        query=_bq_q,
     )
     if validation.outcome == "FALLBACK":
         fallback["warnings"] = ["llm_rejected_by_validator", *validation.warnings]
@@ -4161,6 +4162,7 @@ async def _run_ask_pipeline(
                     f_block_text=_ftext, citations=_cits,
                     llm_outcome="OK",
                     pricing_results=list(getattr(build, "F_pricing_results", []) or []),
+                    query=payload.query,
                 )
                 _corr = _corrections_to_contract_fields(_val.findings)
                 if _corr or _val.outcome == "FALLBACK":
@@ -4357,6 +4359,7 @@ async def _run_ask_pipeline(
                 llm_outcome="OK",
                 pricing_results=[_pricing_result_to_dict(_ln["priced"]) for _ln in _blines],
                 target_variant_skus=[str(_ln["variant"].get("variant_sku") or "") for _ln in _blines],
+                query=payload.query,
             )
             from services.answer_validator import (
                 _format_fblock_as_answer as _fmt_fblock,
@@ -4509,6 +4512,7 @@ async def _run_ask_pipeline(
                 llm_outcome="OK",
                 pricing_results=[_prd2(_o0["priced"]), _prd2(_o1["priced"])],
                 target_variant_skus=[_dsku],
+                query=payload.query,
             )
             from services.answer_validator import (
                 _format_fblock_as_answer as _fmt_dblock,
@@ -4905,6 +4909,52 @@ async def _run_ask_pipeline(
         yield {"type": "citations", "items": []}
         yield {"type": "final", "response": resp}
         return
+
+    # A consult turn that names a need but no budget cannot be answered
+    # from the catalogue yet: the model would either invent a price or
+    # deny having data. Asking for the budget and the specific need is
+    # the only customer-facing answer that holds.
+    if (
+        IntentKind.CONSULT in entities.intents
+        and not resolution.product
+        and not resolution.brand
+        and entities.budget_min is None
+        and entities.budget_max is None
+        and not list(getattr(entities, "product_keywords", None) or [])
+    ):
+        from services.context_assembly.deterministic import (
+            consult_clarifying_question as _det_clarify,
+        )
+        _det_ans = await _det_clarify(
+            brand=None,
+            need_tags=list(getattr(entities, "need_tags", None) or []),
+        )
+        if _det_ans.answer:
+            resp = await _short_answer(
+                _det_ans.answer,
+                outcome="NEEDS_CLARIFICATION",
+                warnings=["consult_clarifying_question"],
+                needs_clar={"field": "budget", "reason": _det_ans.answer},
+                kind="consult_clarify",
+            )
+            try:
+                await update_state_from_turn(
+                    state=state, raw_query=payload.query,
+                    active_product=None,
+                    confirmed_storage=state.confirmed_storage,
+                    confirmed_color=state.confirmed_color,
+                    pending_clarification="budget",
+                    last_turn_kind="consult_clarify",
+                    snapshot_version=int(build.snapshot_version or 0),
+                )
+            except Exception:
+                logger.exception(
+                    "assistant.state_save_failed for conversation %s",
+                    conversation_id,
+                )
+            yield {"type": "citations", "items": []}
+            yield {"type": "final", "response": resp}
+            return
 
     if IntentKind.POLICY in entities.intents and not resolution.product:
         _ptitle = "Thanh toán và trả góp"
@@ -7094,6 +7144,7 @@ async def _run_ask_pipeline(
             citations=citations,
             llm_outcome="OK",
             pricing_results=pricing_results,
+            query=payload.query,
         )
         corrected_fields = _corrections_to_contract_fields(validation.findings)
         if corrected_fields or validation.outcome == "FALLBACK":

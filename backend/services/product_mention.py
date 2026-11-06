@@ -159,6 +159,186 @@ def _candidate_from_hit(hit: Any) -> ProductCandidate | None:
     )
 
 
+def _session_product_tokens(row: Dict[str, Any]) -> set[str]:
+    """Every word that identifies a catalogue row (name + variants)."""
+    words: set[str] = set(_name_key(str(row.get("name") or "")).split())
+    for variant in row.get("variants") or []:
+        if not isinstance(variant, dict):
+            continue
+        for key in ("storage", "color", "variant_sku"):
+            words.update(_name_key(str(variant.get(key) or "")).split())
+    return words
+
+
+async def resolve_in_current_session(
+    repo: Any,
+    text: str,
+) -> ProductMentionResult | None:
+    """Match ``text`` against the CURRENT session catalogue only.
+
+    The Rule Engine prices against the approved snapshot, so a draft must
+    quote a row that session holds. The live catalogue may also carry the
+    same product line from an earlier session under a different label
+    ("Samsung Galaxy S26 Ultra 256GB" vs "Samsung Galaxy S26 Ultra 5G
+    12GB 256GB"), and that older row has no verifiable price.
+    """
+    query = (text or "").strip()
+    if not query:
+        return None
+    try:
+        rows, _total = await repo.search_and_filter(
+            search=None, limit=400, in_stock_only=False,
+            session_filter="current",
+        )
+    except Exception:
+        return None
+    if not rows:
+        return None
+
+    phrases = _instruction_free_queries(query)
+    if not phrases:
+        return None
+
+    best_id = ""
+    best_score = 0.0
+    for phrase in phrases:
+        phrase_words = set(_name_key(phrase).split())
+        if not phrase_words:
+            continue
+        for row in rows:
+            if str(row.get("status") or "") == "Discontinued":
+                continue
+            pid = str(row.get("id") or row.get("_id") or "")
+            if not pid:
+                continue
+            hits = phrase_words & _session_product_tokens(row)
+            if not hits:
+                continue
+            score = len(hits) / len(phrase_words)
+            if score > best_score:
+                best_score = score
+                best_id = pid
+        if best_score >= 0.6:
+            break
+    if not best_id or best_score < 0.5:
+        return None
+    return ProductMentionResult(status="resolved", product_id=best_id)
+
+
+async def resolve_session_product(
+    repo: Any,
+    text: str,
+) -> str | None:
+    """Resolve free text to a product row the CURRENT session holds.
+
+    The Rule Engine prices against the approved snapshot, so a draft may
+    only quote a row that session holds — a product that exists only in
+    the live catalogue has no verifiable price and no F-block. The
+    catalogue may spell the same line differently from what Sales typed
+    ("Samsung Galaxy S26 Ultra 256GB" vs "Samsung Galaxy S26 Ultra 5G
+    12GB 256GB"), and the colour the Sales asks for may not exist on
+    that row, so the match is made on the product line itself.
+    """
+    query = (text or "").strip()
+    if not query:
+        return None
+
+    from services.product_mention import (
+        resolve_in_current_session,
+        resolve_named_product,
+        resolve_product_mention,
+    )
+
+    named = await resolve_named_product(repo, query)
+    if named and named.status == "resolved" and named.product_id:
+        return str(named.product_id)
+
+    session_hit = await resolve_in_current_session(repo, query)
+    if session_hit and session_hit.product_id:
+        return str(session_hit.product_id)
+
+    mention = await resolve_product_mention(repo, query)
+    if mention is None:
+        return None
+    if mention.status == "resolved" and mention.product_id:
+        return await prefer_current_session(repo, str(mention.product_id))
+    if mention.status == "ambiguous":
+        for cand in mention.candidates or []:
+            try:
+                row = await repo.get_by_id(cand.id)
+            except Exception:
+                row = None
+            if row and str(row.get("current_session_id") or ""):
+                return str(cand.id)
+        if mention.candidates:
+            return await prefer_current_session(repo, str(mention.candidates[0].id))
+    return None
+
+
+async def prefer_current_session(
+    repo: Any,
+    product_id: str | None,
+) -> str | None:
+    """Map a product onto the row the CURRENT catalogue session holds.
+
+    The Rule Engine prices against the approved snapshot, so a product
+    that is not bound to the current session has no verifiable price and
+    no F-block. Sales often name a product with a shorter label than the
+    catalogue uses ("Samsung Galaxy S26 Ultra 256GB" vs "Samsung Galaxy
+    S26 Ultra 5G 12GB 256GB"), and the shorter label can match a row
+    outside the session. This returns the current-session row of the
+    same product line so the draft is quoted against real data.
+    """
+    if not product_id:
+        return None
+    try:
+        row = await repo.get_by_id(product_id)
+    except Exception:
+        return product_id
+    if not row:
+        return product_id
+    if str(row.get("current_session_id") or ""):
+        return product_id
+
+    model_family = str(row.get("model_family") or "").strip()
+    brand = str(row.get("brand") or "").strip()
+    if not model_family and not brand:
+        return product_id
+    try:
+        rows, _total = await repo.search_and_filter(
+            limit=50, in_stock_only=False,
+            session_filter="current",
+            model_family=model_family or None,
+            brand=brand or None,
+        )
+    except TypeError:
+        try:
+            rows, _total = await repo.search_and_filter(
+                limit=50, in_stock_only=False, session_filter="current",
+            )
+        except Exception:
+            return product_id
+    except Exception:
+        return product_id
+    if not rows:
+        return product_id
+
+    wanted = set(_name_key(str(row.get("name") or "")).split())
+    best_id = ""
+    best_score = -1
+    for candidate in rows:
+        if str(candidate.get("status") or "") == "Discontinued":
+            continue
+        key = set(_name_key(str(candidate.get("name") or "")).split())
+        score = len(key & wanted)
+        if score > best_score:
+            best_score = score
+            best_id = str(candidate.get("id") or candidate.get("_id") or "")
+    if not best_id or best_score <= 0:
+        return product_id
+    return best_id
+
+
 async def resolve_product_mention(
     repo: Any,
     text: str,
