@@ -92,7 +92,22 @@ def is_catalogue_managed(record: Dict[str, Any]) -> bool:
     step of an approved session. Editing them by hand would change the
     live catalogue without going through the review workflow, so the
     API refuses the write and points the operator at the next session.
+
+    ``SYSTEM_ADMIN`` is exempt: the RBAC matrix grants that role full
+    authority over the catalogue, so it must be able to correct a row
+    without waiting for the next DOCX session.
     """
     if not record:
         return False
     return bool(record.get("current_session_id"))
+
+
+def may_edit_catalogue_row(user: Dict[str, Any], record: Dict[str, Any]) -> bool:
+    """Whether ``user`` may edit ``record`` in place.
+
+    Only rows owned by an approved DOCX session are protected; every
+    other row is freely editable by anyone with catalogue write access.
+    """
+    if has_role(user, Role.SYSTEM_ADMIN):
+        return True
+    return not is_catalogue_managed(record)

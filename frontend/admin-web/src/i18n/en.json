@@ -101,8 +101,8 @@
     "sessionOption": "Session #{{no}} — {{name}}",
     "sessionCurrent": "Current",
     "sessionHistorical": "History",
-    "sessionOnly": "in the selected session",
-    "sessionScopeHint": "The metrics below count the selected session only."
+    "sessionOnly": "in the current session",
+    "sessionScopeHint": "The metrics below count the current session only."
   },
   "products": {
     "title": "Products",

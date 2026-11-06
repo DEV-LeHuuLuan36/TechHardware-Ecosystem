@@ -101,8 +101,8 @@
     "sessionOption": "Phiên #{{no}} — {{name}}",
     "sessionCurrent": "Hiện tại",
     "sessionHistorical": "Lịch sử",
-    "sessionOnly": "thuộc phiên đã chọn",
-    "sessionScopeHint": "Số liệu dưới đây chỉ tính phiên bản đang chọn."
+    "sessionOnly": "thuộc phiên bản hiện tại",
+    "sessionScopeHint": "Số liệu dưới đây chỉ tính phiên bản hiện tại."
   },
   "products": {
     "title": "Sản phẩm",

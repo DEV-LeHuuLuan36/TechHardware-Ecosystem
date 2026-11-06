@@ -5,7 +5,7 @@ from repositories.products import product_repo
 from schemas import ProductCreate, ProductUpdate, ProductResponse
 from core.security import get_current_user, require_admin
 from core.rbac import Role, require_role
-from core.rbac_sessions import is_catalogue_managed
+from core.rbac_sessions import is_catalogue_managed, may_edit_catalogue_row
 
 router = APIRouter(prefix="/products", tags=["products"])
 
@@ -110,7 +110,8 @@ async def update_product(product_id: str, product_in: ProductUpdate, user: dict 
     # Products written by an approved DOCX session are part of the
     # reviewed catalogue; editing them directly would bypass the
     # approval workflow. The operator must publish a new session.
-    if is_catalogue_managed(existing):
+    # SYSTEM_ADMIN is exempt — the RBAC matrix grants it full authority.
+    if not may_edit_catalogue_row(user, existing):
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail={
             "error": {
                 "code": "PRODUCT_MANAGED_BY_SESSION",

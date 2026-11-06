@@ -13,7 +13,6 @@ import {
   dashboardAPI,
   knowledgeBaseAPI,
   getErrorMessage,
-  type KBSessionListItem,
   type KBSessionStats,
 } from '../services/api';
 import { useTranslation } from '../context/I18nContext';
@@ -177,32 +176,16 @@ const AssistantUsageBlock: React.FC = () => {
 
 export const Dashboard: React.FC = () => {
   const { t } = useTranslation();
-  const [sessions, setSessions] = useState<KBSessionListItem[]>([]);
-  const [selectedSessionId, setSelectedSessionId] = useState<string>('');
   const [stats, setStats] = useState<KBSessionStats | null>(null);
   const [loading, setLoading] = useState(true);
-
-  useEffect(() => {
-    const loadSessions = async () => {
-      try {
-        const res = await knowledgeBaseAPI.sessions();
-        const list = res.data || [];
-        setSessions(list);
-        const current = list.find((s) => s.status === 'Current') || list[0];
-        if (current) setSelectedSessionId(current.id);
-      } catch (err) {
-        console.error('Failed to load data sessions', err);
-      }
-    };
-    loadSessions();
-  }, []);
 
   useEffect(() => {
     let cancelled = false;
     const loadStats = async () => {
       setLoading(true);
       try {
-        const res = await knowledgeBaseAPI.sessionStats(selectedSessionId || null);
+        // No session id: the backend resolves the Current session.
+        const res = await knowledgeBaseAPI.sessionStats(null);
         if (!cancelled) setStats(res.data);
       } catch (err) {
         console.error('Failed to load session stats', err);
@@ -213,10 +196,7 @@ export const Dashboard: React.FC = () => {
     };
     loadStats();
     return () => { cancelled = true; };
-  }, [selectedSessionId]);
-
-  const selectedSession = sessions.find((s) => s.id === selectedSessionId) || null;
-  const isCurrent = selectedSession?.status === 'Current';
+  }, []);
 
   return (
     <div className="space-y-8">
@@ -228,37 +208,13 @@ export const Dashboard: React.FC = () => {
           </h1>
           <p className="text-xs text-slate-400 mt-1">{t('dashboard.subtitle')}</p>
         </div>
-        <label className="flex flex-col gap-1">
-          <span className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
-            {t('dashboard.sessionLabel', 'Phiên bản dữ liệu')}
-          </span>
-          <select
-            value={selectedSessionId}
-            onChange={(e) => setSelectedSessionId(e.target.value)}
-            className="bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-slate-300 focus:outline-none"
-          >
-            {sessions.map((s) => (
-              <option key={s.id} value={s.id}>
-                {t('dashboard.sessionOption', {
-                  no: String(s.session_no),
-                  name: s.session_name || s.filename,
-                })}
-                {s.status === 'Current' ? ` — ${t('dashboard.sessionCurrent', 'Hiện tại')}` : ''}
-              </option>
-            ))}
-          </select>
-        </label>
       </div>
 
-      {selectedSession && (
-        <p className="text-[11px] text-slate-500">
-          {t('dashboard.sessionScopeHint', 'Số liệu dưới đây chỉ tính phiên bản đang chọn.')}
-          {' '}
-          {isCurrent
-            ? t('dashboard.sessionCurrent', 'Hiện tại')
-            : t('dashboard.sessionHistorical', 'Lịch sử')}
-        </p>
-      )}
+      <p className="text-[11px] text-slate-500">
+        {t('dashboard.sessionScopeHint', 'Số liệu dưới đây chỉ tính phiên bản hiện tại.')}
+        {' '}
+        {t('dashboard.sessionCurrent', 'Hiện tại')}
+      </p>
 
       {}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">

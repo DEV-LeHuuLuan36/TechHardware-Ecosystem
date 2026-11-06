@@ -18,6 +18,7 @@ import {
 import { useTranslation } from '../context/I18nContext';
 import { useAuth } from '../context/AuthContext';
 import { canDo } from '../permissions';
+import { ROLES } from '../roles';
 import { formatVND, productImageUrl } from '../utils/format';
 
 
@@ -112,6 +113,10 @@ export const Products: React.FC = () => {
   const { user } = useAuth();
   const canCreate = canDo(user?.role, 'products', 'create');
   const canEdit = canDo(user?.role, 'products', 'edit');
+  // SYSTEM_ADMIN holds full catalogue authority, so session-owned rows
+  // stay editable for that role even though the API locks them for
+  // everyone else.
+  const isSysAdmin = user?.role === ROLES.SYSTEM_ADMIN;
   const [products, setProducts] = useState<AdminProduct[]>([]);
   const [totalProducts, setTotalProducts] = useState(0);
   const [currentSessionId, setCurrentSessionId] = useState<string | null>(null);
@@ -662,7 +667,7 @@ export const Products: React.FC = () => {
                           >
                             <Lock size={12} /> {t('products.editLockedBadge')}
                           </span>
-                        ) : isSessionManaged(p) ? (
+                        ) : isSessionManaged(p) && !isSysAdmin ? (
                           <span
                             className="inline-flex items-center gap-1 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-[10px] font-medium text-amber-300"
                             title={t('products.editLockedBySession')}
