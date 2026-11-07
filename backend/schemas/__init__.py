@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Any, Dict, List, Literal, Optional
+from typing import Any, Dict, List, Literal
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, model_validator
 
@@ -169,9 +169,6 @@ class CategoryUpdate(BaseModel):
 class CategoryResponse(CategoryBase):
     id: str
     product_count: int | None = 0
-
-                                                                       
-from typing import List as _List
 
 
 class VariantSpec(BaseModel):

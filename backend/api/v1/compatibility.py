@@ -25,13 +25,13 @@ async def get_compatible_parts(
     """List parts compatible with the given model family."""
 
     if model_family:
-        items, _ = await product_repo.search_and_filter(
+        items, _ = await product_repo.search_and_filter(with_total=False, 
             category_id=target_category_id,
             model_family=model_family,
             limit=50,
         )
         return [ProductResponse(**i) for i in items]
-    items, _ = await product_repo.search_and_filter(
+    items, _ = await product_repo.search_and_filter(with_total=False, 
         category_id=target_category_id,
         limit=50,
     )

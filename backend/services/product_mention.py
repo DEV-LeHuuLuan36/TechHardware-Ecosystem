@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Dict
 
 from services.assistant_turn.intents import strip_diacritics as _strip_diacritics
 
@@ -186,7 +186,7 @@ async def resolve_in_current_session(
     if not query:
         return None
     try:
-        rows, _total = await repo.search_and_filter(
+        rows, _total = await repo.search_and_filter(with_total=False, 
             search=None, limit=400, in_stock_only=False,
             session_filter="current",
         )
@@ -305,7 +305,7 @@ async def prefer_current_session(
     if not model_family and not brand:
         return product_id
     try:
-        rows, _total = await repo.search_and_filter(
+        rows, _total = await repo.search_and_filter(with_total=False, 
             limit=50, in_stock_only=False,
             session_filter="current",
             model_family=model_family or None,
@@ -313,7 +313,7 @@ async def prefer_current_session(
         )
     except TypeError:
         try:
-            rows, _total = await repo.search_and_filter(
+            rows, _total = await repo.search_and_filter(with_total=False, 
                 limit=50, in_stock_only=False, session_filter="current",
             )
         except Exception:
@@ -459,16 +459,16 @@ async def resolve_named_product(
         return None
     try:
         try:
-            rows, _total = await repo.search_and_filter(
+            rows, _total = await repo.search_and_filter(with_total=False, 
                 search=None, limit=400, in_stock_only=False,
                 session_filter="current",
             )
         except TypeError:
-            rows, _total = await repo.search_and_filter(
+            rows, _total = await repo.search_and_filter(with_total=False, 
                 search=None, limit=400, in_stock_only=False,
             )
         if not rows:
-            rows, _total = await repo.search_and_filter(
+            rows, _total = await repo.search_and_filter(with_total=False, 
                 search=None, limit=400, in_stock_only=False,
             )
     except Exception:  # noqa: BLE001 - a repo fault is not "no match"

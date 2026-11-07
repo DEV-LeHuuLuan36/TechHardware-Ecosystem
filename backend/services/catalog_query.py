@@ -32,7 +32,6 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
-from bson import ObjectId
 
 from services.rule_engine.effective_price import effective_price_for_variant
 

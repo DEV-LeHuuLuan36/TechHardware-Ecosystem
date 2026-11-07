@@ -888,7 +888,7 @@ def _normalize_answer_numeric_consistency(
     sentences = _split_financial_sentences(answer)
     edits: list[tuple[tuple[int, int], str, ValidationFinding]] = []
 
-    for s_start, s_end, s_text in sentences:
+    for s_start, _s_end, s_text in sentences:
         if not _sentence_has_finance_keyword(s_text):
             continue
         for m in _VND_RE.finditer(s_text):
@@ -1502,8 +1502,6 @@ def _detect_hallucinated_products(
     }
     if not valid_norm:
         return []
-
-    answer_norm = _strip_diacritics(answer.lower())
 
                                   
     product_phrases = _extract_product_phrases(answer)
@@ -2418,7 +2416,7 @@ def _detect_hallucinated_specs(
             )
     else:
         target_norms = set()
-        for sid, norms in per_product.items():
+        for norms in per_product.values():
             target_norms.update(norms)
         allowed_norms = target_norms
         other_norms = set()
@@ -3356,7 +3354,6 @@ def validate_answer(
     s_vnd, s_pct = _collect_structured_pricing(pricing_results)
     f_vnd_text, f_pct_text = _collect_f_numbers(f_block_text)
     f_vnd = s_vnd or f_vnd_text
-    f_pct = s_pct or f_pct_text
 
     denial = _detect_false_no_data_denial(answer, f_block_text)
     if denial is not None:

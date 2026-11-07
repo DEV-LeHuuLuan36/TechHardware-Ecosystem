@@ -28,7 +28,6 @@ circuits to the FE when the decision is "needs clarification".
 from __future__ import annotations
 
 import logging
-import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 

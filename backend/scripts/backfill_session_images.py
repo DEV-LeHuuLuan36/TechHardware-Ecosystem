@@ -21,8 +21,6 @@ from __future__ import annotations
 import argparse
 import asyncio
 import logging
-import os
-import shutil
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -125,15 +123,13 @@ async def _run(args: argparse.Namespace) -> int:
         return 0
     print(f"Images discovered in DOCX: {len(images)}")
 
-    products = data.get("products") or []
+    products = result.data.products or []
     sku_to_image: Dict[str, str] = {}
     sku_to_variant: Dict[str, List[Dict[str, Any]]] = {}
     for p in products:
-        variants = p.get("variants") or []
-        for v in variants:
-            vs = v.get("sku") or ""
-            if vs:
-                sku_to_variant.setdefault(vs, []).append({"product": p, "variant": v})
+        for v in p.variants:
+            if v.sku:
+                sku_to_variant.setdefault(v.sku, []).append({"product": p, "variant": v})
 
     import hashlib
     import re
@@ -141,8 +137,8 @@ async def _run(args: argparse.Namespace) -> int:
     def _sanitise(sku: str) -> str:
         return re.sub(r"[^A-Za-z0-9_.-]", "_", sku or "unknown")
 
-    def _ext(img: Dict[str, Any]) -> str:
-        mt = (img.get("mime_type") or "").lower()
+    def _ext(mime_type: str) -> str:
+        mt = (mime_type or "").lower()
         if "jpeg" in mt or "jpg" in mt:
             return "jpg"
         if "png" in mt:
@@ -162,7 +158,7 @@ async def _run(args: argparse.Namespace) -> int:
         if not sku or not raw:
             skipped.append({"sku": sku, "reason": "missing sku or bytes"})
             continue
-        ext = _ext(img)
+        ext = _ext(img.mime_type)
         digest = hashlib.md5(raw).hexdigest()[:8]
         fname = f"{_sanitise(sku)}_{digest}.{ext}"
         target = image_dir / fname
@@ -183,7 +179,7 @@ async def _run(args: argparse.Namespace) -> int:
             v = hit["variant"]
             p = hit["product"]
             planned.append({
-                "product_sku": (p.get("product_code") or v.get("sku") or "") if isinstance(p, dict) else getattr(p, "product_code", "") or "",
+                "product_sku": p.product_code or v.sku or "",
                 "variant_sku": sku,
                 "image_url": url,
                 "thumbnail_for_product": url,

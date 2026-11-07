@@ -469,7 +469,7 @@ async def submit_docx_session(
                 "code": "PREVIEW_FAILED",
                 "message": f"Không xử lý được tệp / Failed to process file: {exc}",
             }
-        })
+        }) from exc
 
 
 @router.get("")

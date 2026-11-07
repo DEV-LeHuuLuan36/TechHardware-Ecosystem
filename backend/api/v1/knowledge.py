@@ -1,6 +1,5 @@
 from fastapi import APIRouter, Depends, HTTPException, status
-from typing import Any, Dict, List
-from datetime import datetime
+from typing import List
 from repositories.knowledge import group_repo as _group_repo
 from repositories.knowledge_snapshots import knowledge_snapshot_repo
 from services.knowledge_builder import knowledge_builder
@@ -47,7 +46,7 @@ async def rebuild_snapshot(
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"rebuild failed: {exc}",
-        )
+        ) from exc
     if snapshot is None:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,

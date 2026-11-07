@@ -4,14 +4,13 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from core.rbac import Role, require_role
 from core.security import get_current_user
 from repositories.base import serialize_for_response
-from repositories.products import product_repo
 from schemas import (
     PriceListCreate,
     PriceListResponse,
@@ -20,7 +19,6 @@ from schemas import (
     PolicyDecision,
     PolicyExpireRequest,
     ActivePolicyResponse,
-    DiscountTierSchema,
 )
 from services.policy_service import policy_service
 

@@ -1191,7 +1191,7 @@ _BUDGET_NOUN_STOPWORDS = frozenset({
     "tất", "cả", "với", "không", "trên", "vậy", "rồi", "để", "là",
     "một", "những", "cần", "giúp", "tôi", "bạn", "nếu", "sản", "phẩm",
     "loại", "dòng", "pin", "ưu", "tiên", "chọn", "con", "thế", "sao",
-    "bao", "nhiêu", "đây", "kia", "gì", "máy", "trong", "đồ", "anh",
+    "bao", "nhiêu", "đây", "kia", "gì", "đồ", "anh",
     # Money units are part of the budget, never a product category.
     "triệu", "trieu", "tr", "nghìn", "nghin", "củ", "k", "đ", "đồng",
 })
@@ -1382,7 +1382,6 @@ def _build_citations(segments: list[Any]) -> list[tuple[AssistantCitation, float
                 version_no = 1
             else:
                 continue
-        title = getattr(seg, "title", None)
         text = getattr(seg, "text", None)
         excerpt: str | None = None
         if text:
@@ -1838,7 +1837,6 @@ async def _find_idempotent_message(
     client that retries without sending the conversation_id
     still hits the cache.
     """
-    from bson import ObjectId
 
     from core.database import get_database
 
@@ -1893,7 +1891,7 @@ async def _ensure_request_id(payload: Any) -> str:
     if raw_rid == rid:
         return rid
     try:
-        setattr(payload, "request_id", rid)
+        payload.request_id = rid
     except Exception:
         try:
             payload["request_id"] = rid  # type: ignore[index]
@@ -2491,6 +2489,7 @@ async def _maybe_handle_smalltalk_or_overview(
     user may be in the middle of a multi-turn quote and just
     said thanks. The state is preserved across the short-circuit.
     """
+    conversation_id = getattr(state, "conversation_id", None)
     query = (payload.query or "").strip()
     if not query:
         return None
@@ -5735,9 +5734,6 @@ async def _run_ask_pipeline(
         r"adapter|c[ủu]\s*s[ạa]c|đ[ồo]ng\s*h[ồo])\b",
         live_query.lower(),
     ))
-    accessory_specific_brand = (
-        is_accessory_intent and resolution.brand
-    )
     if (resolution.is_listing and resolution.brand) or (
         is_accessory_intent and resolution.brand and (
             resolution.model or any(
@@ -6616,11 +6612,6 @@ async def _run_ask_pipeline(
 
     if resolution.product and resolution.brand and not resolution.is_listing:
         from core.database import get_database
-        from bson import ObjectId
-        from bson.errors import InvalidId
-        from services.context_assembly.product_resolver import (
-            canonical_brand,
-        )
         db = get_database()
         cs = await db["docx_sessions"].find_one({"status": "Current"})
         cs_id = str(cs.get("_id")) if cs else None
@@ -7115,7 +7106,6 @@ async def _run_ask_pipeline(
         StreamCheckContext as _StreamCheckContext,
         check_unit as _check_unit,
         extract_complete_units as _split_units,
-        remainder_negates_prefix as _suffix_negates,
         resolve_stream_final as _resolve_stream_final,
         verified_replacement_for as _verified_replacement_for,
     )
@@ -7808,7 +7798,7 @@ async def assistant_ask_stream(
                 yield _sse_frame(ev_type, {**ev, "request_id": request_id})
         except asyncio.CancelledError:
             return
-        except Exception as exc:  # noqa: BLE001
+        except Exception:  # noqa: BLE001
             if not await _client_disconnected(request):
                 yield _sse_frame("error", {
                     "request_id": request_id,
@@ -7916,7 +7906,7 @@ def _is_template_leak(answer: str) -> bool:
     ):
         return True
     lines = answer.splitlines()
-    for idx, line in enumerate(lines[1:], start=1):
+    for line in lines[1:]:
         if re.match(r"^\s*(assistant|user)\s*[:：]\s*", line, re.IGNORECASE):
             return True
     return False
@@ -8094,7 +8084,7 @@ async def submit_message_feedback(
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail="feedback_version_conflict",
-            )
+            ) from exc
         raise
     return FeedbackResponse(ok=True, message_id=str(message_id))
 

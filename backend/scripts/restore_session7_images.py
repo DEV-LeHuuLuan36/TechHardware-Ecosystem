@@ -60,7 +60,6 @@ async def main():
         print("ERROR: No Current session found.")
         return
 
-    session_id = str(session_doc["_id"])
     file_path = session_doc.get("file_path") or ""
 
     if file_path:
@@ -70,7 +69,6 @@ async def main():
             rel = normalized[len(PREFIX):]
         else:
             rel = normalized
-        backend_root = os.path.dirname(_backend_dir)
         file_path = os.path.normpath(os.path.join(_backend_dir, settings.UPLOAD_DIR, rel))
     else:
         print("ERROR: No file_path on Current session.")

@@ -274,7 +274,6 @@ def tokenize(query: str) -> SearchTokens:
     while i < len(coarse):
         cur = coarse[i]
         nxt = coarse[i + 1] if i + 1 < len(coarse) else ""
-        cur_low = cur.lower()
         if nxt and nxt.lower() in {"gb", "tb"} and cur.isdigit():
             combined = f"{cur.lower()}{nxt.lower()}"
             pre.append(combined)
@@ -529,8 +528,6 @@ def _score_doc(
     """Return (score, best_variant_sku, matched_capacity, matched_color)."""
     score = 0
     best_sku: Optional[str] = None
-    matched_cap: Optional[str] = None
-    matched_col: Optional[str] = None
 
     name_n = next((n for k, n in fields if k == "name"), "")
     model_n = next((n for k, n in fields if k == "model_family"), "")

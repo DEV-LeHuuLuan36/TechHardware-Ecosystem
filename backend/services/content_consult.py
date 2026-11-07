@@ -1293,7 +1293,6 @@ async def generate_content(
     corrected_answer = llm_result.answer or ""
 
     if llm_result.ok:
-        from services.context_assembly.orchestrator import ContextBuild
         import re
         f_match = re.search(
             r"\[SỰ KIỆN ĐÃ XÁC MINH\s*[-–—]\s*nguồn:([^\]]+)\]",
@@ -1490,7 +1489,6 @@ async def _load_or_build_context(
         from repositories.messages import messages_repo
         row = await messages_repo.get_by_id(context_build_id)
         if row:
-            from services.context_assembly.orchestrator import ContextBuild
 
             pass
     return await _build_fresh_context(
@@ -1908,7 +1906,6 @@ async def _generate_quote_email(
 
     intro: str
     outro: str
-    ai_fallback = False
     if raw_answer and "<<<OUTRO>>>" in raw_answer:
         parts = raw_answer.split("<<<OUTRO>>>", 1)
         candidate_intro = parts[0].strip()
@@ -1918,7 +1915,6 @@ async def _generate_quote_email(
         if bad_intro or bad_outro or not candidate_intro or not candidate_outro:
             intro = DEFAULT_INTRO_VI
             outro = DEFAULT_OUTRO_VI
-            ai_fallback = True
             warnings.append("ai_fallback:numbered_or_malformed")
         else:
             intro = candidate_intro
@@ -1926,7 +1922,6 @@ async def _generate_quote_email(
     else:
         intro = DEFAULT_INTRO_VI
         outro = DEFAULT_OUTRO_VI
-        ai_fallback = True
         if not raw_answer:
             warnings.append("ai_fallback:empty_answer")
         else:

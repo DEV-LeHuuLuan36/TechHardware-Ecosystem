@@ -86,7 +86,7 @@ class LocalLlamaTokenizer:
         cls._ensure_loaded()
         return [
             len(enc.ids) if t else 0
-            for enc, t in zip(_tokenizer().encode_batch(texts), texts)
+            for enc, t in zip(_tokenizer().encode_batch(texts), texts, strict=False)
         ]
 
 

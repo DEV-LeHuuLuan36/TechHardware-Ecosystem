@@ -38,7 +38,6 @@ import logging
 from dataclasses import asdict, dataclass, field
 from typing import Any, Dict, List, Optional
 
-from bson import ObjectId
 
 from core.database import get_database
 

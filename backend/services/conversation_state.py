@@ -39,10 +39,9 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
-from bson import ObjectId
 
 from repositories.products import product_repo
-from services.variant_attributes import normalize_attributes, normalize_token
+from services.variant_attributes import normalize_attributes
 
 logger = logging.getLogger(__name__)
 
@@ -884,16 +883,6 @@ def needs_pricing_clarification(
         (v.get("storage") or "").upper()
         for v in variants
         if v.get("storage") and v.get("storage") != "—"
-    })
-    colors = sorted({
-        (v.get("color") or "").strip()
-        for v in variants
-        if v.get("color")
-    })
-    prices = sorted({
-        float(v.get("price"))
-        for v in variants
-        if isinstance(v.get("price"), (int, float)) and float(v.get("price")) > 0
     })
 
     product_name = str(product.get("name") or "")

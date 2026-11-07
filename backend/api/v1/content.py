@@ -259,7 +259,6 @@ def _is_comparison_request(text: str) -> bool:
 
 def _split_comparison_sides(text: str) -> list[str]:
     """Split a comparison brief into at most two product sides."""
-    from services.assistant_turn.intents import strip_diacritics
 
     parts = re.split(r"với|voi|\bvs\b|versus|và|\bwith\b|\band\b", text or "", flags=re.IGNORECASE)
     sides: list[str] = []
@@ -455,7 +454,7 @@ async def create_consult(
                     if len(sides) == 2:
                         side_ids: list[str] = []
                         missing: list[dict] = []
-                        for idx, side in enumerate(sides):
+                        for side in sides:
                             pid, cands = await _resolve_comparison_side(product_repo, side)
                             if pid:
                                 side_ids.append(pid)

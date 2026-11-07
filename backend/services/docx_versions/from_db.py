@@ -123,7 +123,6 @@ class CatalogueFromDB:
         return data
 
     async def _load_products(self) -> list[ProductRow]:
-        from core.database import get_database
         from repositories.products import product_repo
         from core.database import get_database as _get_db
         _db = _get_db()
@@ -133,7 +132,7 @@ class CatalogueFromDB:
         if current_session_id is not None:
             session_filter = "current"
 
-        items, _ = await product_repo.search_and_filter(
+        items, _ = await product_repo.search_and_filter(with_total=False, 
             limit=10_000, descending=False, session_filter=session_filter,
         )
         price_lists = await _load_active_price_lists()
@@ -208,18 +207,14 @@ class CatalogueFromDB:
                 for k, val in (full.get("extra_attrs") or {}).items():
                     if isinstance(k, str) and val is not None:
                         spec_map.setdefault(k.strip().lower(), str(val))
-                def _spec(*keys: str) -> Optional[str]:
+                def _spec(*keys: str, _map: Dict[str, str] = spec_map) -> Optional[str]:
                     for k in keys:
-                        v = spec_map.get(k.lower())
+                        v = _map.get(k.lower())
                         if v:
                             return v
                     return None
-                setattr(vr, "_image_url", v_image_url)
-                setattr(
-                    vr,
-                    "_category_label",
-                    self._display_category_name(full.get("category_id") or "", category_map),
-                )
+                vr._image_url = v_image_url
+                vr._category_label = self._display_category_name(full.get("category_id") or "", category_map)
                 vr.screen = _spec("screen", "screen_size", "màn hình")
                 vr.chip = _spec("chip", "chipset", "vi xử lý")
                 vr.ram = _spec("ram", "memory")
@@ -241,11 +236,7 @@ class CatalogueFromDB:
                     sale_status="Đang bán" if full.get("status") == "Active" else "Ngưng bán",
                     warranty_months=(full.get("warranty") or {}).get("months"),
                 )
-                setattr(
-                    vr2,
-                    "_category_label",
-                    self._display_category_name(full.get("category_id") or "", category_map),
-                )
+                vr2._category_label = self._display_category_name(full.get("category_id") or "", category_map)
                 variants.append(vr2)
             products.append(ProductRow(
                 product_code=code,
@@ -402,7 +393,7 @@ class CatalogueFromDB:
                     continue
                 if not getattr(variant, "_image_url", None):
                     continue
-                url = getattr(variant, "_image_url")
+                url = variant._image_url
                 if url in seen_urls:
                     continue
                 seen_urls.add(url)

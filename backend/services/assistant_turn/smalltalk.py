@@ -22,7 +22,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Optional
 
-from .intents import IntentSet, TurnIntent, classify, strip_diacritics
+from .intents import IntentSet, strip_diacritics
 
 
 

@@ -696,8 +696,6 @@ class ReaderDocCatalogue:
                     break
                 anc = anc.getparent()
             in_cell = tc is not None
-            is_anchor = parent.tag.endswith("}anchor")
-            is_inline = parent.tag.endswith("}inline")
             blip = (
                 parent.find(f".//{{{A_NS}}}blip")
                 if parent is not None

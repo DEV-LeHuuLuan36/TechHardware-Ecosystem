@@ -125,7 +125,6 @@ async def kb_overview(
     # Merge raw ObjectId/slug duplicates by resolved name/canonical id
     # so one real category renders exactly one bar.
     products_by_category_labeled: Dict[str, Any] = {}
-    in_session_merged: Dict[str, int] = {}
     for raw, count in products_by_category.items():
         resolved = category_names.get(raw)
         canonical = category_canonical.get(raw, raw)
@@ -479,7 +478,7 @@ async def kb_preview_context(
                 "code": "PREVIEW_FAILED",
                 "message": f"Không dựng được ngữ cảnh / Failed to build context: {exc}",
             }
-        })
+        }) from exc
 
     return {
         "snapshot_version": int(getattr(build, "snapshot_version", 0) or 0),

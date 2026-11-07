@@ -9,8 +9,8 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Set
 
+from core.vietnamese import strip_diacritics
 from repositories.documents import document_version_repo
-from repositories.knowledge_snapshots import knowledge_snapshot_repo
 from repositories.policies import discount_policy_repo
 from repositories.products import product_repo
 
@@ -20,6 +20,10 @@ from services.rule_engine.effective_price import (
     effective_price_for_variant,
     load_effective_price_rows,
 )
+
+#: ``(category_id, folded_name)`` pairs, cached for the process lifetime.
+_CATEGORY_LOOKUP: Optional[List[tuple[str, str]]] = None
+
 
 @dataclass
 class DocCandidate:
@@ -323,6 +327,38 @@ def _infer_target_category_id(query: str) -> Optional[str]:
     return None
 
 
+async def _category_names_for_lookup() -> List[tuple[str, str]]:
+    """Return ``(category_id, folded_name)`` for every category.
+
+    The list is cached for the process lifetime: the category table
+    changes only when a session is republished, and the collector would
+    otherwise re-read it once per keyword of every turn.
+    """
+    global _CATEGORY_LOOKUP
+    if _CATEGORY_LOOKUP is not None:
+        return _CATEGORY_LOOKUP
+    try:
+        from core.database import get_database
+
+        db = get_database()
+        out: List[tuple[str, str]] = []
+        async for cat in db["categories"].find({}).limit(200):
+            name = _strip_diacritics(str(cat.get("name") or "").strip().lower())
+            cid = str(cat.get("_id") or "")
+            if name and cid:
+                out.append((cid, name))
+        _CATEGORY_LOOKUP = out
+        return out
+    except Exception:
+        return []
+
+
+def invalidate_category_lookup() -> None:
+    """Drop the cached category list after a catalogue republish."""
+    global _CATEGORY_LOOKUP
+    _CATEGORY_LOOKUP = None
+
+
 async def _category_ids_for_keyword(keyword: str) -> List[str]:
     """Return the category ids whose name matches ``keyword``.
 
@@ -333,22 +369,11 @@ async def _category_ids_for_keyword(keyword: str) -> List[str]:
     kw = _strip_diacritics(str(keyword or "").strip().lower())
     if not kw or kw.isdigit():
         return []
-    try:
-        from core.database import get_database
-
-        db = get_database()
-        out: List[str] = []
-        async for cat in db["categories"].find({}).limit(200):
-            name = _strip_diacritics(str(cat.get("name") or "").strip().lower())
-            if not name:
-                continue
-            if name == kw or kw in name or name in kw:
-                cid = str(cat.get("_id") or "")
-                if cid:
-                    out.append(cid)
-        return out
-    except Exception:
-        return []
+    out: List[str] = []
+    for cid, name in await _category_names_for_lookup():
+        if name == kw or kw in name or name in kw:
+            out.append(cid)
+    return out
 
 
 def _resolve_variant_sku(
@@ -407,12 +432,7 @@ def _resolve_variant_sku(
     return None
 
 def _strip_diacritics(s: str) -> str:
-
-
-    import unicodedata
-    nfkd = unicodedata.normalize("NFKD", s)
-    out = "".join(ch for ch in nfkd if not unicodedata.combining(ch))
-    return out.replace("đ", "d").replace("Đ", "D")
+    return strip_diacritics(s)
 
 def _render_product_record(
     product: Dict[str, Any],
@@ -636,13 +656,10 @@ async def collect(
         if row and row.get("status") == "Approved":
             loaded_versions.append(row)
 
-    from services.context_assembly.extractor import (
-        _strip_diacritics_local as _strip_diacritics_d,
-    )
     kw_tokens: set = set()
     for k in entities.product_keywords:
         if k:
-            kw_tokens.add(_strip_diacritics_d(k.lower()))
+            kw_tokens.add(strip_diacritics(k.lower()))
     include_chung = bool(
         kw_tokens
         or entities.storage
@@ -663,7 +680,7 @@ async def collect(
     def _title_matches(title: str) -> bool:
         if not title:
             return False
-        norm = _strip_diacritics_d(title.lower())
+        norm = strip_diacritics(title.lower())
         if not kw_tokens:
             return False
         for kw in kw_tokens:
@@ -674,7 +691,7 @@ async def collect(
         return False
 
     def _is_chung(title: str) -> bool:
-        return _strip_diacritics_d((title or "").lower()).strip() == "chung"
+        return strip_diacritics((title or "").lower()).strip() == "chung"
 
     policy_intent = any(
         str(getattr(i, "value", i)) == "warranty" for i in entities.intents
@@ -912,7 +929,7 @@ async def collect(
         # so the whole session catalogue is the candidate set and the
         # budget filter does the selecting. The cheapest products come
         # first, so the affordable ones survive the later truncation.
-        rows, _ = await product_repo.search_and_filter(
+        rows, _ = await product_repo.search_and_filter(with_total=False, 
             limit=200,
             session_filter=("current" if current_session_id else None),
             session_id=current_session_id,
@@ -929,7 +946,7 @@ async def collect(
         products = unique[:15]
     if keywords:
         for kw in keywords[:10]:
-            rows, _ = await product_repo.search_and_filter(
+            rows, _ = await product_repo.search_and_filter(with_total=False, 
                 search=kw, limit=20, in_stock_only=False,
                 session_filter=("current" if current_session_id else None),
                 session_id=current_session_id,
@@ -938,7 +955,7 @@ async def collect(
             # The word may name a category, which no product name
             # contains, so the category is searched as well.
             for cat_id in await _category_ids_for_keyword(kw):
-                rows, _ = await product_repo.search_and_filter(
+                rows, _ = await product_repo.search_and_filter(with_total=False, 
                     category_id=cat_id, limit=40, in_stock_only=False,
                     session_filter=("current" if current_session_id else None),
                     session_id=current_session_id,
@@ -1019,7 +1036,7 @@ async def collect(
         )
         unique = await _apply_budget_filter(unique)
         products = unique[:15]
-        rows, _ = await product_repo.search_and_filter(
+        rows, _ = await product_repo.search_and_filter(with_total=False, 
             limit=10,
             session_filter=("current" if current_session_id else None),
             session_id=current_session_id,

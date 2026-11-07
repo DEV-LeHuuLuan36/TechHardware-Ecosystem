@@ -15,7 +15,6 @@ the rest of the shape. Endpoints that return raw dicts to the client
 should run their payloads through this helper before returning.
 """
 from typing import Any, Dict, List, Optional
-from datetime import datetime
 from bson import ObjectId
 from core.database import get_database
 

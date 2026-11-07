@@ -31,7 +31,6 @@ from .reader import (
     ComboRow,
     DiscountTier,
     PolicyRow,
-    ProductRow,
     VariantRow,
 )
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Callable, List, Optional, Sequence
+from typing import Callable, List, Sequence
 
 from services.context_assembly.collector import DocCandidate
 
@@ -196,7 +196,7 @@ def score_segments(
     else:
         seg_token_counts = [count_tokens(t) for t in texts]
 
-    for seg, score, n in zip(segments, scores, seg_token_counts):
+    for seg, score, n in zip(segments, scores, seg_token_counts, strict=False):
         seg.bm25_score = float(score)
         seg.token_count = PREFIX_TOKENS + int(n)
     return segments

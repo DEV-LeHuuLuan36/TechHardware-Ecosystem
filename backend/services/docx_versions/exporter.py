@@ -27,12 +27,10 @@ from __future__ import annotations
 import io
 import logging
 from dataclasses import dataclass
-from typing import Any, Dict
 
 from docx import Document
 from docx.enum.section import WD_ORIENT, WD_SECTION
-from docx.enum.table import WD_ALIGN_VERTICAL
-from docx.shared import Cm, Inches, Pt
+from docx.shared import Cm, Inches
 
 from .coercers import fmt_date, fmt_money, fmt_percent
 from .reader import (
@@ -239,7 +237,6 @@ class ExporterDocCatalogue:
         table = doc.add_table(rows=1, cols=len(_CATALOGUE_HEADERS))
         table.style = "Table Grid"
         try:
-            page_width = Cm(42)
             col_widths = _COLUMN_WIDTHS_CM
             for i, w in enumerate(col_widths):
                 table.columns[i].width = Cm(w)

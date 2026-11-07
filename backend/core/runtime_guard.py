@@ -6,10 +6,9 @@ from __future__ import annotations
 import logging
 import os
 import uuid
-from typing import Awaitable, Callable
 
-from starlette.responses import JSONResponse, Response
-from starlette.types import ASGIApp, Receive, Scope, Send, Send
+from starlette.responses import JSONResponse
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from core.client_ip import _is_valid_ip
 from core.config import settings

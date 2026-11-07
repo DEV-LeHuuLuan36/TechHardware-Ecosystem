@@ -10,7 +10,6 @@ from dataclasses import dataclass
 from typing import Deque
 
 from fastapi import Request, status
-from fastapi.responses import JSONResponse
 
 from core.client_ip import real_client_ip
 from core.config import settings

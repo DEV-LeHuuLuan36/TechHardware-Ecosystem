@@ -5,6 +5,8 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import List, Optional
 
+from core.vietnamese import strip_diacritics
+
 class IntentKind(str, Enum):
     """Why is the user asking? Drives which facts the F-block needs."""
     COMPATIBILITY = "compatibility"
@@ -97,51 +99,14 @@ _SKU_LOOSE_RE = re.compile(
     re.IGNORECASE,
 )
 
-DIACRITICS_MAP: dict = {
-    "ạ": "a", "ấ": "a", "ầ": "a", "ậ": "a", "ẹ": "e", "ế": "e",
-    "ề": "e", "ọ": "o", "ố": "o", "ộ": "o", "ợ": "o", "ụ": "u",
-    "ứ": "u", "ừ": "u", "Đ": "d", "đ": "d",
-}
-
-_FULL_DIACRITICS_MAP: dict = {
-    "á": "a", "à": "a", "ả": "a", "ã": "a", "ạ": "a",
-    "ấ": "a", "ầ": "a", "ẩ": "a", "ẫ": "a", "ậ": "a",
-    "ắ": "a", "ằ": "a", "ẳ": "a", "ẵ": "a", "ặ": "a",
-    "â": "a", "ă": "a",
-    "é": "e", "è": "e", "ẻ": "e", "ẽ": "e", "ẹ": "e",
-    "ế": "e", "ề": "e", "ể": "e", "ễ": "e", "ệ": "e",
-    "ê": "e",
-    "í": "i", "ì": "i", "ỉ": "i", "ĩ": "i", "ị": "i",
-    "ó": "o", "ò": "o", "ỏ": "o", "õ": "o", "ọ": "o",
-    "ố": "o", "ồ": "o", "ổ": "o", "ỗ": "o", "ộ": "o",
-    "ớ": "o", "ờ": "o", "ở": "o", "ỡ": "o", "ợ": "o",
-    "ô": "o", "ơ": "o",
-    "ú": "u", "ù": "u", "ủ": "u", "ũ": "u", "ụ": "u",
-    "ứ": "u", "ừ": "u", "ử": "u", "ữ": "u", "ự": "u",
-    "ư": "u",
-    "ý": "y", "ỳ": "y", "ỷ": "y", "ỹ": "y", "ỵ": "y",
-    "đ": "d", "Đ": "d",
-}
-
-
 def _strip_diacritics(s: str) -> str:
     """Return ``s`` with every Vietnamese diacritic removed."""
-    if not s:
-        return ""
-    return "".join(_FULL_DIACRITICS_MAP.get(ch, ch) for ch in s)
+    return strip_diacritics(s)
 
 
 def _strip_diacritics_local(s: str) -> str:
-    """Return ``s`` with the diacritics from ``DIACRITICS_MAP`` removed.
-
-    Intentionally lightweight (no unicodedata round-trip) so the
-    collector and conversation-state service can call it on every
-    keyword token without a measurable cost. Characters outside the
-    map pass through unchanged.
-    """
-    if not s:
-        return ""
-    return "".join(DIACRITICS_MAP.get(ch, ch) for ch in s)
+    """Alias of :func:`_strip_diacritics`, kept for existing call sites."""
+    return strip_diacritics(s)
 
 
 _QTY_PATTERNS = [
@@ -194,16 +159,15 @@ _PRODUCT_STOPWORDS = {
     "có", "không", "là", "của", "và", "một", "những", "cái", "chiếc", "bộ",
     "cho", "tôi", "mình", "em", "anh", "chị", "bạn", "khách", "hàng",
     "trong", "ngoài", "trên", "dưới", "với", "để", "khi", "nào", "sao",
-    "thì", "là", "sẽ", "đã", "đang", "rất", "quá", "nhé", "ạ", "vậy",
+    "thì", "sẽ", "đã", "đang", "rất", "quá", "nhé", "ạ", "vậy",
     "ở", "đến", "từ", "nên", "thế", "thêm", "bao", "nhiêu", "gì",
     "which", "what", "whose", "whom", "has", "have", "had", "does",
     "do", "did", "is", "are", "was", "were", "the", "a", "an",
     "in", "of", "for", "with", "current", "catalogue", "catalog",
     "highest", "lowest", "cheapest", "price", "prices",
-    "dung", "lượng", "luong", "bộ", "nhớ", "nho", "ram", "rom",
+    "dung", "lượng", "luong", "nhớ", "nho", "ram", "rom",
     "memory", "dungluong",
-    "con", "cái", "chiếc", "món", "thứ", "này", "nay", "đó", "do",
-    "nọ", "no", "kia", "ấy", "ay", "vậy", "trên", "đó",
+    "con", "món", "thứ", "này", "nay", "đó", "nọ", "no", "kia", "ấy", "ay",
 }
 
 _STOPWORDS_CANON = frozenset(

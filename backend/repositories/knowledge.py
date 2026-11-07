@@ -1,4 +1,3 @@
-from typing import Any, Dict, List, Optional
 from repositories.base import BaseRepository
 
 

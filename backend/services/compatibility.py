@@ -12,7 +12,6 @@ from schemas import (
 )
 from repositories.products import product_repo
 from services.rule_engine import compatibility as re_compat
-from services.rule_engine import stock as re_stock
 from services.rule_engine.compatibility import BLOCKER
 
 

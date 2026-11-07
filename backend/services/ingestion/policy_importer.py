@@ -30,7 +30,7 @@ import logging
 import os
 import re
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Tuple, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 logger = logging.getLogger(__name__)
 
@@ -653,11 +653,6 @@ def parse_policy_pdf_rows(file_path: str, *, kind: str) -> PolicyParseResult:
         import pdfplumber
     except Exception:
         pdfplumber = None  # type: ignore
-    try:
-        from pypdf import PdfReader
-    except Exception:
-        PdfReader = None  # type: ignore
-
     headers_required = (
         PRICE_LIST_REQUIRED if kind == "price_list" else DISCOUNT_REQUIRED
     )

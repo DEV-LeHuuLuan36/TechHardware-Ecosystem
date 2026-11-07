@@ -12,7 +12,6 @@ from repositories.documents import audit_log_repo
 from repositories.policies import (
     price_list_repo,
     discount_policy_repo,
-    discount_tier_repo,
 )
 from services.ai import ai_service
 

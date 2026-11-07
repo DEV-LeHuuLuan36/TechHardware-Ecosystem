@@ -6,7 +6,7 @@ from __future__ import annotations
 import os
 import shutil
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
 
@@ -120,7 +120,7 @@ async def preview_ingestion(
                     "message": f"Could not parse product file: {exc}",
                     "file_path": None,
                     "saved_path": saved,
-                })
+                }) from exc
         elif kind == "document_pdf":
             result = ingest_preview.preview_document(saved, safe_name, kind="document_pdf")
         else:

@@ -64,32 +64,12 @@ import re
 from dataclasses import dataclass, field
 from typing import Iterable, List, Optional, Sequence, Tuple
 
-
-DIACRITICS_MAP: dict = {
-    "á": "a", "à": "a", "ả": "a", "ã": "a", "ạ": "a",
-    "ấ": "a", "ầ": "a", "ẩ": "a", "ẫ": "a", "ậ": "a",
-    "ắ": "a", "ằ": "a", "ẳ": "a", "ẵ": "a", "ặ": "a",
-    "â": "a", "ă": "a",
-    "é": "e", "è": "e", "ẻ": "e", "ẽ": "e", "ẹ": "e",
-    "ế": "e", "ề": "e", "ể": "e", "ễ": "e", "ệ": "e",
-    "ê": "e",
-    "í": "i", "ì": "i", "ỉ": "i", "ĩ": "i", "ị": "i",
-    "ó": "o", "ò": "o", "ỏ": "o", "õ": "o", "ọ": "o",
-    "ố": "o", "ồ": "o", "ổ": "o", "ỗ": "o", "ộ": "o",
-    "ớ": "o", "ờ": "o", "ở": "o", "ỡ": "o", "ợ": "o",
-    "ô": "o", "ơ": "o",
-    "ú": "u", "ù": "u", "ủ": "u", "ũ": "u", "ụ": "u",
-    "ứ": "u", "ừ": "u", "ử": "u", "ữ": "u", "ự": "u",
-    "ư": "u",
-    "ý": "y", "ỳ": "y", "ỷ": "y", "ỹ": "y", "ỵ": "y",
-    "đ": "d", "Đ": "d",
-}
+from core.vietnamese import strip_diacritics as _shared_strip_diacritics
 
 
 def strip_diacritics(s: str) -> str:
-    if not s:
-        return ""
-    return "".join(DIACRITICS_MAP.get(ch, ch) for ch in s)
+    """Return ``s`` with every Vietnamese diacritic removed."""
+    return _shared_strip_diacritics(s)
 
 
 def _norm(text: str) -> str:

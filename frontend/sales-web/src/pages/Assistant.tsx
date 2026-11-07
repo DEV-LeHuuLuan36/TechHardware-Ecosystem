@@ -6,35 +6,25 @@ import React, {
   useState,
 } from 'react';
 import {
-  Check,
-  Check as CheckIconData,
   ChevronDown,
   ChevronUp,
-  ClipboardCopy,
   Eye,
   Loader2,
   PencilLine,
   Save,
-  Search,
-  Send,
   Settings2,
-  Square,
   ThumbsDown,
   ThumbsUp,
-  X,
 } from 'lucide-react';
 import { MorphIcon } from 'morphicons/react';
+// ``MorphIcon`` morphs raw path data, so it needs the icon nodes from
+// ``lucide`` — not the React components from ``lucide-react``.
 import {
-  Check as CheckIconNode,
-  ClipboardCopy as ClipboardCopyNode,
-  Send as SendIconNode,
-  Square as SquareIconNode,
+  Check as CheckNode,
+  ClipboardCopy as CopyNode,
+  Send as SendNode,
+  Square as SquareNode,
 } from 'lucide';
-
-const SendIcon = SendIconNode;
-const SquareIcon = SquareIconNode;
-const CopyIcon = ClipboardCopyNode;
-const CopiedIcon = CheckIconNode;
 import { useLocation, useNavigate } from 'react-router-dom';
 import { assistantAPI, contentAPI, getErrorMessage, getRetryAfterSeconds, historyAPI, marketingAPI } from '../services/api';
 import { CONVERSATION_POINTER_KEY } from '../services/authStorage';
@@ -1801,14 +1791,14 @@ export const Assistant: React.FC = () => {
                         >
                           {copiedIdx === idx ? (
                             <MorphIcon
-                              icon={CopiedIcon}
+                              icon={CheckNode}
                               size={14}
                               reducedMotion="user"
                               label={t('assistant.copied')}
                             />
                           ) : (
                             <MorphIcon
-                              icon={CopyIcon}
+                              icon={CopyNode}
                               size={14}
                               reducedMotion="user"
                               label={t('assistant.copy')}
@@ -2187,7 +2177,7 @@ onClick={() => setTurns((prev) => {
             className="w-10 h-10 shrink-0 rounded-full bg-th-primary text-white hover:bg-th-primary-hover disabled:bg-th-surface-2 disabled:text-th-text-faint transition-colors flex items-center justify-center cursor-pointer disabled:cursor-not-allowed"
           >
             <MorphIcon
-              icon={isRunning ? SquareIcon : SendIcon}
+              icon={isRunning ? SquareNode : SendNode}
               size={16}
               strokeWidth={2}
               reducedMotion="user"

@@ -83,10 +83,6 @@ def _read_dataframe(path_or_bytes):
     uses the standard ``utf-8-sig`` decoder to handle BOMs from Excel.
     """
     import pandas as pd  # type: ignore - heavy dep, lazy-load
-    is_path_str = isinstance(path_or_bytes, (str, bytes))
-    has_fspath = isinstance(path_or_bytes, str) or (
-        isinstance(path_or_bytes, bytes) and False
-    )
     is_path_like = isinstance(path_or_bytes, (str, os.PathLike))
     if is_path_like and not (isinstance(path_or_bytes, bytes) and len(path_or_bytes) > 256):
         if isinstance(path_or_bytes, str) and len(path_or_bytes) < 4096:
@@ -124,8 +120,8 @@ def _coerce_float(raw: Any) -> Optional[float]:
         return None
     try:
         return float(str(raw).replace(",", ""))
-    except (TypeError, ValueError):
-        raise ValueError(f"not a number: {raw!r}")
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"not a number: {raw!r}") from exc
 
 
 def _coerce_int(raw: Any) -> Optional[int]:
@@ -133,8 +129,8 @@ def _coerce_int(raw: Any) -> Optional[int]:
         return None
     try:
         return int(float(str(raw).replace(",", "")))
-    except (TypeError, ValueError):
-        raise ValueError(f"not an integer: {raw!r}")
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"not an integer: {raw!r}") from exc
 
 
 def _coerce_str(raw: Any) -> Optional[str]:
@@ -274,8 +270,6 @@ def parse_excel(source) -> ExcelParseResult:
             "Missing required columns: "
             + ", ".join(sorted(missing_required))
         )
-
-    unknown = [c for c in detected if c not in KNOWN_COLUMNS]
 
     products: List[ProductRow] = []
     row_errors: List[RowError] = []

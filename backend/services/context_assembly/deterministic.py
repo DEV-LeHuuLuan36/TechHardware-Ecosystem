@@ -55,7 +55,6 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from core.database import get_database
 from services.assistant_turn.variant_resolution import split_storage_label
-from services.context_assembly.product_resolver import Resolution
 from services.product_display import base_product_name, variant_display_name
 from services.rule_engine.effective_price import (
     LIST_PRICE_LABEL,
@@ -720,8 +719,6 @@ async def variant_price(
     except Exception:
         priced = None
     name = product.get("name") or "Sản phẩm"
-    storage = (variant.get("storage") or "").strip()
-    color = (variant.get("color") or "").strip()
     display = variant_display_name(product, variant) or name
     lines = [
         f"{display}.",

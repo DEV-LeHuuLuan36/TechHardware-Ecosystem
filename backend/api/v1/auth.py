@@ -3,7 +3,6 @@ from datetime import datetime, timedelta
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 
 from core.client_ip import real_client_ip
-from core.config import settings
 from core.database import get_database
 from core.security import (
     create_access_token,
@@ -35,7 +34,7 @@ async def register(user_in: UserCreate):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(exc),
-        )
+        ) from exc
     normalised_username = normalize_username(user_in.username)
     password = normalize_password(user_in.password)
 
@@ -132,7 +131,7 @@ async def change_password(payload: PasswordChange, current_user: dict = Depends(
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(exc),
-        )
+        ) from exc
 
     db = get_database()
     user = await db["users"].find_one({"_id": __import__("bson").ObjectId(current_user["id"])})

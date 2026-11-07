@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Callable, List, Optional
+from typing import Any, Callable, List, Optional
 
 from config.llm import B_EFF
 from core.local_tokenizer import LocalLlamaTokenizer

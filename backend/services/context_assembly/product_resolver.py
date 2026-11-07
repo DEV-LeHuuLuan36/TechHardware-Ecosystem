@@ -30,7 +30,9 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import List, Optional, Tuple
+from typing import List, Optional
+
+from core.vietnamese import strip_diacritics
 
 
 
@@ -58,26 +60,7 @@ _BRAND_ALIASES: list[tuple[str, str]] = [
 
 
 def _strip_diacritics(s: str) -> str:
-    if not s:
-        return ""
-    out = []
-    for ch in s:
-        out.append({
-            "ạ": "a", "ấ": "a", "ầ": "a", "ậ": "a", "ẵ": "a", "ẳ": "a",
-            "ằ": "a", "ắ": "a", "ă": "a", "â": "a", "á": "a", "à": "a",
-            "ả": "a", "ã": "a",
-            "ẹ": "e", "ế": "e", "ề": "e", "ệ": "e", "ê": "e", "é": "e",
-            "è": "e", "ẻ": "e", "ẽ": "e",
-            "ị": "i", "í": "i", "ì": "i", "ỉ": "i", "ĩ": "i",
-            "ọ": "o", "ố": "o", "ồ": "o", "ộ": "o", "ổ": "o", "ỗ": "o",
-            "ơ": "o", "ờ": "o", "ớ": "o", "ở": "o", "ỡ": "o", "ợ": "o",
-            "ô": "o", "ó": "o", "ò": "o", "ỏ": "o", "õ": "o",
-            "ụ": "u", "ứ": "u", "ừ": "u", "ự": "u", "ử": "u", "ữ": "u",
-            "ư": "u", "ú": "u", "ù": "u", "ủ": "u", "ũ": "u",
-            "ỵ": "y", "ý": "y", "ỳ": "y", "ỷ": "y", "ỹ": "y",
-            "Đ": "d", "đ": "d",
-        }.get(ch, ch))
-    return "".join(out)
+    return strip_diacritics(s)
 
 
 def _brand_alias_regex() -> re.Pattern[str]:

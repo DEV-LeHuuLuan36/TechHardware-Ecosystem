@@ -79,7 +79,7 @@ async def create_user(payload: UserCreateByAdmin):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(exc),
-        )
+        ) from exc
     normalised_username = normalize_username(payload.username)
     password = normalize_password(payload.password)
 
@@ -129,8 +129,11 @@ async def update_user_role(
     db = get_database()
     try:
         oid = ObjectId(user_id)
-    except Exception:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid user ID")
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid user ID",
+        ) from exc
 
     target = await db["users"].find_one({"_id": oid})
     if not target:
@@ -170,8 +173,11 @@ async def delete_user(user_id: str, actor: dict = Depends(get_current_user)):
     db = get_database()
     try:
         oid = ObjectId(user_id)
-    except Exception:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid user ID")
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid user ID",
+        ) from exc
 
     target = await db["users"].find_one({"_id": oid})
     if not target:

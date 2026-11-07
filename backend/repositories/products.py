@@ -22,6 +22,7 @@ class ProductRepository(BaseRepository):
         limit: int = 50,
         sort_by: str = "created_at",
         descending: bool = True,
+        with_total: bool = True,
     ) -> Tuple[List[Dict[str, Any]], int]:
 
 
@@ -111,7 +112,14 @@ class ProductRepository(BaseRepository):
                 {"model_family": {"$regex": search, "$options": "i"}},
             ]
 
-        total = await self.collection.count_documents(query)
+        # ``count_documents`` walks the whole match set, which is the
+        # dominant cost of a keyword search. Callers that only need the
+        # page (the assistant collector, the product-mention resolver)
+        # skip it.
+        total = (
+            await self.collection.count_documents(query)
+            if with_total else 0
+        )
         sort_order = -1 if descending else 1
         cursor = (
             self.collection.find(query)

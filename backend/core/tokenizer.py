@@ -85,7 +85,7 @@ def _resolve_baseline(cfg: _TokenCounterConfig) -> int:
     starts up sometimes returns no ``prompt_eval_count`` (the model
     finishes in ``done_reason="load"`` before tokenizing).
     """
-    for attempt in range(3):
+    for _attempt in range(3):
         n = _measure_once(_BASELINE_PROMPT, cfg)
         if n is not None and n > 0:
             return int(n)

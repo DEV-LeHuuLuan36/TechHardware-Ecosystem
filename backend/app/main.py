@@ -317,7 +317,6 @@ async def public_product_image(sku: str, filename: str):
     - only known image extensions return 200.
     """
     import re as _re
-    from urllib.parse import unquote
 
     if "%" in (sku + filename):
         return JSONResponse(

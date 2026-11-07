@@ -8,7 +8,7 @@ import logging
 import os
 import tempfile
 from datetime import datetime
-from typing import Any, Dict, List
+from typing import Any
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
 from fastapi.responses import Response
@@ -397,7 +397,7 @@ def _parse_iso(value: str):
         return None
     try:
         return datetime.fromisoformat(value.replace("Z", "+00:00"))
-    except Exception:
+    except Exception as exc:
         for fmt in ("%Y-%m-%d", "%d/%m/%Y"):
             try:
                 return datetime.strptime(value, fmt)
@@ -409,4 +409,4 @@ def _parse_iso(value: str):
                 "error_code": "INVALID_DATE",
                 "message": f"unrecognised date format: {value!r}",
             },
-        )
+        ) from exc

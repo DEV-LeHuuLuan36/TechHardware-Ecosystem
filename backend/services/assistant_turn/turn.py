@@ -32,14 +32,11 @@ import logging
 import re
 import time
 from dataclasses import dataclass, field
-from typing import Any, AsyncIterator, Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
-from bson import ObjectId
 
-from core.database import get_database
 
 from services.conversation_state import (
-    ClarificationNeed,
     ConversationState,
     ensure_owned,
     new_conversation_id,
@@ -57,15 +54,12 @@ from services.context_assembly.extractor import IntentKind, extract as extract_e
 
 from .clarification import ClarificationDecision
 from .clarification import decide as decide_clarification
-from .context_budget import ContextBudgetExceeded as ServiceBudgetExceeded
-from .context_budget import expected_budget, assert_within_budget
 from .intents import IntentSet, TurnIntent, classify
 from .overview import CatalogueSummary, render_summary_text, summary
-from .pricing import PricingOutcome, QuoteRequest, compute_outcome
+from .pricing import PricingOutcome
 from .smalltalk import (
     SmalltalkDecision,
     cross_check_with_classifier,
-    evaluate as evaluate_smalltalk,
     greeting_response,
     gratitude_response,
 )
@@ -322,14 +316,11 @@ async def prepare_turn(
     if bool(getattr(build, "budget_no_match", False)):
         ents = extract_entities(effective_query)
         brand = ""
-        if primary_product is None:
-            for seg in build.segments:
-                if getattr(seg, "source_type", None) != "product":
-                    continue
-                seg_title = getattr(seg, "title", None) or ""
-                seg_brand = getattr(seg, "title", None) or ""
-                brand = seg_brand or seg_title
-                break
+        for seg in build.segments:
+            if getattr(seg, "source_type", None) != "product":
+                continue
+            brand = getattr(seg, "title", None) or ""
+            break
         budget_text = ""
         if ents.has_budget:
             lo = ents.budget_min

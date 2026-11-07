@@ -1,11 +1,11 @@
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from typing import List, Optional, Dict, Any
+from typing import List, Optional
 from datetime import datetime
 from repositories.products import product_repo
 from schemas import ProductCreate, ProductUpdate, ProductResponse
 from core.security import get_current_user, require_admin
 from core.rbac import Role, require_role
-from core.rbac_sessions import is_catalogue_managed, may_edit_catalogue_row
+from core.rbac_sessions import may_edit_catalogue_row
 
 router = APIRouter(prefix="/products", tags=["products"])
 

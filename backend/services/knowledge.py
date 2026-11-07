@@ -18,7 +18,7 @@ class KnowledgeService:
             md = MarkItDown()
             result = md.convert(file_path)
             return result.text_content
-        except Exception as e:
+        except Exception:
             try:
                 with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
                     return f.read()

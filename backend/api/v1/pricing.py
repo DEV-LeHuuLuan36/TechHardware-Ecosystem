@@ -5,10 +5,9 @@ from datetime import datetime
 from typing import Any, Dict, List
 
 from bson import ObjectId
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, status
 from fastapi.responses import JSONResponse
 
-from core.database import db_instance
 from core.security import get_current_user
 from repositories.base import BaseRepository
 

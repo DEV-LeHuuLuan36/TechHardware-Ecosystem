@@ -36,13 +36,12 @@ from __future__ import annotations
 import logging
 import unicodedata
 from datetime import datetime
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional
 
 from bson import ObjectId
 from core.database import get_database
 
 from .reader import (
-    CatalogueData,
     ComboRow,
     DiscountTier,
     GuideRow,
