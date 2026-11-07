@@ -962,13 +962,18 @@ def _to_oid(value: Any) -> Any:
 
 
 def _approx_tokens(text: str) -> int:
-    """Rough token estimate (chars / 4) for newly-injected knowledge.
+    """Return the real BPE token count for newly-injected knowledge.
 
-    The next knowledge rebuild will backfill the real
-    ``LocalLlamaTokenizer.count`` value when the snapshot is
-    rebuilt. Until then we use a stable lower bound so the
-    total_tokens accounting in the snapshot is never negative.
+    The old ``len(text) // 4`` heuristic under-reported Vietnamese
+    text by roughly 2.5x, which made the context budgeter choose
+    FULL_CONTEXT for prompts that overflowed the Ollama window.
     """
     if not text:
         return 0
-    return max(1, len(text) // 4)
+    try:
+        from core.local_tokenizer import LocalLlamaTokenizer
+        return LocalLlamaTokenizer.count(text)
+    except Exception:
+        # The tokenizer asset is optional; fall back to the old
+        # estimate so an apply never fails over a token count.
+        return max(1, len(text) // 4)

@@ -133,20 +133,28 @@ async def _compute_product_hash(current_session_id: Optional[str] = None) -> str
 
 
 def _count_tokens_for_text(text: str, *, cached_token_count: int | None = None) -> int:
+    """Return the real BPE token count for ``text``.
 
-
-    if cached_token_count is not None and int(cached_token_count) > 0:
-        return int(cached_token_count)
+    The cached value is only trusted when it matches the measured
+    count. Rows written by the old ``len(text) // 4`` heuristic
+    under-report Vietnamese text by roughly 2.5x, which made the
+    context budgeter pick FULL_CONTEXT for prompts that overflow
+    the Ollama window. The measured value is always used.
+    """
     if not text:
         return 0
     from core.local_tokenizer import LocalLlamaTokenizer
+    measured = LocalLlamaTokenizer.count(text)
+    if cached_token_count is not None and int(cached_token_count) == measured:
+        return measured
     logger.warning(
-        "KnowledgeBuilder: missing cached token_count for %d-char text; "
-        "computing with LocalLlamaTokenizer (was len/4 heuristic). "
-        "Re-run ingest to backfill the row.",
+        "KnowledgeBuilder: stale cached token_count for %d-char text "
+        "(cached=%s, measured=%d); using the measured value.",
         len(text),
+        cached_token_count,
+        measured,
     )
-    return LocalLlamaTokenizer.count(text)
+    return measured
 
 
 class KnowledgeBuilder:
@@ -181,7 +189,7 @@ class KnowledgeBuilder:
             cached = v.get("token_count")
             tokens = _count_tokens_for_text(text, cached_token_count=cached)
                                                                    
-            if (cached is None or int(cached) <= 0) and text:
+            if cached is None or int(cached) != int(tokens):
                 version_id = v.get("id") or v.get("_id")
                 if version_id is not None:
                     try:

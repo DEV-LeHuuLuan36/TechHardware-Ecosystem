@@ -761,7 +761,7 @@ async def collect(
 
     for idx, d, vid, version_no, title, row in filtered_docs:
         text = _label_handbook_faq(str((row or {}).get("content_text") or ""))
-        token_count = int(d.get("token_count") or count_tokens(text) or 0)
+        token_count = count_tokens(text)
         plan.D.append(DocCandidate(
             doc_id=str(d.get("doc_id") or ""),
             version_id=vid,
@@ -787,7 +787,7 @@ async def collect(
             if not row or row.get("status") != "Approved":
                 continue
             text = _label_handbook_faq(str((row or {}).get("content_text") or ""))
-            token_count = int(d.get("token_count") or count_tokens(text) or 0)
+            token_count = count_tokens(text)
             plan.D.append(DocCandidate(
                 doc_id=str(d.get("doc_id") or ""),
                 version_id=vid,
