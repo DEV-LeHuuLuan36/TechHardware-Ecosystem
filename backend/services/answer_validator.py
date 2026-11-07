@@ -21,6 +21,7 @@ RULE_NO_CITATIONS = "no_citations"
 RULE_HALLUCINATED_SPEC = "hallucinated_spec"
 RULE_HALLUCINATED_STOCK = "hallucinated_stock"
 RULE_ARITHMETIC_MISMATCH = "arithmetic_mismatch"
+RULE_QUIZ_GENERATION = "quiz_generation"
 
 @dataclass
 class ValidationFinding:
@@ -144,6 +145,33 @@ _INTERNAL_LABEL_PATTERNS: tuple[str, ...] = (
     # The model cites the Rule Engine block by name instead of using it.
     r"[Tt]heo\s+\[SỰ KIỆN ĐÃ XÁC MINH[^\]]*\]\s*,?\s*",
     r"\[SỰ KIỆN ĐÃ XÁC MINH[^\]]*\]",
+    # The model answers as if it were writing a customer-service reply
+    # ("Cảm ơn vì đã cung cấp thông tin ... Dưới của tôi:"). The
+    # acknowledgement and the lead-in go; the answer stays.
+    r"^\s*C[ảa]m\s+[ơo]n\s+v[ìi]\s+[đd][ãa]\s+cung\s+c[ấa]p[^.\n]*[.\n]",
+    r"^\s*D[ưu][ới]\s+c[ủu]a\s+t[ôo]i\s*[:：]\s*",
+    r"^\s*D[ưu][ới]\s+c[ủu]a\s+t[ôo]i\s*[:：]?\s*\n?",
+    r"^\s*D[ưu][ới]\s+[đd][âa]\s+tr[ảa]\s+l[ờo]i\s*[:：]?\s*\n?",
+    r"^\s*V[ậa]\s+[đd][âa]\s+[đd][âa]\s+tr[ảa]\s+l[ờo]i\s*[:：]?\s*\n?",
+    # The model narrates the answer it is about to give ("Để trả lời
+    # câu hỏi của bạn, tôi sẽ dựa trên dữ liệu trong ..."). That is
+    # scaffolding, so the sentence goes.
+    r"^\s*[ĐD]ể\s+tr[ảa]\s+l[ờo]i\s+c[âa]u\s+h[ỏo]i\s+c[ủu]a\s+b[ạa]n[^.\n]*[.\n]",
+    r"^\s*C[ảa]m\s+[ơo]n\s+b[ạa]n\s+[đd][ãa]\s+g[ửu]i\s+c[âa]u\s+h[ỏo]i[^.\n]*[.\n]",
+    # The model narrates the internal handbook it was handed ("... trong
+    # tài liệu hướng dẫn nội bộ"). That sentence is scaffolding, so it
+    # goes; the answer that follows stays.
+    r"[^.\n]*t[àa]i\s+li[ệe]u\s+h[ươớ]+ng\s+d[ẫa]n\s+n[ộo]i\s+b[ộo][^.\n]*[.\n]?",
+    r"\[T[ÀA]I\s+LI[ỆE]U\s+H[ƯU]ỚNG\s+D[ẪA]N\s+N[ỘO]I\s+B[ỘO][^\]\n]*\]",
+    # The model restates the customer's question before answering it.
+    r"^\s*B[ạa]n\s+[đd][âa]ng\s+h[ỏo]i\s+v[ềe][^.\n]*[.\n]",
+    # The model quotes the instruction block it was handed ("Dựa trên các
+    # hướng dẫn về RÀNG BUỘC và CÂU HỎI, ..."). That is scaffolding, so
+    # the sentence goes.
+    r"[^.\n]*R[ÀA]NG\s+BU[ỘỘ]C[^.\n]*[.\n]?",
+    r"^\s*[ĐD]ể\s+tr[ảa]\s+l[ờo]i\s+c[âa]u\s+h[ỏo]i\s+c[ủu]a\s+kh[áa]ch\s+h[àa]ng[^.\n]*[.\n]",
+    # The label of an echoed instruction; the sentence after it is content.
+    r"^\s*Kh[ôo]ng\s+l[ặa]p\s+l[ạa]i\s+c[âa]u\s+h[ỏo]i\s+c[ủu]a\s+kh[áa]ch\s*[:：]\s*",
 )
 
 #: A residue of a preamble the label patterns only partly matched
@@ -217,25 +245,38 @@ def _strip_echoed_question(text: str, query: str = "") -> str:
         return text
     lines = stripped.split("\n")
     head = lines[0].strip()
-    if not head or "?" not in head:
+    if not head:
         return text
     tail_lines = "\n".join(lines[1:]).strip()
-    qmark = head.find("?")
-    prefix = head[: qmark + 1].strip()
-    inline_tail = head[qmark + 1:].strip()
-    if not _echo_matches_query(prefix, query):
-        if not _echo_matches_query(head, query):
+    if "?" in head:
+        qmark = head.find("?")
+        prefix = head[: qmark + 1].strip()
+        inline_tail = head[qmark + 1:].strip()
+        if not _echo_matches_query(prefix, query):
+            if not _echo_matches_query(head, query):
+                return text
+            prefix, inline_tail = head, ""
+        # A quote right after the echoed question opens the answer the
+        # model wrapped, so it goes with the echo.
+        inline_tail = inline_tail.lstrip('"').strip()
+        remainder = "\n\n".join(
+            part for part in (inline_tail, tail_lines) if part
+        ).strip()
+        if len(remainder) < 20:
             return text
-        prefix, inline_tail = head, ""
-    # A quote right after the echoed question opens the answer the model
-    # wrapped, so it goes with the echo.
-    inline_tail = inline_tail.lstrip('"').strip()
-    remainder = "\n\n".join(
-        part for part in (inline_tail, tail_lines) if part
-    ).strip()
-    if len(remainder) < 20:
-        return text
-    return remainder
+        return remainder
+
+    # The echo may be quoted and carry no question mark ("\"có máy nào
+    # dưới 5 triệu\""). A quoted line that restates the query is an
+    # echo, not content.
+    quoted = re.match(r'^"(?P<body>[^"]+)"\s*(?P<rest>.*)$', head, re.DOTALL)
+    if quoted and _echo_matches_query(quoted.group("body"), query):
+        remainder = "\n\n".join(
+            part for part in (quoted.group("rest").strip(), tail_lines) if part
+        ).strip()
+        if len(remainder) >= 20:
+            return remainder
+    return text
 
 
 def _balance_quotes(text: str) -> str:
@@ -1381,6 +1422,68 @@ def _detect_false_no_data_denial(
             "dữ liệu xác minh cho lượt này"
         ),
         snippet=answer[:120],
+    )
+
+
+#: The model sometimes answers a short query with a self-made quiz:
+#: "1. ...? 2. ...? 3. ...?" — either questions it invented or the
+#: FAQ questions copied out of the handbook. The customer asked one
+#: question and must get one answer.
+_QUIZ_ITEM_RE = re.compile(
+    r"(?mi)^\s*(?:\*{1,3})?\s*(?:[-*•]\s*)?(?:\d{1,2}[.)]\s*|câu\s*\d{1,2}\s*[:.)]\s*)"
+    r"(?P<body>[^\n]{8,}\?)\s*(?:\*{1,3})?\s*$"
+)
+#: The handbook FAQ is written as "**Câu hỏi 1** / **Trả lời**". A model
+#: that copies the shape emits the same headings.
+_FAQ_HEADING_RE = re.compile(
+    r"(?mi)^\s*\*{0,2}(?:câu\s*hỏi\s*\d+|trả\s*lời)\*{0,2}\s*:?\s*$"
+)
+_QUIZ_MARKER_RE = re.compile(
+    r"(?i)(?:một\s+số\s+câu\s*hỏi|so\s+câu\s*hỏi\s+có\s+thể\s+liên\s*quan|"
+    r"có\s+thể\s+đặt\s+thêm\s+câu\s*hỏi|đây\s+là\s+một\s+số\s+câu\s*hỏi|"
+    r"các\s+câu\s*hỏi\s+có\s+thể\s+liên\s*quan|"
+    r"câu\s*hỏi\s*thường\s*gặp|phần\s*[\"“']?\s*câu\s*hỏi)"
+)
+#: Fragments of the handbook FAQ. Their presence in an answer means
+#: the model copied the internal document instead of answering.
+_FAQ_LEAK_FRAGMENTS: tuple[str, ...] = (
+    "gia trong file co phai bao gia con hieu luc khong",
+    "vi sao khong ghi so luong ton kho",
+    "co the dung ten dong may de gop cac ban 4g va 5g khong",
+    "co the gop cac ban 4g va 5g khong",
+)
+
+
+def _detect_quiz_generation(answer: str) -> ValidationFinding | None:
+    """Reject an answer that is a self-made quiz instead of a reply.
+
+    Two shapes are caught: a numbered list of questions, and the
+    handbook FAQ questions copied verbatim.
+    """
+    if not answer or not answer.strip():
+        return None
+
+    leaked = [
+        frag for frag in _FAQ_LEAK_FRAGMENTS
+        if frag in _strip_diacritics(answer.lower())
+    ]
+    items = _QUIZ_ITEM_RE.findall(answer)
+    marker = bool(_QUIZ_MARKER_RE.search(answer))
+    headings = len(_FAQ_HEADING_RE.findall(answer))
+
+    if not leaked and len(items) < 2 and not marker and headings < 2:
+        return None
+
+    return ValidationFinding(
+        rule=RULE_QUIZ_GENERATION,
+        field="answer",
+        original_value=answer[:160],
+        replaced_with=None,
+        reason=(
+            "câu trả lời tự sinh bộ câu hỏi trắc nghiệm thay vì trả lời "
+            "câu hỏi của khách"
+        ),
+        snippet=answer[:160],
     )
 
 
@@ -3345,6 +3448,19 @@ def validate_answer(
         )
 
     corrected = _scrub_internal_labels(corrected, query)
+
+    quiz_finding = _detect_quiz_generation(corrected)
+    if quiz_finding is not None:
+        findings.append(quiz_finding)
+        return ValidationOutcome(
+            outcome="FALLBACK",
+            corrected_answer=_fallback_answer(f_block_text),
+            findings=findings,
+            warnings=[
+                "answer self-generated a quiz instead of answering the "
+                "customer question; Rule Engine facts returned instead"
+            ],
+        )
 
     product_findings = _detect_hallucinated_products(
         corrected, build, known_skus=list(target_variant_skus or []) or None,

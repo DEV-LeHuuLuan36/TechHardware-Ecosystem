@@ -1192,6 +1192,8 @@ _BUDGET_NOUN_STOPWORDS = frozenset({
     "một", "những", "cần", "giúp", "tôi", "bạn", "nếu", "sản", "phẩm",
     "loại", "dòng", "pin", "ưu", "tiên", "chọn", "con", "thế", "sao",
     "bao", "nhiêu", "đây", "kia", "gì", "máy", "trong", "đồ", "anh",
+    # Money units are part of the budget, never a product category.
+    "triệu", "trieu", "tr", "nghìn", "nghin", "củ", "k", "đ", "đồng",
 })
 
 
@@ -2804,6 +2806,77 @@ async def _lookup_product_by_name(
     return top[0]
 
 
+#: Phrases that mean "write me content", not "answer my question".
+#: The catalogue shortcuts below answer a question; on a writing task
+#: they would replace the requested article with a price listing.
+_CONTENT_GENERATION_MARKERS: tuple[str, ...] = (
+    "viết bài", "viết caption", "viết đoạn", "viết lại",
+    "viết mô tả", "viết nội dung", "viết quảng cáo", "viết lời",
+    "viết tin", "viết cho",
+    "soạn lời nhắn", "soạn tin nhắn", "soạn tin", "soạn nội dung",
+    "soạn bài", "soạn thông điệp",
+    "đăng bài", "bài đăng", "caption", "kịch bản",
+    "thêm lời mời", "thêm ưu đãi", "thêm vào bài", "thêm thông tin",
+    "thêm câu",
+)
+
+
+def _is_content_generation_request(query: str) -> bool:
+    """True when the turn asks for written content, not for information.
+
+    A marketing turn ("viết bài giới thiệu iPhone ... giá khuyến
+    mãi") must reach the model: the deterministic catalogue answers
+    would silently replace the requested article with a price list.
+    """
+    low = (query or "").lower()
+    return any(marker in low for marker in _CONTENT_GENERATION_MARKERS)
+
+
+def _is_budget_only_request(*, normalized: Any, entities: Any) -> bool:
+    """True when the turn asks only "what fits in this budget?".
+
+    Such a turn names a price band and nothing else: no brand, no
+    model, no usage need and no exclusion. The catalogue can answer
+    it exactly, so the LLM is not asked to — otherwise it drifts into
+    the handbook FAQ or proposes a product outside the budget.
+    """
+    if normalized is None:
+        return False
+    if normalized.budget_min is None and normalized.budget_max is None:
+        return False
+    if normalized.brand or normalized.sku or normalized.rank_by:
+        return False
+    if normalized.category_name is None:
+        return False
+    if getattr(entities, "need_tags", None):
+        return False
+    if getattr(entities, "exclude_brand", None) \
+            or getattr(entities, "exclude_storage", None) \
+            or getattr(entities, "exclude_color", None):
+        return False
+    if getattr(entities, "storage", None) or getattr(entities, "colors", None):
+        return False
+    if getattr(entities, "product_keywords", None):
+        return False
+    return True
+
+
+def _names_a_product(*, normalized: Any, resolution: Any) -> bool:
+    """True when the turn names a brand, a model or a SKU.
+
+    The catalogue-wide shortcuts (promo policy, category listing) only
+    fit a turn that names no product. As soon as a product is named
+    the answer must come from that product's own rows.
+    """
+    if getattr(normalized, "brand", None) or getattr(normalized, "sku", None):
+        return True
+    if getattr(resolution, "brand", None) or getattr(resolution, "model", None):
+        return True
+    if getattr(resolution, "product", None):
+        return True
+    return False
+
+
 async def _maybe_handle_deterministic_intent(
     *,
     normalized: Any,
@@ -2819,8 +2892,10 @@ async def _maybe_handle_deterministic_intent(
     one of these.
     """
     from services.context_assembly.deterministic import (
+        browse_category,
         consult_clarifying_question,
         phone_brand_listing,
+        promo_policy_status,
         rank_price_extremes,
     )
 
@@ -2846,6 +2921,22 @@ async def _maybe_handle_deterministic_intent(
     if primary == "brand_listing":
         det = await phone_brand_listing()
         return det, "deterministic_brand_listing"
+
+    if primary == "promo":
+        # The generic policy status only answers a general "có khuyến
+        # mãi gì không". When the turn names a product, the customer
+        # wants that SKU's two prices, so the model handles it.
+        if not _names_a_product(normalized=normalized, resolution=resolution):
+            det = await promo_policy_status()
+            return det, "deterministic_promo"
+
+    if primary == "browse_category":
+        category = getattr(normalized, "category_name", None)
+        if category and not _names_a_product(
+            normalized=normalized, resolution=resolution,
+        ):
+            det = await browse_category(category_name=category)
+            return det, "deterministic_browse_category"
 
     if primary == "best_model":
         brand = (
@@ -4657,12 +4748,27 @@ async def _run_ask_pipeline(
         )
     except Exception:
         normalized = None
-    if normalized is not None:
-        det_result = await _maybe_handle_deterministic_intent(
-            normalized=normalized,
-            resolution=resolution,
-            state=state,
-        )
+    # A writing turn ("viết bài giới thiệu iPhone ... giá khuyến mãi")
+    # must reach the model. The catalogue shortcuts answer a question,
+    # and short-circuiting here would replace the requested article
+    # with a price listing.
+    _is_writing_turn = _is_content_generation_request(payload.query)
+    if normalized is not None and not _is_writing_turn:
+        if _is_budget_only_request(normalized=normalized, entities=entities):
+            from services.context_assembly.deterministic import browse_budget
+            det = await browse_budget(
+                budget_min=normalized.budget_min,
+                budget_max=normalized.budget_max,
+                category_name=normalized.category_name,
+                brand=normalized.brand,
+            )
+            det_result = (det, "deterministic_budget_browse")
+        else:
+            det_result = await _maybe_handle_deterministic_intent(
+                normalized=normalized,
+                resolution=resolution,
+                state=state,
+            )
         if det_result is not None:
             det, turn_kind = det_result
             if det.answer:
@@ -4702,6 +4808,44 @@ async def _run_ask_pipeline(
                 "confirmed_variant_sku": rank_sku,
             })
             _grounded_state_updates.append(_upd)
+
+            # A pure listing has one correct answer: the catalogue
+            # rows. Free generation can only paraphrase them or drift
+            # into the handbook, so the facts are shipped directly.
+            if turn_kind in (
+                "deterministic_brand_listing",
+                "deterministic_browse_category",
+                "deterministic_promo",
+                "deterministic_budget_browse",
+            ) and det.answer:
+                resp = await _short_answer(
+                    det.answer,
+                    outcome="OK",
+                    warnings=[turn_kind],
+                    kind="deterministic_listing",
+                )
+                try:
+                    await update_state_from_turn(
+                        state=state, raw_query=payload.query,
+                        active_product=rank_product,
+                        confirmed_storage=rank_storage or state.confirmed_storage,
+                        confirmed_color=rank_color or state.confirmed_color,
+                        pending_clarification=state.pending_clarification,
+                        pending_brand=state.pending_brand,
+                        confirmed_variant_sku=rank_sku,
+                        last_turn_kind=turn_kind,
+                        snapshot_version=int(build.snapshot_version or 0),
+                        budget_min=entities.budget_min,
+                        budget_max=entities.budget_max,
+                    )
+                except Exception:
+                    logger.exception(
+                        "assistant.state_save_failed for conversation %s",
+                        conversation_id,
+                    )
+                yield {"type": "citations", "items": []}
+                yield {"type": "final", "response": resp}
+                return
 
     _qty_now = int(getattr(entities, "qty", 1) or 0)
 
@@ -4921,6 +5065,18 @@ async def _run_ask_pipeline(
         and entities.budget_min is None
         and entities.budget_max is None
         and not list(getattr(entities, "product_keywords", None) or [])
+        # A listing intent already has a grounded answer; asking for a
+        # budget on top of it would ignore the question. A writing turn
+        # ("thêm lời mời...") is the opposite: it edits an article the
+        # customer is building, so the budget question is the only
+        # honest reply when no product is in scope.
+        and not (
+            not _is_writing_turn
+            and normalized is not None
+            and set(normalized.intents or []) & {
+                "brand_listing", "browse_category", "promo",
+            }
+        )
     ):
         from services.context_assembly.deterministic import (
             consult_clarifying_question as _det_clarify,
@@ -7706,6 +7862,8 @@ def _is_template_leak(answer: str) -> bool:
 
     Triggers on:
     * any of the template marker tokens above, anywhere in the text
+    * a self-made quiz: a numbered list of questions or the handbook
+      FAQ questions copied into the reply
     * the literal "assistant" / "user" role label followed by ":"
       appearing on TWO OR MORE distinct lines (the symptom of the
       model continuing to alternate role turns instead of stopping)
@@ -7733,6 +7891,9 @@ def _is_template_leak(answer: str) -> bool:
             if re.search(r"(?:^|[\s\n])" + re.escape(tok) + r"(?:[\s\n]|$)", answer):
                 return True
     if _SCRIPT_LEAK_RE.search(answer):
+        return True
+    from services.answer_validator import _detect_quiz_generation
+    if _detect_quiz_generation(answer) is not None:
         return True
     label_lines = sum(
         1

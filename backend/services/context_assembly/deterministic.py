@@ -273,6 +273,18 @@ _CATEGORY_HINT_MAP: Dict[str, Tuple[str, ...]] = {
     "watch": ("watch", "đồng hồ", "dong ho"),
 }
 
+#: How a category key is shown to the customer.
+_CATEGORY_DISPLAY_NAMES: Dict[str, str] = {
+    "phone": "điện thoại",
+    "earphone": "tai nghe",
+    "charger": "sạc & cáp",
+    "case": "ốp lưng",
+    "watch": "đồng hồ thông minh",
+    "tablet": "máy tính bảng",
+    "laptop": "laptop",
+    "accessory": "phụ kiện",
+}
+
 
 async def _resolve_category_values(category_hint: str) -> List[str]:
     """Return the list of category_id values the DB uses for
@@ -1213,6 +1225,150 @@ async def phone_brand_listing() -> DeterministicAnswer:
     )
 
 
+async def browse_category(
+    *,
+    category_name: str,
+    limit: int = 8,
+) -> DeterministicAnswer:
+    """Answer a bare category query ("tai nghe", "sạc nhanh").
+
+    The listing comes from the session catalogue, so the answer names
+    the models that exist instead of quoting the handbook.
+    """
+    from services import catalog_query
+
+    try:
+        products, _sid = await catalog_query.fetch_products(
+            category_name=category_name,
+        )
+    except Exception as exc:
+        logger.warning("deterministic.browse_category(%s): %s", category_name, exc)
+        products = []
+    label = _CATEGORY_DISPLAY_NAMES.get(
+        (category_name or "").strip().lower(), category_name,
+    )
+    if not products:
+        return DeterministicAnswer(
+            answer=(
+                f"Hiện chưa có sản phẩm nào thuộc danh mục "
+                f"{label} trong dữ liệu hiện tại."
+            ),
+        )
+    names = [str(p.get("name") or "") for p in products if p.get("name")]
+    head = f"Các mẫu {label} đang có trong dữ liệu hiện tại:"
+    listed = ", ".join(names[:limit])
+    tail = ""
+    if len(names) > limit:
+        tail = f" (còn {len(names) - limit} mẫu khác)"
+    return DeterministicAnswer(
+        answer=f"{head} {listed}{tail}.",
+        matched_products=products[:limit],
+    )
+
+
+async def promo_policy_status() -> DeterministicAnswer:
+    """Answer "khuyến mãi" from the live price and policy data.
+
+    The answer states whether a confirmed promo is in effect right now.
+    When the catalogue has no confirmed promo window the answer says so
+    instead of inventing a discount.
+    """
+    price_idx = await _price_index_for_current_session()
+    promo_rows = [
+        row for row in price_idx.values()
+        if (row.get("promo_price") or 0) and (
+            row.get("promo_price") or 0
+        ) != (row.get("list_price") or 0)
+    ]
+    if promo_rows:
+        names = sorted({
+            str(row.get("title") or row.get("variant_sku") or "")
+            for row in promo_rows
+        })[:5]
+        listed = ", ".join(n for n in names if n)
+        return DeterministicAnswer(
+            answer=(
+                f"Hiện đang có {len(promo_rows)} mã có giá khuyến mãi còn "
+                f"hiệu lực trong dữ liệu hiện tại{': ' + listed if listed else ''}. "
+                "Anh/chị cho em biết mã sản phẩm để em báo đúng giá ạ."
+            ),
+        )
+    return DeterministicAnswer(
+        answer=(
+            "Hiện chưa có chính sách giá khuyến mãi nào được xác nhận đang "
+            "hiệu lực trong dữ liệu hiện tại, nên giá báo ra là giá niêm "
+            "yết. Anh/chị cho em biết mã sản phẩm cụ thể để em tra "
+            "chính xác ạ."
+        ),
+    )
+
+
+async def browse_budget(
+    *,
+    budget_min: Optional[int] = None,
+    budget_max: Optional[int] = None,
+    category_name: Optional[str] = None,
+    brand: Optional[str] = None,
+    limit: int = 6,
+) -> DeterministicAnswer:
+    """Answer a budget-only query ("có máy nào dưới 5 triệu").
+
+    The listing comes from the session catalogue filtered by the
+    EFFECTIVE price, so the answer names the models the customer can
+    actually afford instead of whatever the cheapest accessory happens
+    to be.
+    """
+    from services import catalog_query
+
+    try:
+        rows = await catalog_query.list_by_budget(
+            budget_min=budget_min,
+            budget_max=budget_max,
+            category_name=category_name,
+            brand=brand,
+            limit=limit,
+        )
+    except Exception as exc:
+        logger.warning("deterministic.browse_budget: %s", exc)
+        rows = []
+    if not rows:
+        parts = []
+        if budget_max is not None:
+            parts.append(f"tối đa {_vnd(budget_max)}")
+        if budget_min is not None:
+            parts.append(f"từ {_vnd(budget_min)}")
+        scope = " ".join(parts) or "trong khoảng giá yêu cầu"
+        label = _CATEGORY_DISPLAY_NAMES.get(
+            (category_name or "").strip().lower(), "",
+        )
+        scope_what = f" {label}" if label else ""
+        return DeterministicAnswer(
+            answer=(
+                f"Hiện chưa có sản phẩm{scope_what} nào trong khoảng giá "
+                f"{scope}. Anh/chị có thể nới rộng ngân sách để em tra tiếp ạ."
+            ),
+        )
+    lines = [
+        f"- {r.product_name}: {_vnd(r.price_effective)}"
+        for r in rows
+    ]
+    parts = []
+    if budget_max is not None:
+        parts.append(f"tối đa {_vnd(budget_max)}")
+    if budget_min is not None:
+        parts.append(f"từ {_vnd(budget_min)}")
+    scope = " ".join(parts) or "trong khoảng giá yêu cầu"
+    label = _CATEGORY_DISPLAY_NAMES.get(
+        (category_name or "").strip().lower(), "",
+    )
+    head = f"Các mẫu {label} có giá {scope} trong dữ liệu hiện tại:" if label \
+        else f"Các mẫu có giá {scope} trong dữ liệu hiện tại:"
+    return DeterministicAnswer(
+        answer=f"{head}\n" + "\n".join(lines),
+        matched_products=[r.raw_product for r in rows],
+    )
+
+
 async def consult_clarifying_question(
     brand: Optional[str] = None,
     need_tags: Optional[Sequence[str]] = None,
@@ -1258,12 +1414,15 @@ async def consult_clarifying_question(
 __all__ = [
     "DeterministicAnswer",
     "brand_question",
+    "browse_budget",
+    "browse_category",
     "consult_clarifying_question",
     "list_models_for_accessory_query",
     "list_models_of_brand",
     "phone_brand_listing",
     "product_price",
     "product_warranty",
+    "promo_policy_status",
     "rank_price_extremes",
     "specific_accessory_for_model",
     "variant_capacity",

@@ -227,6 +227,14 @@ _STORAGE_RE = re.compile(
     re.IGNORECASE,
 )
 
+#: A capacity written without its unit ("iphone 18 pro 256 đen").
+#: Only the values phones actually ship with are accepted, so a model
+#: number like "18" never becomes a storage filter.
+_BARE_CAPACITY_RE = re.compile(
+    r"(?<![\w.\-])(64|128|256|512|1024)(?![\w.\-]|\s*(?:gb|tb|mb))",
+    re.IGNORECASE,
+)
+
 #: A capacity token that follows the word "RAM" (or its Vietnamese
 #: equivalents) names the memory, not the storage.
 _RAM_CONTEXT_RE = re.compile(
@@ -282,6 +290,15 @@ def _parse_number(s: str) -> Optional[float]:
         return float(cleaned)
     except ValueError:
         return None
+
+
+#: The span a money amount occupies, so the amount can be kept out of
+#: the product keyword list. It matches the units the budget patterns
+#: above understand.
+_BUDGET_SPAN_RE = re.compile(
+    r"\b\d+(?:[.,]\d+)?\s*(?:triệu|tr|trieu|nghìn|nghin|củ|c[uủ]|k|đ|đồng)\b",
+    re.IGNORECASE,
+)
 
 
 _VN_WORD_NUM = (
@@ -445,7 +462,8 @@ def _detect_storage(text: str) -> List[str]:
     """Return the storage capacities named in ``text``.
 
     A token that belongs to a RAM context is left out, so "RAM 12GB"
-    never becomes a storage filter.
+    never becomes a storage filter. A bare capacity ("256") counts
+    when it matches a real phone capacity and no unit follows it.
     """
     ram_tokens = set(_detect_ram(text))
     out: List[str] = []
@@ -458,7 +476,14 @@ def _detect_storage(text: str) -> List[str]:
             continue
         out.append(token)
     seen: set = set()
-    return [s for s in out if not (s in seen or seen.add(s))]
+    out = [s for s in out if not (s in seen or seen.add(s))]
+    if out:
+        return out
+    for m in _BARE_CAPACITY_RE.finditer(text or ""):
+        token = f"{m.group(1)}GB"
+        if token not in ram_tokens:
+            out.append(token)
+    return out
 
 
 def _detect_storage_candidates(text: str) -> List[str]:
@@ -683,10 +708,25 @@ def _asks_price(lowered: str) -> bool:
     )
 
 
-def _extract_product_keywords(text: str, *, exclude: Optional[List[str]] = None) -> List[str]:
+def _extract_product_keywords(
+    text: str,
+    *,
+    exclude: Optional[List[str]] = None,
+    drop_budget_spans: bool = False,
+) -> List[str]:
     keywords: List[str] = []
     seen: set = set()
     exclude = set(s.lower() for s in (exclude or []))
+    # A budget amount is a constraint, not a product word. Left in the
+    # keyword list it becomes the search term, so a query like "máy nào
+    # dưới 5 triệu" only ever matches products with a "5" in the name.
+    budget_spans: List[tuple[int, int]] = []
+    if drop_budget_spans:
+        for m in _BUDGET_SPAN_RE.finditer(text):
+            budget_spans.append((m.start(), m.end()))
+
+    def _inside_budget_span(start: int, end: int) -> bool:
+        return any(s <= start and end <= e for s, e in budget_spans)
 
     for sku in _detect_skus(text):
         if sku.lower() not in seen and sku.lower() not in exclude:
@@ -698,6 +738,8 @@ def _extract_product_keywords(text: str, *, exclude: Optional[List[str]] = None)
     # ("nghe", "thoại") is not a product name of its own.
     generic_spans: List[tuple[int, int]] = []
     for m in _GENERIC_NOUNS.finditer(text):
+        if _inside_budget_span(m.start(), m.end()):
+            continue
         generic_spans.append((m.start(), m.end()))
         kw = m.group(0).lower()
         if kw not in seen and kw not in exclude:
@@ -717,6 +759,8 @@ def _extract_product_keywords(text: str, *, exclude: Optional[List[str]] = None)
         if t in seen or t in exclude:
             continue
         if _inside_generic_span(m.start(), m.end()):
+            continue
+        if _inside_budget_span(m.start(), m.end()):
             continue
         keywords.append(token)
         seen.add(t)
@@ -860,6 +904,7 @@ def extract(query: str) -> Entities:
     if not query or not query.strip():
         return Entities.empty(raw_query=query or "")
 
+    from services.colloquial import normalize_colloquial
     from services.context_assembly.product_resolver import strip_dropped_topics
 
     raw = strip_dropped_topics(query.strip())
@@ -868,8 +913,11 @@ def extract(query: str) -> Entities:
     raw = re.sub(r"\biphonne\b", "iphone", raw, flags=re.IGNORECASE)
     raw = re.sub(r"\biphome\b", "iphone", raw, flags=re.IGNORECASE)
     raw = re.sub(r"\biphon\b(?![a-zA-Z])", "iphone", raw)
+    # Colloquial rewrite ("3 cay", "ip18", "10 củ", "brand dt") runs
+    # after the typos so it sees the canonical product spelling.
+    raw = normalize_colloquial(raw)
     skus = _detect_skus(raw)
-    keywords = _extract_product_keywords(raw, exclude=skus)
+    keywords = _extract_product_keywords(raw, exclude=skus, drop_budget_spans=True)
     intents = _detect_intents(raw)
     qty = _detect_qty(raw)
     qty_explicit = _qty_is_explicit(raw)

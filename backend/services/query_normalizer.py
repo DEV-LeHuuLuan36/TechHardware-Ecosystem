@@ -101,7 +101,9 @@ _INTENT_PHRASES: Dict[str, Tuple[str, ...]] = {
     "brand_listing": (
         "hang dien thoai", "hang may", "doanh sach hang",
         "co nhung hang", "hang nao", "do anh em nao san xuat",
-        "cac hang",
+        "cac hang", "danh sach hang", "thuong hieu",
+        "hang dien thoai nao", "hang nao vay",
+        "cua hang gi", "hang gi", "ban hang gi", "co ban may gi",
     ),
     "warranty": (
         "bao hanh", "doi tra", "loai", "1 doi 1",
@@ -112,6 +114,7 @@ _INTENT_PHRASES: Dict[str, Tuple[str, ...]] = {
     ),
     "promo": (
         "khuyen mai", "giam gia", "uu dai", "dang giam", "het han",
+        "khuyen mai gi", "chinh sach khuyen mai",
     ),
     "compatibility": (
         "tuong thich", "vua voi", "hop voi", "dung duoc",
@@ -362,6 +365,7 @@ _INTENT_PRIORITY: Tuple[str, ...] = (
     "best_model",
     "overview",
     "brand_listing",
+    "browse_category",
     "compatibility",
     "warranty",
     "stock",
@@ -372,6 +376,19 @@ _INTENT_PRIORITY: Tuple[str, ...] = (
     "memory_question",
     "accessory",
     "unknown",
+)
+
+#: A head query names a category or a brand and nothing else — "tai
+#: nghe", "sạc nhanh", "samsung". Such a turn must be answered from
+#: the catalogue, not by free-form generation, because the model
+#: otherwise treats the retrieved handbook as a template to complete.
+_HEAD_QUERY_MAX_TOKENS = 4
+_HEAD_QUERY_FILLERS: Tuple[str, ...] = (
+    "shop", "anh", "chi", "em", "ban", "toi", "minh", "co", "khong",
+    "gi", "ve", "la", "cho", "xin", "oi", "nhe", "ay", "vay", "nao",
+    "giup", "giup", "em", "de", "voi", "hang", "loai", "danh", "sach",
+    "xem", "thuong", "hieu", "cac", "nhung", "con", "san", "pham",
+    "dang", "co", "ban", "vai", "the",
 )
 
 
@@ -418,14 +435,39 @@ def _has_any_norm(norm: str, phrases: Sequence[str]) -> bool:
 
 
 
+def _is_head_query(tokens: List[str]) -> bool:
+    """True when the turn names a category/brand and nothing more.
+
+    "tai nghe", "sạc nhanh", "iphone 18" are search-style head
+    queries. They carry no price, stock or policy intent, so they are
+    answered from the catalogue rather than from free generation.
+    """
+    if not tokens or len(tokens) > _HEAD_QUERY_MAX_TOKENS:
+        return False
+    fillers = set(_HEAD_QUERY_FILLERS)
+    content = [t for t in tokens if t not in fillers]
+    if not content:
+        return False
+    # A bare number is a variant ("256"), not a head query.
+    if all(re.fullmatch(r"\d+", t) for t in content):
+        return False
+    return True
+
+
 def normalize(query: str, *, active_state: Optional[Dict[str, Any]] = None) -> NormalizedRequest:
     """Parse a raw Vietnamese query into a ``NormalizedRequest``.
 
     ``active_state`` is the dict form of :class:`ConversationState`
     so the function stays pure / sync. The deduper does NOT mutate
     it; follow-up resolution lives in ``conversation_state``.
+
+    The query is first rewritten by the colloquial normaliser, so
+    "brand đt", "ip18 pro" and "tầm 10 củ" reach the same intent
+    tables as their formal spellings.
     """
-    raw = (query or "").strip()
+    from services.colloquial import normalize_colloquial
+
+    raw = normalize_colloquial((query or "").strip())
     req = NormalizedRequest(raw_query=raw)
     if not raw:
         return req
@@ -474,6 +516,20 @@ def normalize(query: str, *, active_state: Optional[Dict[str, Any]] = None) -> N
             category_match = cat_name
             break
     req.category_name = category_match
+
+    # A head query ("tai nghe", "sạc nhanh") names a category without
+    # asking anything else. It is routed to the catalogue listing so
+    # the model never free-generates an answer from the handbook.
+    if (
+        category_match
+        and set(req.intents) <= {"accessory", "unknown"}
+        and req.brand is None
+        and not req.sku
+        and not req.budget_max
+        and not req.budget_min
+        and _is_head_query(_tokenize_canon(raw))
+    ):
+        req.intents = _order_intents(["browse_category", "unknown"])
 
     sku = _SKU_RE.search(raw)
     if sku:
@@ -565,7 +621,7 @@ def normalize(query: str, *, active_state: Optional[Dict[str, Any]] = None) -> N
 
     if _REJECT_TOKEN_RE.search(raw):
         tail = raw.split(_REJECT_TOKEN_RE.search(raw).group(0), 1)[-1]
-        reject_storage = re.search(r"\b(\d{1,4})\s*(?:gb|tb|mb)\b", tail, re.IGNORECASE)
+        reject_storage = re.search(r"\b(\d{1,4})\s*(gb|tb|mb)\b", tail, re.IGNORECASE)
         if reject_storage:
             unit = reject_storage.group(2).upper()
             if unit == "MB":

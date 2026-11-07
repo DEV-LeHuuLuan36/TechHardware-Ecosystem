@@ -339,6 +339,11 @@ def resolve_query(query: str) -> Resolution:
     res = Resolution(original_query=q)
     if not q:
         return res
+    # Colloquial wording ("ip18", "3 cay", "brand dt") is rewritten so
+    # the brand and model tables see the canonical spellings.
+    from services.colloquial import normalize_colloquial
+
+    q = normalize_colloquial(q)
     _src = strip_dropped_topics(q).lower()
     _src = re.sub(r"\biphonne\b", "iphone", _src)
     _src = re.sub(r"\biphome\b", "iphone", _src)

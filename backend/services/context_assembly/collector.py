@@ -33,6 +33,45 @@ class DocCandidate:
     original_order_index: int
     token_count: int
 
+
+#: The handbook documents carry a "Câu hỏi thường gặp" section written
+#: as "Hỏi: ... / Đáp: ...". A small LLM reads that as a template to
+#: complete and answers the customer with a self-made quiz. The section
+#: is therefore labelled as internal material before it reaches the
+#: prompt, and the "Hỏi:/Đáp:" markers are dropped so the shape of a
+#: question list no longer survives.
+_HANDBOOK_MARKER = (
+    "[TÀI LIỆU HƯỚNG DẪN NỘI BỘ - KHÔNG PHẢI CÂU HỎI CỦA KHÁCH HÀNG]"
+)
+_FAQ_SECTION_RE = re.compile(
+    r"(?P<header>Câu\s*hỏi\s*thường\s*gặp)\s*\n(?P<body>.*?)"
+    r"(?=\n\s*(?:Kịch\s*bản|Xử\s*lý\s*phản\s*đối|Hướng\s*dẫn\s*sử\s*dụng\s*và\s*bảo\s*quản)\b)",
+    re.IGNORECASE | re.DOTALL,
+)
+_QA_LINE_RE = re.compile(r"^\s*(?:Hỏi|Đáp)\s*:\s*", re.IGNORECASE | re.MULTILINE)
+
+
+def _label_handbook_faq(text: str) -> str:
+    """Mark the FAQ section of a handbook doc as internal material."""
+    if not text:
+        return text
+
+    def _rewrite(m: "re.Match") -> str:
+        body = _QA_LINE_RE.sub("- ", m.group("body")).strip()
+        return f"{_HANDBOOK_MARKER}\n{m.group('header')}\n{body}\n"
+
+    out = _FAQ_SECTION_RE.sub(_rewrite, text)
+    if out == text:
+        # The doc has a FAQ section without a following anchor heading.
+        out = re.sub(
+            r"^(\s*Câu\s*hỏi\s*thường\s*gặp\s*)$",
+            lambda m: f"{_HANDBOOK_MARKER}\n{m.group(1)}",
+            text,
+            count=1,
+            flags=re.IGNORECASE | re.MULTILINE,
+        )
+    return out
+
 @dataclass
 class PolicyVersion:
     """One approved DiscountPolicy version pinned by the snapshot."""
@@ -202,6 +241,11 @@ _PHONE_BUDGET_KEYWORDS: tuple[str, ...] = (
     "vivo ", "honor ", "huawei ",
     "pixel ",
     "điện thoại", "dien thoai", "smartphone",
+    # A bare "máy" in a budget query means the phone category: the
+    # customer asks "có máy nào dưới 5 triệu" about handsets, not
+    # about the cheapest charger in the catalogue.
+    "máy nào", "may nao", "máy gì", "may gi",
+    "máy nào chơi", "con nào", "con gi",
 )
 
 
@@ -210,6 +254,18 @@ _ACCESSORY_BUDGET_KEYWORDS: tuple[str, ...] = (
     "airpods", "buds", "bao da", "dây đeo", "ốp lưng",
     "dán cường lực", "dán iphone", "đồ bảo vệ",
     "bao da", "ốp lưng iphone",
+)
+
+#: Categories that are NOT the phone and NOT an accessory. A budget
+#: query naming one of them must be gated on that category, otherwise
+#: the cheapest item in the whole catalogue answers it.
+_OTHER_CATEGORY_BUDGET_KEYWORDS: tuple[tuple[str, str], ...] = (
+    ("laptop", "laptop"),
+    ("máy tính", "laptop"),
+    ("tablet", "tablet"),
+    ("máy tính bảng", "tablet"),
+    ("đồng hồ", "watch"),
+    ("dong ho", "watch"),
 )
 
 
@@ -237,7 +293,7 @@ def _product_not_excluded(
 
 
 def _infer_target_category_id(query: str) -> Optional[str]:
-    """Return ``"phone"`` when the user query is asking for a phone.
+    """Return the category slug the user query is asking about.
 
     Used by the budget filter so a query like "iPhone 18 Pro Max
     giá 2 triệu" does not return accessories whose variant price
@@ -246,7 +302,7 @@ def _infer_target_category_id(query: str) -> Optional[str]:
     not specify a category and we cannot rule out an accessory.
 
     When the query explicitly names an accessory category (e.g. "ốp iPhone
-    18 Pro dưới 2 triệu"), return ``"accessory"`` so the budget
+    18 Pro dưới 2 triệu"), return ``None`` so the budget
     filter does NOT exclude the accessory.
     """
     if not query:
@@ -256,6 +312,10 @@ def _infer_target_category_id(query: str) -> Optional[str]:
     for kw in _ACCESSORY_BUDGET_KEYWORDS:
         if kw in norm:
             return None
+
+    for kw, slug in _OTHER_CATEGORY_BUDGET_KEYWORDS:
+        if kw in norm:
+            return slug
 
     for kw in _PHONE_BUDGET_KEYWORDS:
         if kw in norm:
@@ -683,7 +743,7 @@ async def collect(
         filtered_docs.append((idx, d, vid, version_no, title, row))
 
     for idx, d, vid, version_no, title, row in filtered_docs:
-        text = str((row or {}).get("content_text") or "")
+        text = _label_handbook_faq(str((row or {}).get("content_text") or ""))
         token_count = int(d.get("token_count") or count_tokens(text) or 0)
         plan.D.append(DocCandidate(
             doc_id=str(d.get("doc_id") or ""),
@@ -709,7 +769,7 @@ async def collect(
             )
             if not row or row.get("status") != "Approved":
                 continue
-            text = str((row or {}).get("content_text") or "")
+            text = _label_handbook_faq(str((row or {}).get("content_text") or ""))
             token_count = int(d.get("token_count") or count_tokens(text) or 0)
             plan.D.append(DocCandidate(
                 doc_id=str(d.get("doc_id") or ""),
@@ -757,6 +817,116 @@ async def collect(
     # Product ids reached through a CATEGORY word ("điện thoại"). They
     # must survive the token filter: no product name contains the word.
     category_matched_ids: Set[str] = set()
+
+    async def _apply_budget_filter(candidates: List[Dict[str, Any]]):
+        """Return the candidates that satisfy the budget and exclusions.
+
+        Also sets ``plan.budget_no_match`` when nothing fits, so the
+        pipeline can say so instead of inventing a product.
+        """
+        if not candidates:
+            if entities.has_budget and not entities.is_followup_budget:
+                # The named category is empty in this session, so no
+                # candidate can match. Without the flag the pipeline
+                # would let the model fill the gap with invented specs.
+                plan.budget_no_match = True
+            return []
+        rows_ = await load_effective_price_rows(
+            session_id=current_session_id,
+            products=candidates,
+        )
+        if entities.has_budget and not entities.is_followup_budget:
+            target_cat = _infer_target_category_id(
+                entities.raw_query if hasattr(entities, "raw_query") else ""
+            )
+            excl = (
+                getattr(entities, "exclude_brand", None),
+                getattr(entities, "exclude_storage", None),
+                getattr(entities, "exclude_color", None),
+            )
+            eff_min, eff_max = entities.budget_min, entities.budget_max
+            if getattr(entities, "budget_scope", None) == "total":
+                n = max(int(getattr(entities, "qty", 1) or 1), 1)
+                if eff_min is not None:
+                    eff_min = int(round(eff_min / n))
+                if eff_max is not None:
+                    eff_max = int(round(eff_max / n))
+            accepted_cats: Optional[Set[str]] = None
+            if target_cat:
+                from services.context_assembly.deterministic import (
+                    _resolve_category_values,
+                )
+                accepted_cats = {
+                    str(v).strip().lower()
+                    for v in await _resolve_category_values(target_cat)
+                }
+                accepted_cats.add(target_cat.strip().lower())
+            budgeted = [
+                p for p in candidates
+                if _product_in_budget(
+                    p, eff_min, eff_max,
+                    target_category_id=target_cat,
+                    accepted_category_ids=accepted_cats,
+                    price_rows=rows_,
+                )
+                and _product_not_excluded(
+                    p,
+                    exclude_brand=excl[0],
+                    exclude_storage=excl[1],
+                    exclude_color=excl[2],
+                )
+            ]
+            if budgeted:
+                return budgeted
+            plan.budget_no_match = True
+            return []
+        if any(excl for excl in (
+            getattr(entities, "exclude_brand", None),
+            getattr(entities, "exclude_storage", None),
+            getattr(entities, "exclude_color", None),
+        )):
+            return [
+                p for p in candidates
+                if _product_not_excluded(
+                    p,
+                    exclude_brand=getattr(entities, "exclude_brand", None),
+                    exclude_storage=getattr(entities, "exclude_storage", None),
+                    exclude_color=getattr(entities, "exclude_color", None),
+                )
+            ]
+        return candidates
+
+    def _dedupe(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        seen: set = set()
+        out: List[Dict[str, Any]] = []
+        for prod in rows:
+            pid = str(prod.get("id") or prod.get("_id") or "")
+            if pid in seen:
+                continue
+            seen.add(pid)
+            out.append(prod)
+        return out
+
+    if not keywords and entities.has_budget:
+        # A budget-only query ("máy nào dưới 5 triệu") names no product,
+        # so the whole session catalogue is the candidate set and the
+        # budget filter does the selecting. The cheapest products come
+        # first, so the affordable ones survive the later truncation.
+        rows, _ = await product_repo.search_and_filter(
+            limit=200,
+            session_filter=("current" if current_session_id else None),
+            session_id=current_session_id,
+            sort_by="variants.price",
+            descending=False,
+        )
+        products.extend(rows)
+        unique = _dedupe(products)
+        price_rows = await load_effective_price_rows(
+            session_id=current_session_id,
+            products=unique,
+        )
+        unique = await _apply_budget_filter(unique)
+        products = unique[:15]
     if keywords:
         for kw in keywords[:10]:
             rows, _ = await product_repo.search_and_filter(
@@ -847,66 +1017,7 @@ async def collect(
             session_id=current_session_id,
             products=unique,
         )
-        if entities.has_budget and not entities.is_followup_budget:
-            target_cat = _infer_target_category_id(
-                entities.raw_query if hasattr(entities, "raw_query") else ""
-            )
-            excl = (
-                getattr(entities, "exclude_brand", None),
-                getattr(entities, "exclude_storage", None),
-                getattr(entities, "exclude_color", None),
-            )
-            eff_min, eff_max = entities.budget_min, entities.budget_max
-            if getattr(entities, "budget_scope", None) == "total":
-                n = max(int(getattr(entities, "qty", 1) or 1), 1)
-                if eff_min is not None:
-                    eff_min = int(round(eff_min / n))
-                if eff_max is not None:
-                    eff_max = int(round(eff_max / n))
-            accepted_cats: Optional[Set[str]] = None
-            if target_cat:
-                from services.context_assembly.deterministic import (
-                    _resolve_category_values,
-                )
-                accepted_cats = {
-                    str(v).strip().lower()
-                    for v in await _resolve_category_values(target_cat)
-                }
-                accepted_cats.add(target_cat.strip().lower())
-            budgeted = [
-                p for p in unique
-                if _product_in_budget(
-                    p, eff_min, eff_max,
-                    target_category_id=target_cat,
-                    accepted_category_ids=accepted_cats,
-                    price_rows=price_rows,
-                )
-                and _product_not_excluded(
-                    p,
-                    exclude_brand=excl[0],
-                    exclude_storage=excl[1],
-                    exclude_color=excl[2],
-                )
-            ]
-            if budgeted:
-                unique = budgeted
-            elif not entities.is_followup_budget:
-                plan.budget_no_match = True
-                unique = []
-        elif any((
-            getattr(entities, "exclude_brand", None),
-            getattr(entities, "exclude_storage", None),
-            getattr(entities, "exclude_color", None),
-        )):
-            unique = [
-                p for p in unique
-                if _product_not_excluded(
-                    p,
-                    exclude_brand=getattr(entities, "exclude_brand", None),
-                    exclude_storage=getattr(entities, "exclude_storage", None),
-                    exclude_color=getattr(entities, "exclude_color", None),
-                )
-            ]
+        unique = await _apply_budget_filter(unique)
         products = unique[:15]
         rows, _ = await product_repo.search_and_filter(
             limit=10,

@@ -497,6 +497,45 @@ def _group_by_model(
     return grouped
 
 
+async def list_by_budget(
+    *,
+    budget_min: Optional[int] = None,
+    budget_max: Optional[int] = None,
+    category_name: Optional[str] = None,
+    brand: Optional[str] = None,
+    limit: int = 6,
+) -> List[FlatVariant]:
+    """Return the models whose effective price fits the budget.
+
+    A budget-only query ("có máy nào giá rẻ bèo dưới 5 triệu") names
+    no product, so the catalogue itself must answer it. The rows are
+    the CHEAPEST variant of each model that fits, so the list reads
+    as "what can I afford".
+    """
+    sid = await _current_docx_session_id()
+    if not sid:
+        return []
+    products, _ = await fetch_products(
+        brand=brand, category_name=category_name,
+    )
+    if not products:
+        return []
+    price_idx = await _price_index_for_session(sid)
+    rows = await flatten_variants(products, price_idx=price_idx)
+    fits: List[FlatVariant] = []
+    for r in rows:
+        price = r.price_effective
+        if price is None or price <= 0:
+            continue
+        if budget_min is not None and price < budget_min:
+            continue
+        if budget_max is not None and price > budget_max:
+            continue
+        fits.append(r)
+    grouped = _group_by_model(fits, direction="asc")
+    return grouped[: max(1, int(limit or 1))]
+
+
 async def list_phone_brands() -> List[str]:
     """Distinct brand names for products that live in the phone category.
 
