@@ -1,0 +1,188 @@
+@import './styles/design-tokens.css';
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+html,
+body,
+#root {
+  height: 100vh;
+  height: 100dvh;
+  /* The chat owns the viewport, so the document itself must never
+     scroll: a wheel gesture over the message list has to move the
+     list, never the page. */
+  overflow: hidden;
+}
+
+body {
+  margin: 0;
+  padding: 0;
+  background-color: var(--th-bg);
+  color: var(--th-text);
+  font-family: var(--font-primary);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+#root {
+  display: flex;
+  flex-direction: column;
+}
+
+/* ---------- Shell layout -------------------------------------------------
+ *
+ * The Sales Web root is a flex column that is exactly one viewport tall:
+ * header (auto) + main (1fr). Nothing below the fold exists — there is no
+ * page footer — so the ONLY scrollable region on the page is the message
+ * list. Every flex ancestor of that list carries `min-height: 0` so the
+ * list can actually shrink below its content height and scroll.
+ */
+.shell-viewport {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  height: 100vh;
+  height: 100dvh;
+  overflow: hidden;
+}
+
+.shell-header-row {
+  flex: 0 0 auto;
+  min-height: 0;
+}
+
+.shell-main-row {
+  box-sizing: border-box;
+  min-height: 0;
+  flex: 1 1 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.shell-route {
+  box-sizing: border-box;
+  min-height: 0;
+  flex: 1 1 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+/* Page footer — a sibling of .shell-viewport, so it always starts at or
+   below the bottom of the first screen. */
+.site-footer {
+  background-color: var(--th-header);
+  color: var(--th-text-muted);
+  border-top: 1px solid var(--th-border);
+}
+
+/* ---------- Sales Copilot (assistant) ---------------------------------
+ *
+ * The chat blends into the page background (no enclosing panel border),
+ * the content column is centred at 1040px, messages sit on a transparent
+ * canvas, and the composer is a single rounded pill with the function
+ * picker on the left and the send button on the right.
+ *
+ * `min-height: 0` is load-bearing on every level: without it a flex item
+ * refuses to shrink below its content, so the message list grows past the
+ * viewport and the wheel ends up scrolling the page instead of the list.
+ */
+.assistant-viewport {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1 1 0;
+  height: 100%;
+  width: 100%;
+  max-width: 1040px;
+  margin: 0 auto;
+  padding: 16px;
+}
+
+/* The scroll container — the only region on the page that scrolls.
+   `justify-content` must stay `flex-start` (the default): on a flex
+   scroll container, `flex-end` packs overflowing content toward the
+   start edge and the browser then reports `scrollHeight === clientHeight`,
+   so the wheel has nothing to scroll. The short-conversation pinning to
+   the composer comes from `margin-top: auto` on the inner wrapper alone. */
+.assistant-messages {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 8px 4px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  line-height: 1.6;
+  margin: 0 auto;
+  width: 100%;
+  scrollbar-gutter: stable;
+}
+
+/* The scrollable column itself — grows with content but never collapses. */
+.assistant-messages-inner {
+  margin-top: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  width: 100%;
+}
+
+.assistant-composer {
+  flex: 0 0 auto;
+  padding: 12px 0 20px;
+  position: relative;
+  z-index: 10;
+}
+
+/* Custom scrollbar — dark surface to match the theme. */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: var(--th-bg);
+}
+::-webkit-scrollbar-thumb {
+  background: var(--th-surface-2);
+  border-radius: 4px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--th-border-strong);
+}
+
+/* Browser autofill overrides — keep the dark theme intact when Chrome
+ * restores a saved credential. The !important is required because the
+ * user-agent stylesheet uses it too. */
+input:-webkit-autofill,
+input:-webkit-autofill:hover,
+input:-webkit-autofill:focus,
+input:-webkit-autofill:active,
+textarea:-webkit-autofill,
+textarea:-webkit-autofill:hover,
+textarea:-webkit-autofill:focus,
+textarea:-webkit-autofill:active,
+select:-webkit-autofill,
+select:-webkit-autofill:hover,
+select:-webkit-autofill:focus,
+select:-webkit-autofill:active,
+input:autofill,
+input:autofill:hover,
+input:autofill:focus,
+textarea:autofill,
+textarea:autofill:hover,
+textarea:autofill:focus,
+select:autofill,
+select:autofill:hover,
+select:autofill:focus {
+  -webkit-box-shadow: 0 0 0px 1000px var(--th-surface-1) inset !important;
+  box-shadow: 0 0 0px 1000px var(--th-surface-1) inset !important;
+  -webkit-text-fill-color: var(--th-text) !important;
+  caret-color: var(--th-text) !important;
+  transition: background-color 99999s ease-in-out 0s, color 99999s ease-in-out 0s;
+}

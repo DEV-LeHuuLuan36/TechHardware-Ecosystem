@@ -1,0 +1,15 @@
+
+export const ROLES = {
+  SALES: "SALES",
+  PRODUCT_ADMIN: "PRODUCT_ADMIN",
+  SALES_MANAGER: "SALES_MANAGER",
+  SYSTEM_ADMIN: "SYSTEM_ADMIN",
+} as const;
+
+export type Role = (typeof ROLES)[keyof typeof ROLES];
+
+export const ADMIN_PORTAL_ROLES: Role[] = [
+  ROLES.PRODUCT_ADMIN,
+  ROLES.SALES_MANAGER,
+  ROLES.SYSTEM_ADMIN,
+];

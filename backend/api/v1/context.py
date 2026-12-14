@@ -1,0 +1,156 @@
+
+
+
+from __future__ import annotations
+
+from typing import List
+
+from fastapi import APIRouter, Depends, HTTPException, status
+
+from config.llm import describe_budget
+from core.rbac import Role, require_role
+from core.security import get_current_user
+from repositories.context_builds import context_build_repo
+from repositories.messages import messages_repo
+from schemas.context import (
+    ContextBuildResponse,
+    ContextPreviewRequest,
+    ContextSegmentMeta,
+)
+from services.context_assembly import ContextBuildOptions, build_context
+from services.context_assembly.orchestrator import (
+    ContextBudgetExceeded,
+    SnapshotNotBuilt,
+)
+
+router = APIRouter(prefix="/context", tags=["context"])
+
+
+def _build_to_response(row: dict) -> ContextBuildResponse:
+    return ContextBuildResponse(
+        id=str(row.get("id") or row.get("_id") or ""),
+        snapshot_version=int(row.get("snapshot_version") or 0),
+        mode=row.get("mode") or "NO_DATA",
+        token_budget=int(row.get("token_budget") or 0),
+        tokens_used=int(row.get("tokens_used") or 0),
+        segments=[
+            ContextSegmentMeta(
+                source_type=s.get("source_type"),
+                source_id=s.get("source_id"),
+                version_no=s.get("version_no"),
+                original_order_index=int(s.get("original_order_index") or 0),
+                token_count=int(s.get("token_count") or 0),
+                bm25_score=s.get("bm25_score"),
+                title=s.get("title"),
+            )
+            for s in (row.get("segments") or [])
+        ],
+        build_latency_ms=int(row.get("build_latency_ms") or 0),
+        created_at=row.get("created_at"),
+        query=row.get("query") or "",
+        F_size=int(row.get("F_size") or 0),
+        R_size=int(row.get("R_size") or 0),
+        P_size=int(row.get("P_size") or 0),
+        D_size=int(row.get("D_size") or 0),
+        C=row.get("C") or "",
+                                                                 
+        system_prompt=row.get("system_prompt"),
+        user_prompt=row.get("user_prompt"),
+        system_tokens=int(row.get("system_tokens") or 0),
+        user_tokens=int(row.get("user_tokens") or 0),
+    )
+
+
+@router.post("/preview", response_model=ContextBuildResponse)
+async def preview_context(
+    payload: ContextPreviewRequest,
+    user: dict = Depends(get_current_user),
+) -> ContextBuildResponse:
+    """Build a context preview for a query and return it."""
+
+    try:
+        build = await build_context(
+            ContextBuildOptions(
+                query=payload.query,
+                qty=payload.qty,
+                product_keywords=payload.product_keywords,
+            )
+        )
+    except SnapshotNotBuilt as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except ContextBudgetExceeded as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"context budget exceeded: {exc}",
+        ) from exc
+
+    row = {
+        "id": build.id or "no_data",
+        "snapshot_version": build.snapshot_version,
+        "mode": build.mode,
+        "token_budget": build.token_budget,
+        "tokens_used": build.tokens_used,
+        "segments": [s.__dict__ for s in build.segments],
+        "build_latency_ms": build.build_latency_ms,
+        "created_at": build.created_at,
+        "query": build.query,
+        "F_size": build.F_size,
+        "R_size": build.R_size,
+        "P_size": build.P_size,
+        "D_size": build.D_size,
+        "C": build.C,
+        "system_prompt": build.system_prompt,
+        "user_prompt": build.user_prompt,
+        "system_tokens": build.system_tokens,
+        "user_tokens": build.user_tokens,
+    }
+    return _build_to_response(row)
+
+
+@router.get("/builds/recent", response_model=List[ContextBuildResponse])
+async def list_recent_builds(
+    limit: int = 20,
+    user: dict = Depends(get_current_user),
+) -> List[ContextBuildResponse]:
+    rows = await context_build_repo.list_recent(limit=min(limit, 200))
+    return [_build_to_response(r) for r in rows]
+
+
+@router.get("/for-message/{message_id}", response_model=ContextBuildResponse)
+async def get_context_for_message(
+    message_id: str,
+    _: dict = Depends(require_role(Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
+) -> ContextBuildResponse:
+    """Load the persisted context for an existing message."""
+
+    message = await messages_repo.get_by_id(message_id)
+    if not message:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"message {message_id!r} not found",
+        )
+
+    ctx_id = message.get("context_build_id")
+    if not ctx_id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Không có dữ liệu ngữ cảnh cho tin nhắn {message_id!r}.",
+        )
+
+    row = await context_build_repo.get_by_id(ctx_id)
+    if not row:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"context_build {ctx_id!r} not found",
+        )
+
+    return _build_to_response(row)
+
+
+@router.get("/budget")
+async def get_budget(user: dict = Depends(get_current_user)) -> dict:
+    """Return the resolved CAA budget constants (debug)."""
+    return describe_budget()

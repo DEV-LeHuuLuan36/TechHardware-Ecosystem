@@ -1,0 +1,366 @@
+import React, { useState, useRef, useEffect } from 'react';
+import {
+  Bot,
+  X,
+  Send,
+  Sparkles,
+  Cpu,
+  RotateCcw,
+  AlertCircle,
+  MessageSquareText,
+  Mail,
+  FileText,
+  Megaphone,
+  Copy,
+  Check,
+  Zap,
+} from 'lucide-react';
+import { aiAPI } from '../services/api';
+import { useTranslation } from '../context/I18nContext';
+
+interface AIAssistantModalProps {
+  isOpen: boolean;
+  onClose: () => void;
+}
+
+interface ChatMessage {
+  role: 'user' | 'assistant';
+  content: string;
+  mode?: string;
+}
+
+type CopilotMode = 'qa' | 'customer_reply' | 'sales_script' | 'marketing_content';
+
+const MODE_KEYS: Record<CopilotMode, string> = {
+  qa: 'copilot.qa',
+  customer_reply: 'copilot.customerReply',
+  sales_script: 'copilot.salesScript',
+  marketing_content: 'copilot.marketing',
+};
+
+const MODE_ICON: Record<CopilotMode, React.ElementType> = {
+  qa: MessageSquareText,
+  customer_reply: Mail,
+  sales_script: FileText,
+  marketing_content: Megaphone,
+};
+
+export const AIAssistantModal: React.FC<AIAssistantModalProps> = ({ isOpen, onClose }) => {
+  const { t } = useTranslation();
+  const [currentMode, setCurrentMode] = useState<CopilotMode>('qa');
+  const [messages, setMessages] = useState<ChatMessage[]>([
+    {
+      role: 'assistant',
+      content: t('copilot.qaWelcome'),
+      mode: 'qa',
+    },
+  ]);
+  const [input, setInput] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
+  const messagesEndRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    setMessages((prev) => {
+      const head = prev[0];
+      if (!head || head.role !== 'assistant') return prev;
+      const updated = [...prev];
+      updated[0] = { ...head, content: t('copilot.qaWelcome') };
+      return updated;
+    });
+  }, [t]);
+
+  const scrollToBottom = () => {
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  };
+
+  useEffect(() => {
+    if (isOpen) {
+      scrollToBottom();
+    }
+  }, [messages, isOpen]);
+
+  if (!isOpen) return null;
+
+  const handleModeChange = (mode: CopilotMode) => {
+    setCurrentMode(mode);
+    const modeLabel = t(MODE_KEYS[mode]);
+    const welcome = t(`${MODE_KEYS[mode]}.welcome`);
+    setMessages((prev) => [
+      ...prev,
+      {
+        role: 'assistant',
+        content: t('copilot.modeSwitchNotice', '🔄 **Đã chuyển sang chế độ: {label}**\n\n{welcome}')
+          .replace('{label}', modeLabel)
+          .replace('{welcome}', welcome),
+        mode,
+      },
+    ]);
+  };
+
+  const handleCopy = (text: string, idx: number) => {
+    navigator.clipboard.writeText(text);
+    setCopiedIdx(idx);
+    setTimeout(() => setCopiedIdx(null), 2000);
+  };
+
+  const handleSend = async (textToSend?: string) => {
+    const query = (textToSend || input).trim();
+    if (!query || loading) return;
+
+    const newMessages: ChatMessage[] = [
+      ...messages,
+      { role: 'user', content: query, mode: currentMode },
+    ];
+    setMessages(newMessages);
+    setInput('');
+    setLoading(true);
+    setError(null);
+
+    try {
+      let res;
+      if (currentMode === 'customer_reply') {
+        res = await aiAPI.generateCustomerReply({ customer_query: query });
+      } else if (currentMode === 'sales_script') {
+        res = await aiAPI.generateSalesScript({ scenario: query });
+      } else if (currentMode === 'marketing_content') {
+        res = await aiAPI.generateMarketingContent({ product_or_topic: query });
+      } else {
+        const historyPayload = newMessages
+          .filter((m) => m.role === 'user' || m.role === 'assistant')
+          .slice(-6)
+          .map((m) => ({
+            role: m.role,
+            content: m.content,
+          }));
+
+        res = await aiAPI.chat({
+          message: query,
+          messages: historyPayload,
+          mode: currentMode,
+        });
+      }
+
+      const botReply = res.data.reply || res.data.response || t('copilot.fallbackOk');
+      setMessages((prev) => [
+        ...prev,
+        { role: 'assistant', content: botReply, mode: currentMode },
+      ]);
+    } catch (err: any) {
+      console.error('AI chat error:', err);
+      setError(t('copilot.errorConnect'));
+      setMessages((prev) => [
+        ...prev,
+        {
+          role: 'assistant',
+          content: t('copilot.errorAssistantFallback'),
+          mode: currentMode,
+        },
+      ]);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleClear = () => {
+    setMessages([
+      {
+        role: 'assistant',
+        content: t(`${MODE_KEYS[currentMode]}.welcome`),
+        mode: currentMode,
+      },
+    ]);
+    setError(null);
+  };
+
+  const activeConfig = {
+    label: t(MODE_KEYS[currentMode]),
+    placeholder: t(`${MODE_KEYS[currentMode]}.placeholder`),
+    quickPrompts: ([0, 1, 2, 3] as const).map((i) =>
+      t(`${MODE_KEYS[currentMode]}.prompt${i + 1}`),
+    ),
+  };
+  const ActiveIcon = MODE_ICON[currentMode];
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/85 backdrop-blur-md animate-fadeIn">
+      <div className="relative w-full max-w-3xl bg-slate-900 border border-slate-800 rounded-2xl shadow-2xl flex flex-col h-[750px] max-h-[92vh] overflow-hidden">
+        {}
+        <div className="px-6 py-3.5 bg-slate-950 border-b border-slate-800 flex items-center justify-between">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-blue-600 via-indigo-600 to-cyan-500 flex items-center justify-center text-white shadow-lg shadow-blue-500/20">
+              <Bot className="w-6 h-6" />
+            </div>
+            <div>
+              <div className="flex items-center gap-2">
+                <h3 className="font-bold text-slate-100 text-sm sm:text-base">
+                  {t('copilot.brandTitle')}
+                </h3>
+                <span className="text-[10px] bg-cyan-500/10 text-cyan-400 border border-cyan-500/20 px-2 py-0.5 rounded-full font-semibold flex items-center gap-1">
+                  <Zap className="w-2.5 h-2.5" /> {t('copilot.brandTag')}
+                </span>
+              </div>
+              <p className="text-xs text-slate-400">
+                {t('copilot.brandSubtitle')}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              onClick={handleClear}
+              type="button"
+              className="p-1.5 rounded-lg text-slate-400 hover:text-slate-200 hover:bg-slate-800 transition-colors"
+              title={t('copilot.reset')}
+            >
+              <RotateCcw className="w-4 h-4" />
+            </button>
+            <button
+              onClick={onClose}
+              type="button"
+              className="p-1.5 rounded-lg text-slate-400 hover:text-slate-200 hover:bg-slate-800 transition-colors"
+              title={t('common.close')}
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
+        </div>
+
+        {}
+        <div className="px-4 py-2 bg-slate-950/60 border-b border-slate-800/80 flex items-center gap-2 overflow-x-auto scrollbar-none">
+          {(Object.keys(MODE_KEYS) as CopilotMode[]).map((modeKey) => {
+            const cfg = t(MODE_KEYS[modeKey]);
+            const Icon = MODE_ICON[modeKey];
+            const isActive = currentMode === modeKey;
+            return (
+              <button
+                key={modeKey}
+                onClick={() => handleModeChange(modeKey)}
+                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition-all cursor-pointer ${
+                  isActive
+                    ? 'bg-blue-600 text-white shadow-md shadow-blue-600/30 border border-blue-400/40'
+                    : 'bg-slate-800/80 text-slate-400 hover:text-slate-200 hover:bg-slate-800 border border-slate-700/50'
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5" />
+                <span>{cfg}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        {}
+        <div className="flex-1 overflow-y-auto p-5 space-y-4 bg-slate-900/60">
+          {messages.map((m, idx) => (
+            <div
+              key={idx}
+              className={`flex gap-3 ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}
+            >
+              {m.role === 'assistant' && (
+                <div className="w-8 h-8 rounded-lg bg-blue-600/20 border border-blue-500/30 flex items-center justify-center text-blue-400 shrink-0 mt-1">
+                  <Sparkles className="w-4 h-4" />
+                </div>
+              )}
+
+              <div
+                className={`relative group max-w-[85%] rounded-2xl px-4 py-3 text-sm leading-relaxed ${
+                  m.role === 'user'
+                    ? 'bg-blue-600 text-white shadow-md'
+                    : 'bg-slate-800/90 text-slate-200 border border-slate-700/80 shadow'
+                }`}
+              >
+                <div className="whitespace-pre-line text-xs sm:text-sm">{m.content}</div>
+
+                {m.role === 'assistant' && (
+                  <button
+                    onClick={() => handleCopy(m.content, idx)}
+                    className="absolute top-2 right-2 p-1 rounded bg-slate-700/60 hover:bg-slate-700 text-slate-300 hover:text-white transition-opacity opacity-0 group-hover:opacity-100 cursor-pointer"
+                    title={t('copilot.copy')}
+                  >
+                    {copiedIdx === idx ? (
+                      <Check className="w-3.5 h-3.5 text-emerald-400" />
+                    ) : (
+                      <Copy className="w-3.5 h-3.5" />
+                    )}
+                  </button>
+                )}
+              </div>
+            </div>
+          ))}
+
+          {loading && (
+            <div className="flex gap-3 justify-start">
+              <div className="w-8 h-8 rounded-lg bg-blue-600/20 border border-blue-500/30 flex items-center justify-center text-blue-400 shrink-0">
+                <Sparkles className="w-4 h-4 animate-spin" />
+              </div>
+              <div className="bg-slate-800/90 border border-slate-700 rounded-2xl px-4 py-3 flex items-center gap-2 text-xs text-slate-400">
+                <span className="animate-pulse">
+                  <ActiveIcon className="w-3 h-3 inline mr-1" />
+                  {t('copilot.thinking')}
+                </span>
+              </div>
+            </div>
+          )}
+
+          {error && (
+            <div className="p-3 rounded-lg bg-rose-500/10 border border-rose-500/30 flex items-center gap-2 text-xs text-rose-400">
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              <span>{error}</span>
+            </div>
+          )}
+
+          <div ref={messagesEndRef} />
+        </div>
+
+        {}
+        <div className="px-5 py-2.5 bg-slate-950/80 border-t border-slate-800/80">
+          <div className="text-[11px] font-semibold text-slate-400 mb-1.5 flex items-center gap-1.5">
+            <Cpu className="w-3.5 h-3.5 text-cyan-400" />
+            <span>{t('copilot.quickPromptsTitle', 'Gợi ý tác vụ nhanh ({label}):').replace('{label}', activeConfig.label)}</span>
+          </div>
+          <div className="flex gap-2 overflow-x-auto pb-1 scrollbar-none">
+            {activeConfig.quickPrompts.map((prompt, idx) => (
+              <button
+                key={idx}
+                onClick={() => handleSend(prompt)}
+                disabled={loading}
+                className="whitespace-nowrap text-[11px] bg-slate-800 hover:bg-slate-700 hover:text-cyan-300 text-slate-300 border border-slate-700 rounded-full px-3 py-1 transition-all cursor-pointer shrink-0"
+              >
+                {prompt}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {}
+        <div className="p-4 bg-slate-950 border-t border-slate-800">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              handleSend();
+            }}
+            className="flex items-center gap-2"
+          >
+            <input
+              type="text"
+              placeholder={activeConfig.placeholder}
+              value={input}
+              onChange={(e) => setInput(e.target.value)}
+              disabled={loading}
+              className="flex-1 bg-slate-800 border border-slate-700 rounded-xl px-4 py-2.5 text-sm text-slate-100 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 transition-all"
+            />
+            <button
+              type="submit"
+              disabled={!input.trim() || loading}
+              className="p-2.5 bg-blue-600 hover:bg-blue-500 disabled:bg-slate-800 disabled:text-slate-600 text-white rounded-xl shadow transition-all cursor-pointer flex items-center justify-center"
+              title={t('copilot.send')}
+            >
+              <Send className="w-4 h-4" />
+            </button>
+          </form>
+        </div>
+      </div>
+    </div>
+  );
+};

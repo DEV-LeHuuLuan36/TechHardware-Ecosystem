@@ -1,0 +1,16 @@
+{
+  "answer": "",
+  "citations": [],
+  "context_build_id": "ctx_build_2026_09_13_msg002",
+  "outcome": "NO_DATA",
+  "mode": "FALLBACK",
+  "snapshot_version": 7,
+  "latency_ms": 35,
+  "prompt_tokens": 0,
+  "completion_tokens": 0,
+  "ttft_ms": null,
+  "model_used": "Hardware Advisory Grounded Engine",
+  "warnings": [
+    "Hiện chưa có dữ liệu đã duyệt về nội dung này. Vui lòng liên hệ Product Admin để bổ sung tài liệu."
+  ]
+}

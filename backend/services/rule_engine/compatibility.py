@@ -1,0 +1,221 @@
+
+
+
+from __future__ import annotations
+
+from typing import Any, Dict, List, Optional
+
+from schemas import CompatibilityIssue
+
+BLOCKER = "blocker"
+
+
+
+def _accessory_fits_of(product: Optional[Dict[str, Any]]) -> List[str]:
+    if not product:
+        return []
+    raw = product.get("accessory_fits") or []
+    return [str(x).strip() for x in raw if x]
+
+
+def _model_family_of(product: Optional[Dict[str, Any]]) -> str:
+    if not product:
+        return ""
+    return str(product.get("model_family") or "").strip()
+
+
+def _name_of(product: Optional[Dict[str, Any]]) -> str:
+    if not product:
+        return ""
+    return str(product.get("name") or product.get("id") or "?")
+
+
+def _spec_value(product: Optional[Dict[str, Any]], key: str) -> Optional[str]:
+    """Look up a spec by key from the structured ``specs[]`` array."""
+    if not product:
+        return None
+    for s in product.get("specs") or []:
+        if isinstance(s, dict) and s.get("key") == key:
+            v = s.get("value")
+            if v is not None:
+                return str(v).strip()
+    legacy = product.get("specifications") or {}
+    v = legacy.get(key)
+    if v is not None:
+        return str(v).strip()
+    return None
+
+
+def _parse_watt(value: Optional[str]) -> Optional[int]:
+    if value is None:
+        return None
+    s = value.replace("W", "").replace("w", "").strip()
+    try:
+        return int(float(s))
+    except (TypeError, ValueError):
+        return None
+
+
+
+def check_discontinued(
+    product: Optional[Dict[str, Any]],
+) -> Optional[CompatibilityIssue]:
+    """Emit a blocker fact when a product is discontinued."""
+
+    if not product:
+        return None
+    status = product.get("status")
+    if status == "Discontinued":
+        name = _name_of(product)
+        return CompatibilityIssue(
+            level=BLOCKER,
+            component_a=name,
+            component_b="—",
+            message=(
+                f"Sản phẩm {name} đã ngừng kinh doanh, "
+                "không đề xuất cho đơn mới."
+            ),
+        )
+    return None
+
+
+def check_accessory_fits(
+    accessory: Optional[Dict[str, Any]],
+    target_product: Optional[Dict[str, Any]],
+) -> Optional[CompatibilityIssue]:
+    """Emit an issue when an accessory does not fit the selected model."""
+
+    if not accessory or not target_product:
+        return None
+    fits = _accessory_fits_of(accessory)
+    if not fits:
+        return None
+    target_family = _model_family_of(target_product)
+    if not target_family:
+        return None
+    if target_family in fits:
+        return CompatibilityIssue(
+            level="info",
+            component_a=_name_of(accessory),
+            component_b=_name_of(target_product),
+            message=(
+                f"Phụ kiện vừa model: \"{_name_of(accessory)}\" tương thích "
+                f"với model_family \"{target_family}\"."
+            ),
+        )
+    return CompatibilityIssue(
+        level="error",
+        component_a=_name_of(accessory),
+        component_b=_name_of(target_product),
+        message=(
+            f"Không tương thích: \"{_name_of(accessory)}\" không vừa "
+            f"model \"{target_family}\" (vừa: {', '.join(fits)})."
+        ),
+    )
+
+
+def check_charger_wattage(
+    charger: Optional[Dict[str, Any]],
+    device: Optional[Dict[str, Any]],
+) -> Optional[CompatibilityIssue]:
+    """Emit an issue when a charger's wattage is below the device requirement."""
+
+    if not charger or not device:
+        return None
+    charger_w = _parse_watt(_spec_value(charger, "wattage") or _spec_value(charger, "power"))
+    device_max = _parse_watt(_spec_value(device, "max_charging_wattage") or _spec_value(device, "charging_wattage"))
+    if charger_w is None or device_max is None:
+        return None
+    charger_name = _name_of(charger)
+    device_name = _name_of(device)
+    if charger_w < device_max:
+        return CompatibilityIssue(
+            level="error",
+            component_a=charger_name,
+            component_b=device_name,
+            message=(
+                f"Củ sạc không đủ: {charger_name} cho {charger_w}W, "
+                f"thiết bị {device_name} cần tối đa {device_max}W."
+            ),
+        )
+    if charger_w > device_max * 2:
+        return CompatibilityIssue(
+            level="warning",
+            component_a=charger_name,
+            component_b=device_name,
+            message=(
+                f"Vượt công suất: củ sạc {charger_name} {charger_w}W gấp hơn 2× "
+                f"khả năng {device_name} ({device_max}W); nóng & sạc quá mức."
+            ),
+        )
+    return CompatibilityIssue(
+        level="info",
+        component_a=charger_name,
+        component_b=device_name,
+        message=(
+            f"Sạc phù hợp: {charger_name} {charger_w}W đáp ứng "
+            f"khả năng {device_name} ({device_max}W)."
+        ),
+    )
+
+
+def check_band_size(
+    band: Optional[Dict[str, Any]],
+    watch: Optional[Dict[str, Any]],
+) -> Optional[CompatibilityIssue]:
+    """Emit an issue when a watch band does not match the wrist size."""
+    if not band or not watch:
+        return None
+    band_size = _parse_watt(_spec_value(band, "band_size_mm"))
+    case_size = _parse_watt(_spec_value(watch, "case_size_mm") or _spec_value(watch, "case_mm"))
+    if band_size is None or case_size is None:
+        return None
+    band_name = _name_of(band)
+    watch_name = _name_of(watch)
+    if band_size == case_size:
+        return CompatibilityIssue(
+            level="info",
+            component_a=band_name,
+            component_b=watch_name,
+            message=f"Dây khớp: {band_size}mm vừa vỏ {watch_name} {case_size}mm.",
+        )
+    return CompatibilityIssue(
+        level="error",
+        component_a=band_name,
+        component_b=watch_name,
+        message=(
+            f"Dây lệch cỡ: {band_name} {band_size}mm không khớp "
+            f"vỏ {watch_name} {case_size}mm."
+        ),
+    )
+
+
+def check_cable_type(
+    cable: Optional[Dict[str, Any]],
+    device: Optional[Dict[str, Any]],
+) -> Optional[CompatibilityIssue]:
+    """Emit an issue when a cable connector does not match the device port."""
+    if not cable or not device:
+        return None
+    cable_type = _spec_value(cable, "connector") or _spec_value(cable, "type")
+    device_port = _spec_value(device, "port") or _spec_value(device, "charging_port")
+    if not cable_type or not device_port:
+        return None
+    cable_name = _name_of(cable)
+    device_name = _name_of(device)
+    if cable_type.upper() == device_port.upper():
+        return CompatibilityIssue(
+            level="info",
+            component_a=cable_name,
+            component_b=device_name,
+            message=f"Cáp khớp cổng: {cable_type} ↔ {device_name}.",
+        )
+    return CompatibilityIssue(
+        level="error",
+        component_a=cable_name,
+        component_b=device_name,
+        message=(
+            f"Cáp không khớp cổng: {cable_name} ({cable_type}) ↔ "
+            f"{device_name} ({device_port})."
+        ),
+    )

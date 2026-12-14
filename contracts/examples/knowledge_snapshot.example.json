@@ -1,0 +1,34 @@
+{
+  "snapshot_version": 7,
+  "built_at": "2026-09-13T08:00:00Z",
+  "included_doc_versions": [
+    {
+      "doc_id": "doc_mainboard_catalogue",
+      "version_no": 3,
+      "token_count": 4200
+    },
+    {
+      "doc_id": "doc_cpu_catalogue",
+      "version_no": 5,
+      "token_count": 3800
+    },
+    {
+      "doc_id": "doc_ram_catalogue",
+      "version_no": 2,
+      "token_count": 1900
+    },
+    {
+      "doc_id": "doc_psu_catalogue",
+      "version_no": 4,
+      "token_count": 1500
+    }
+  ],
+  "included_policy_versions": [
+    {
+      "policy_id": "pol_volume_discount",
+      "version_no": 2
+    }
+  ],
+  "product_data_hash": "sha256:7c4a8d09ca3762af61e59520943dc26494f8941b",
+  "total_tokens": 11400
+}

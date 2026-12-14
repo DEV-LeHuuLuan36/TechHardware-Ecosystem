@@ -1,0 +1,46 @@
+{
+  "conversation_id": "conv_2026_09_13_001",
+  "message_id": "msg_assistant_001",
+  "snapshot_version": 7,
+  "mode": "DOS_RAG",
+  "token_budget": 13884,
+  "tokens_used": 12450,
+  "segments": [
+    {
+      "source_type": "document",
+      "source_id": "doc_mainboard_catalogue",
+      "version_no": 3,
+      "original_order_index": 0,
+      "token_count": 4200
+    },
+    {
+      "source_type": "document",
+      "source_id": "doc_cpu_catalogue",
+      "version_no": 5,
+      "original_order_index": 4,
+      "token_count": 3800
+    },
+    {
+      "source_type": "document",
+      "source_id": "doc_ram_catalogue",
+      "version_no": 2,
+      "original_order_index": 7,
+      "token_count": 1900
+    },
+    {
+      "source_type": "policy",
+      "source_id": "pol_volume_discount",
+      "version_no": 2,
+      "original_order_index": 12,
+      "token_count": 50
+    },
+    {
+      "source_type": "facts",
+      "source_id": "facts_mainboard_b760_ddr5_6000",
+      "version_no": null,
+      "original_order_index": 13,
+      "token_count": 2500
+    }
+  ],
+  "build_latency_ms": 87
+}

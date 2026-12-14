@@ -1,0 +1,220 @@
+                           
+import React, { useEffect, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import {
+  History as HistoryIcon,
+  ChevronRight,
+  AlertTriangle,
+  CheckCircle2,
+  Clock,
+  Search,
+} from 'lucide-react';
+import { historyAPI, getErrorMessage } from '../services/api';
+import { useAuth } from '../context/AuthContext';
+import { useTranslation } from '../context/I18nContext';
+import type { MessageListItem, AssistantOutcome } from '../types';
+
+const outcomeBadge = (
+  outcome: AssistantOutcome | null,
+  t: (k: string, fb?: string) => string,
+): React.ReactNode => {
+  if (!outcome) return null;
+  const labels: Record<AssistantOutcome, string> = {
+    OK: 'OK',
+    CORRECTED: t('outcomes.correctedShort'),
+    FALLBACK: t('outcomes.FALLBACK'),
+    NO_DATA: t('outcomes.noDataShort'),
+    NEEDS_CLARIFICATION: t('outcomes.needsClarification'),
+  };
+  const clsMap: Record<AssistantOutcome, string> = {
+    OK: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30',
+    CORRECTED: 'bg-amber-500/15 text-amber-300 border-amber-500/30',
+    FALLBACK: 'bg-rose-500/15 text-rose-300 border-rose-500/30',
+    NO_DATA: 'bg-slate-500/15 text-slate-300 border-slate-500/30',
+    NEEDS_CLARIFICATION: 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30',
+  };
+  const iconMap: Record<AssistantOutcome, React.ReactNode> = {
+    OK: <CheckCircle2 className="w-3 h-3" />,
+    CORRECTED: <CheckCircle2 className="w-3 h-3" />,
+    FALLBACK: <AlertTriangle className="w-3 h-3" />,
+    NO_DATA: <AlertTriangle className="w-3 h-3" />,
+    NEEDS_CLARIFICATION: <AlertTriangle className="w-3 h-3" />,
+  };
+  const label = labels[outcome];
+  const cls = clsMap[outcome];
+  return (
+    <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold border ${cls}`}>
+      {iconMap[outcome]}{label}
+    </span>
+  );
+};
+
+const fmtTime = (iso: string | null): string => {
+  if (!iso) return '';
+  try {
+    const d = new Date(iso);
+    return d.toLocaleString('vi-VN', { hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit' });
+  } catch {
+    return iso;
+  }
+};
+
+export const History: React.FC = () => {
+  const { t } = useTranslation();
+  const navigate = useNavigate();
+  const { user } = useAuth();
+  const [items, setItems] = useState<MessageListItem[]>([]);
+  const [total, setTotal] = useState(0);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [filter, setFilter] = useState('');
+
+  const canSeeAll = user?.role === 'SALES_MANAGER' || user?.role === 'SYSTEM_ADMIN';
+  const canTrace = canSeeAll;
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    setError(null);
+    historyAPI.list(100)
+      .then((res) => {
+        if (cancelled) return;
+        setItems(res.data.items || []);
+        setTotal(res.data.total || 0);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setError(getErrorMessage(err, t('history.fallbackError')));
+        setItems([]);
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => { cancelled = true; };
+  }, []);
+
+  const filtered = items.filter((item) => {
+    if (!filter.trim()) return true;
+    const q = filter.toLowerCase();
+    return (
+      (item.query || '').toLowerCase().includes(q) ||
+      (item.content || '').toLowerCase().includes(q) ||
+      (item.username || '').toLowerCase().includes(q)
+    );
+  });
+
+  const openTrace = (mid: string) => {
+    if (!canTrace) {
+      alert(t('history.traceGateAlert'));
+      return;
+    }
+    navigate(`/history/${mid}`);
+  };
+
+  return (
+    <div className="min-h-[calc(100vh-4rem)] bg-slate-950 text-slate-100">
+      <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-6 flex-1 flex flex-col min-h-0">
+        <div className="flex items-center justify-between mb-6">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-lg bg-gradient-to-br from-emerald-600 to-teal-500 flex items-center justify-center shadow-lg shadow-emerald-500/20">
+              <HistoryIcon className="w-5 h-5 text-white" />
+            </div>
+            <div>
+              <h1 className="text-2xl font-bold tracking-tight">{t('history.title')}</h1>
+              <p className="text-sm text-slate-400">
+                {canSeeAll
+                  ? t('history.subtitleAll', 'Xem tất cả {n} câu trả lời của đội ngũ sales').replace('{n}', String(total))
+                  : t('history.subtitleOwn', '{n} câu trả lời gần nhất của bạn').replace('{n}', String(total))}
+              </p>
+            </div>
+          </div>
+
+          <div className="relative">
+            <input
+              type="text"
+              placeholder={t('history.searchPlaceholder')}
+              value={filter}
+              onChange={(e) => setFilter(e.target.value)}
+              className="w-72 pl-9 pr-3 py-2 bg-slate-800/80 border border-slate-700 rounded-lg text-sm text-slate-100 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+            />
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+          </div>
+        </div>
+
+        {loading && (
+          <div className="text-center py-12 text-slate-400">
+            <Clock className="w-5 h-5 inline-block animate-spin mr-2" /> {t('history.loading')}
+          </div>
+        )}
+
+        {error && (
+          <div className="bg-rose-500/10 border border-rose-500/30 text-rose-300 rounded-lg p-4 text-sm">
+            {error}
+          </div>
+        )}
+
+        {!loading && !error && filtered.length === 0 && (
+          <div className="text-center py-16 text-slate-500">
+            <HistoryIcon className="w-12 h-12 mx-auto mb-3 opacity-30" />
+            <p>{t('history.empty')}</p>
+          </div>
+        )}
+
+        {!loading && !error && filtered.length > 0 && (
+          <div className="space-y-2">
+            {filtered.map((item) => (
+              <button
+                key={item.message_id}
+                onClick={() => openTrace(item.message_id)}
+                className="w-full text-left bg-slate-900/70 hover:bg-slate-800/80 border border-slate-800 hover:border-emerald-500/40 rounded-lg p-4 transition-all group"
+              >
+                <div className="flex items-start justify-between gap-4">
+                  <div className="flex-1 min-w-0">
+                    <div className="flex items-center gap-2 mb-2">
+                      {outcomeBadge(item.outcome, t)}
+                      <span className="text-xs text-slate-500">
+                        {fmtTime(item.created_at)}
+                      </span>
+                      {canSeeAll && (
+                        <span className="text-xs text-slate-400 bg-slate-800 px-2 py-0.5 rounded">
+                          {item.username}
+                        </span>
+                      )}
+                      {item.has_citations && (
+                        <span className="text-[11px] text-cyan-300 bg-cyan-500/10 px-2 py-0.5 rounded border border-cyan-500/30">
+                          {t('history.badgeCited')}
+                        </span>
+                      )}
+                      {item.has_feedback && (
+                        <span className={`text-[11px] px-2 py-0.5 rounded border ${
+                          item.feedback_rating === 'up'
+                            ? 'text-emerald-300 bg-emerald-500/10 border-emerald-500/30'
+                            : 'text-rose-300 bg-rose-500/10 border-rose-500/30'
+                        }`}>
+                          {item.feedback_rating === 'up' ? '👍' : '👎'}
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-sm text-slate-300 mb-1">
+                      <span className="text-slate-500">Câu hỏi:</span>{' '}
+                      <span className="font-medium">
+                        {item.query ? (item.query.length > 120 ? `${item.query.slice(0, 120)}…` : item.query) : '(trống)'}
+                      </span>
+                    </div>
+                    <div className="text-sm text-slate-400">
+                      <span className="text-slate-500">Trả lời:</span>{' '}
+                      <span>
+                        {item.content ? (item.content.length > 200 ? `${item.content.slice(0, 200)}…` : item.content) : '(trống)'}
+                      </span>
+                    </div>
+                  </div>
+                  <ChevronRight className="w-5 h-5 text-slate-500 group-hover:text-emerald-400 transition-colors flex-shrink-0 mt-2" />
+                </div>
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};
